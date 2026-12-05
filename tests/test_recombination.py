@@ -397,9 +397,8 @@ class TestHmmWithRecombinationRate:
     def find_path(self, recombination, mismatch):
         ts, _, _ = self.reference_ts()
         hmm = tsls.Hmm(ts, recombination, np.full(3, mismatch))
-        matched = np.zeros(3, dtype=np.int8)
         h = np.array([1, 1, 1], dtype=np.int8)
-        left, _, parent = hmm.find_path(h, 0, 3, matched)
+        (left, _, parent), matched = hmm.find_path(h, 0, 3)
         return left[::-1], parent[::-1], matched
 
     def test_high_recombination_prefers_switch(self):
@@ -431,8 +430,7 @@ class TestHmmWithRecombinationRate:
         tables.mutations.add_row(site=1, node=b, derived_state="T")
         tables.sort()
         hmm = tsls.Hmm(tables.tree_sequence(), r, np.full(3, 1e-20))
-        matched = np.zeros(3, dtype=np.int8)
         h = np.array([1, 1, 1], dtype=np.int8)
-        left, _, parent = hmm.find_path(h, 0, 3, matched)
+        (left, _, parent), matched = hmm.find_path(h, 0, 3)
         assert list(parent[::-1]) == [a, b]
         assert list(left[::-1]) == [0, 20]

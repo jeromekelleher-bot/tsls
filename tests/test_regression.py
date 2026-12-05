@@ -132,8 +132,7 @@ def path_haplotypes(case, paths):
 
 def find_path(case, j):
     h, start, end = case.query(j)
-    matched = np.zeros(case.ts.num_sites, dtype=np.int8)
-    left, right, parent = case.hmm().find_path(h, start, end, matched)
+    (left, right, parent), matched = case.hmm().find_path(h, start, end)
     path = left[::-1], right[::-1], parent[::-1]
     return path, matched
 

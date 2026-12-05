@@ -11,6 +11,7 @@ API = [
     "CompressedMatrix",
     "Hmm",
     "LibraryError",
+    "MISSING_DATA",
     "MatchImpossible",
     "THRESHOLD_TOLERANCE",
     "TreeSequence",

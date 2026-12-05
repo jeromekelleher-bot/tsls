@@ -38,7 +38,7 @@
 /* Process every Viterbi site in full (see tsls_hmm_process_site_sparse) */
 #define TSLS_DISABLE_SPARSE (1 << 3)
 
-typedef int8_t allele_t;
+typedef int8_t tsls_allele_t;
 
 /* The maximum number of distinct alleles at a site */
 #define TSLS_MAX_ALLELES INT8_MAX
@@ -63,14 +63,14 @@ extern int tsls_blockalloc_init(tsls_blockalloc_t *self, size_t chunk_size);
 extern void *tsls_blockalloc_get(tsls_blockalloc_t *self, size_t size);
 extern void tsls_blockalloc_free(tsls_blockalloc_t *self);
 
-/* A node's Viterbi state before a change (see traceback_delta_t): its
+/* A node's Viterbi state before a change (see tsls_traceback_delta_t): its
  * cost and the site of its last change, and whether it was listed (the
  * TSLS_DELTA_LISTED bit of node). */
 typedef struct {
     uint32_t node;
     int32_t site;
     double cost;
-} traceback_entry_t;
+} tsls_traceback_entry_t;
 
 #define TSLS_DELTA_LISTED (1u << 31)
 
@@ -85,8 +85,8 @@ typedef struct {
 typedef struct {
     int32_t num_transition;
     int32_t size;
-    traceback_entry_t *entries;
-} traceback_delta_t;
+    tsls_traceback_entry_t *entries;
+} tsls_traceback_delta_t;
 
 /* The compressed output of the forward and backward algorithms. At each
  * site we store a list of (node, value) pairs: the value for a node in the
@@ -101,7 +101,7 @@ typedef struct {
     /* For Viterbi, the recombination_required flag of each node */
     int8_t **flags;
     tsls_blockalloc_t allocator;
-} compressed_matrix_t;
+} tsls_compressed_matrix_t;
 
 /* An edge in one of tskit's edge orders, with the one coordinate that
  * finding the first tree needs: right in insertion order (in which the
@@ -127,13 +127,13 @@ typedef struct {
     /* The integer encoding of the alleles: the number of alleles and the
      * ancestral state of each site */
     tsk_size_t *num_alleles;
-    allele_t *ancestral_state;
+    tsls_allele_t *ancestral_state;
     /* The mutations at site j, in tskit order, are entries
      * site_mutations_offset[j] to site_mutations_offset[j + 1] of the
      * mutation_node and mutation_derived_state arrays */
     tsk_size_t *site_mutations_offset;
     tsk_id_t *mutation_node;
-    allele_t *mutation_derived_state;
+    tsls_allele_t *mutation_derived_state;
     /* Entry j is edge edge_insertion_order[j] (edge_removal_order[j]) of
      * the edge table, so that the ranges of a tsk_tree_position_t index
      * these arrays directly */
@@ -148,7 +148,7 @@ typedef struct {
     tsk_id_t parent;
     /* The allelic state at the current site, if the node has a mutation
      * there (or is a root, during the sweeps) */
-    allele_t allelic_state;
+    tsls_allele_t allelic_state;
     int8_t recombination_required;
     int8_t unused;
     /* The node's flag in the traceback as of the last site stored, or -1
@@ -176,8 +176,8 @@ typedef struct {
     int32_t start;
     int32_t end;
     int32_t order;
-    allele_t state;
-} mutation_range_t;
+    tsls_allele_t state;
+} tsls_mutation_range_t;
 
 /* The cache_stamp of a node with a likelihood (see tsls_node_t) */
 #define TSLS_LISTED_STAMP UINT32_MAX
@@ -250,7 +250,7 @@ typedef struct {
     tsk_id_t *max_likelihood_node;
     tsk_id_t *likelihood_nodes_tmp;
     tsk_id_t *likelihood_nodes;
-    traceback_delta_t *traceback;
+    tsls_traceback_delta_t *traceback;
     /* Scratch buffer for the recombination flags of the list at a site */
     int8_t *traceback_flags_tmp;
     /* Viterbi state. best_cost is the minimum cost after the last site
@@ -277,9 +277,9 @@ typedef struct {
     double *ceiling_stack_value;
     int ceiling_stack_size;
     /* The changes at the current site, recorded for the traceback delta
-     * (see traceback_delta_t), with a per-node stamp so that each node is
+     * (see tsls_traceback_delta_t), with a per-node stamp so that each node is
      * recorded at most once in each part. */
-    traceback_entry_t *delta_buffer;
+    tsls_traceback_entry_t *delta_buffer;
     int delta_size;
     int delta_num_transition;
     uint32_t *stamp;
@@ -308,12 +308,12 @@ typedef struct {
     uint64_t *listed_bits;
     /* The position of each listed node in likelihood_nodes */
     int32_t *list_position;
-    mutation_range_t *ranges;
+    tsls_mutation_range_t *ranges;
     size_t max_ranges;
     int32_t *range_offset;
     int32_t *range_stack;
     int32_t *segment_start;
-    allele_t *segment_allele;
+    tsls_allele_t *segment_allele;
     /* The nodes touched at the current and previous indexed sites, which
      * are coalesced, and the list's length after the last compaction */
     tsk_id_t *touched;
@@ -347,10 +347,10 @@ typedef struct {
     size_t traceback_realloc_size;
 } tsls_hmm_t;
 
-int compressed_matrix_alloc(
-    compressed_matrix_t *self, size_t num_sites, size_t block_size);
-int compressed_matrix_free(compressed_matrix_t *self);
-size_t compressed_matrix_get_total_values(const compressed_matrix_t *self);
+int tsls_compressed_matrix_alloc(
+    tsls_compressed_matrix_t *self, size_t num_sites, size_t block_size);
+int tsls_compressed_matrix_free(tsls_compressed_matrix_t *self);
+size_t tsls_compressed_matrix_get_total_values(const tsls_compressed_matrix_t *self);
 
 /* Initialise the index for the specified tree sequence. If alleles is NULL,
  * the alleles are numbered at each site as tskit does (the ancestral state
@@ -372,16 +372,16 @@ int tsls_hmm_free(tsls_hmm_t *self);
 double tsls_hmm_get_mean_num_values(const tsls_hmm_t *self);
 double tsls_hmm_get_mean_num_updated(const tsls_hmm_t *self);
 int tsls_hmm_find_path(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
-    const allele_t *haplotype, allele_t *matched_haplotype, size_t *path_length,
-    double *path_left, double *path_right, tsk_id_t *path_parent);
+    const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
+    size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent);
 int tsls_hmm_find_path_matrix(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
-    const allele_t *haplotype, allele_t *matched_haplotype, size_t *path_length,
-    double *path_left, double *path_right, tsk_id_t *path_parent,
-    compressed_matrix_t *output);
+    const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
+    size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
+    tsls_compressed_matrix_t *output);
 int tsls_hmm_forward(
-    tsls_hmm_t *self, const allele_t *haplotype, compressed_matrix_t *output);
-int tsls_hmm_backward(tsls_hmm_t *self, const allele_t *haplotype,
-    const double *forward_normalisation_factor, compressed_matrix_t *output);
+    tsls_hmm_t *self, const tsls_allele_t *haplotype, tsls_compressed_matrix_t *output);
+int tsls_hmm_backward(tsls_hmm_t *self, const tsls_allele_t *haplotype,
+    const double *forward_normalisation_factor, tsls_compressed_matrix_t *output);
 int tsls_hmm_print_state(tsls_hmm_t *self, FILE *out);
 double tsls_hmm_get_mean_traceback_size(tsls_hmm_t *self);
 double tsls_hmm_get_mean_delta_size(const tsls_hmm_t *self);

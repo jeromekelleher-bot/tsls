@@ -31,6 +31,12 @@ and can be shared between HMMs, including in different threads.
 the forward and backward algorithms (`forward_matrix`, `backward_matrix`),
 which return compressed matrices. See the docstrings for details.
 
+```python
+hmm = tsls.Hmm(ts, recombination=1e-3, mismatch=1e-4)
+# h has the index of an allele for each site, or tsls.MISSING_DATA
+(left, right, parent), matched = hmm.find_path(h)
+```
+
 tsinfer and sc2ts trees have a vestigial root, node 0, whose only child is
 node 1. tsls can copy node 0 wherever node 1 can be copied, with the same
 likelihood, so callers map copies of node 0 to node 1. This is exact while

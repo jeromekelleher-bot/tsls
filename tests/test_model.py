@@ -114,8 +114,8 @@ class TestConversions:
             posteriors = []
             for h in queries(ts, A, present):
                 h = np.where(h == 4, -1, h).astype(np.int8)
-                match = np.zeros(m, dtype=np.int8)
-                paths.append(hmm.find_path(h, 0, m, match))
+                path, _ = hmm.find_path(h, 0, m)
+                paths.append(path)
                 F = hmm.forward_matrix(h)
                 B = hmm.backward_matrix(h, F.normalisation_factor)
                 posteriors.append(F.decode() * B.decode())
@@ -200,8 +200,7 @@ class TestModelEquivalence:
         r = tsls.recombination_probability(q_a, ts.num_nodes)
         am = tsls.Hmm(ts, r, mu, alleles=ALLELES, extended_checks=True)
         for h in queries(ts, A, present):
-            match = np.zeros(m, dtype=np.int8)
-            path = path_by_site(ts, *am.find_path(h, 0, m, match))
+            path = path_by_site(ts, *am.find_path(h, 0, m)[0])
             args = (A, present, continuous, h, q_a, mu, A_NUM, 1)
             value = dense.path_log_likelihood(*args, path)
             assert value == pytest.approx(dense.viterbi_log_likelihood(*args), rel=1e-9)
@@ -238,9 +237,8 @@ class TestPruneThreshold:
             extended_checks=True,
             sparse=sparse,
         )
-        match = np.zeros(m, dtype=np.int8)
-        path = path_by_site(ts, *am.find_path(h, 0, m, match))
-        return path, match, am
+        edges, match = am.find_path(h, 0, m)
+        return path_by_site(ts, *edges), match, am
 
     @pytest.mark.parametrize("seed", range(6))
     @pytest.mark.parametrize("num_trees_hint", [0, 3])
@@ -339,8 +337,8 @@ class TestPruneThreshold:
         for h in noisy_queries(ts, A, present, 0):
             path1, match1, _ = self.run(ts, h, rho, mu, 0)
             am = tsls.Hmm(ts, rho, mu, alleles=ALLELES)
-            match2 = np.zeros(m, dtype=np.int8)
-            path2 = path_by_site(ts, *am.find_path(h, 0, m, match2))
+            edges, match2 = am.find_path(h, 0, m)
+            path2 = path_by_site(ts, *edges)
             np.testing.assert_array_equal(path1, path2)
             np.testing.assert_array_equal(match1, match2)
 
@@ -356,10 +354,3 @@ class TestPruneThreshold:
                 alleles=ALLELES,
                 prune_threshold=threshold,
             )
-
-
-def test_weight_by_n_removed():
-    ts = EXAMPLES["single_tree"]()
-    m = ts.num_sites
-    with pytest.raises(ValueError, match="recombination_probability"):
-        tsls.Hmm(ts, np.full(m, 0.01), np.full(m, 0.01), weight_by_n=False)

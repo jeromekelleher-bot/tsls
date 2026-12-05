@@ -52,9 +52,8 @@ def main(ts_path, mismatch_threshold, query_ids, sparse, repeats, index_min_site
             if index_min_sites is not None:
                 kwargs["index_min_sites"] = index_min_sites
             hmm = m.make_hmm(sparse=sparse, **kwargs)
-            matched = np.zeros(ts.num_sites, dtype=np.int8)
             before = time.perf_counter()
-            left, right, parent = hmm.find_path(h, start, end, matched)
+            (left, right, parent), matched = hmm.find_path(h, start, end)
             seconds = time.perf_counter() - before
             digest = hashlib.md5()
             for array in [left, right, parent, matched]:
