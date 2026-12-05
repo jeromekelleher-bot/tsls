@@ -114,9 +114,8 @@ tsls_large_alloc(size_t size)
         if (head > 0) {
             (void) munmap(p, head);
         }
-        if (tail > 0) {
-            (void) munmap(aligned + rounded, tail);
-        }
+        /* head < HUGE_PAGE_SIZE, so there is always a tail */
+        (void) munmap(aligned + rounded, tail);
         /* Huge pages are only advice, so failure doesn't matter */
         (void) madvise(aligned, rounded, MADV_HUGEPAGE);
         return aligned;
@@ -309,31 +308,17 @@ aligned_size(size_t size)
     return (size + 7) & ~((size_t) 7);
 }
 
-/* Store the likelihoods of the specified nodes at this site, and if
- * with_flags is true their recombination_required flags. */
+/* Store the likelihoods of the specified nodes at this site, for the
+ * forward and backward algorithms (which have no flags). */
 static int WARN_UNUSED
 tsls_compressed_matrix_store_site(tsls_compressed_matrix_t *self, tsk_id_t site,
     double normalisation_factor, int num_values, const tsk_id_t *restrict nodes,
-    const tsls_likelihood_t *restrict L, const tsls_node_t *restrict tree,
-    bool with_flags)
+    const tsls_likelihood_t *restrict L)
 {
     int ret = 0;
     int j;
     tsk_id_t *restrict nodes_out;
     double *restrict values_out;
-    int8_t *restrict flags_out = NULL;
-
-    if (with_flags) {
-        flags_out = tsls_blockalloc_get(
-            &self->allocator, aligned_size((size_t) num_values * sizeof(int8_t)));
-        if (flags_out == NULL) {
-            ret = TSLS_ERR_NO_MEMORY;
-            goto out;
-        }
-        for (j = 0; j < num_values; j++) {
-            flags_out[j] = tree[nodes[j]].recombination_required;
-        }
-    }
 
     values_out = tsls_blockalloc_get(
         &self->allocator, aligned_size((size_t) num_values * sizeof(double)));
@@ -351,7 +336,7 @@ tsls_compressed_matrix_store_site(tsls_compressed_matrix_t *self, tsk_id_t site,
     self->num_values[site] = (tsk_size_t) num_values;
     self->nodes[site] = nodes_out;
     self->values[site] = values_out;
-    self->flags[site] = flags_out;
+    self->flags[site] = NULL;
 out:
     return ret;
 }
@@ -753,7 +738,7 @@ tsls_hmm_check_state(const tsls_hmm_t *self)
 int
 tsls_hmm_print_state(tsls_hmm_t *self, FILE *out)
 {
-    int j, k;
+    int j;
     tsk_id_t u;
 
     fprintf(out, "HMM state\n");
@@ -773,18 +758,8 @@ tsls_hmm_print_state(tsls_hmm_t *self, FILE *out)
         u = self->likelihood_nodes[j];
         fprintf(out, "\t%d -> %f\n", u, self->likelihood[u].value);
     }
-    fprintf(out, "traceback\n");
-    for (j = 0; j < (int) self->num_sites; j++) {
-        fprintf(out, "\t%d:%d (%d)\t", (int) j, self->max_likelihood_node[j],
-            self->traceback[j].size);
-        for (k = 0; k < self->traceback[j].size; k++) {
-            fprintf(out, "(%d, %d, %d, %f)",
-                (int) (self->traceback[j].entries[k].node & ~TSLS_DELTA_LISTED),
-                (self->traceback[j].entries[k].node & TSLS_DELTA_LISTED) != 0,
-                self->traceback[j].entries[k].site, self->traceback[j].entries[k].cost);
-        }
-        fprintf(out, "\n");
-    }
+    /* The traceback is only held during a Viterbi run, so there is none to
+     * print between runs */
     tsls_blockalloc_print_state(&self->traceback_allocator, out);
     return 0;
 }
@@ -921,6 +896,7 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int flags)
     memset(self->preorder, 0xff, (N + 1) * sizeof(*self->preorder));
     memset(self->stamp, 0, (N + 1) * sizeof(*self->stamp));
     self->current_stamp = 1;
+    self->cache_stamp = 1;
 out:
     return ret;
 }
@@ -1017,7 +993,7 @@ cmp_double(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-/* Copy the current likelihood values into values_tmp, sorted. */
+/* Copy the current Viterbi costs into values_tmp, sorted. */
 static void
 tsls_hmm_sort_values(tsls_hmm_t *self)
 {
@@ -1026,8 +1002,7 @@ tsls_hmm_sort_values(tsls_hmm_t *self)
 
     for (j = 0; j < self->num_likelihood_nodes; j++) {
         u = self->likelihood_nodes[j];
-        self->values_tmp[j] = self->mode == MODE_VITERBI ? self->likelihood[u].current
-                                                         : self->likelihood[u].value;
+        self->values_tmp[j] = self->likelihood[u].current;
     }
     qsort(self->values_tmp, (size_t) self->num_likelihood_nodes, sizeof(double),
         cmp_double);
@@ -1231,13 +1206,13 @@ tsls_hmm_find_listed(tsls_hmm_t *self, tsk_id_t u)
     return a;
 }
 
-/* Remove the edge from p to c from the tree, and if update_likelihoods is
- * true make sure that the child keeps its likelihood. Nodes that are
- * isolated after removing the edge are added to the isolated list; they
- * only leave the tree if they are still isolated after all the edges at
- * this position have been inserted (see tsls_hmm_update_tree). */
+/* Remove the edge from p to c from the tree, making sure that the child
+ * keeps its likelihood. Nodes that are isolated after removing the edge are
+ * added to the isolated list; they only leave the tree if they are still
+ * isolated after all the edges at this position have been inserted (see
+ * tsls_hmm_update_tree). */
 static inline void
-tsls_hmm_remove_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c, bool update_likelihoods,
+tsls_hmm_remove_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c,
     tsk_id_t *restrict isolated, int *num_isolated)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
@@ -1246,7 +1221,7 @@ tsls_hmm_remove_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c, bool update_likel
     if (self->track_num_below) {
         tsls_hmm_update_num_below(self, p, -self->num_below[c]);
     }
-    if (update_likelihoods && L[c].value == NULL_LIKELIHOOD) {
+    if (L[c].value == NULL_LIKELIHOOD) {
         /* c keeps the value (and in Viterbi the state) it inherited */
         a = tsls_hmm_find_listed(self, p);
         tsls_hmm_record(self, c);
@@ -1258,19 +1233,17 @@ tsls_hmm_remove_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c, bool update_likel
     /* c is now a root, and so has a likelihood, which walks over the
      * cache use in preference to any cached value */
     self->tree[c].allelic_state = ROOT_ALLELE;
-    if (update_likelihoods) {
-        /* Each node can only become isolated once when removing edges, so
-         * the isolated list has at most num_nodes entries. */
-        if (!tsls_hmm_in_tree(self, c)) {
-            isolated[*num_isolated] = c;
-            (*num_isolated)++;
-        }
-        if (!tsls_hmm_in_tree(self, p)) {
-            /* p was a root, and so has a likelihood */
-            assert(L[p].value >= 0);
-            isolated[*num_isolated] = p;
-            (*num_isolated)++;
-        }
+    /* Each node can only become isolated once when removing edges, so the
+     * isolated list has at most num_nodes entries. */
+    if (!tsls_hmm_in_tree(self, c)) {
+        isolated[*num_isolated] = c;
+        (*num_isolated)++;
+    }
+    if (!tsls_hmm_in_tree(self, p)) {
+        /* p was a root, and so has a likelihood */
+        assert(L[p].value >= 0);
+        isolated[*num_isolated] = p;
+        (*num_isolated)++;
     }
 }
 
@@ -1322,8 +1295,7 @@ tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp)
     /* The numbering is for one tree (see tsls_hmm_number_tree) */
     self->tree_numbered = false;
     for (j = tp->out.start; j != tp->out.stop; j += direction) {
-        tsls_hmm_remove_edge(
-            self, out[j].parent, out[j].child, true, isolated, &num_isolated);
+        tsls_hmm_remove_edge(self, out[j].parent, out[j].child, isolated, &num_isolated);
     }
     for (j = tp->in.start; j != tp->in.stop; j += direction) {
         tsls_hmm_insert_edge(self, in[j].parent, in[j].child, true);
@@ -1375,7 +1347,7 @@ tsls_hmm_init_sweep(
         /* In Viterbi, every value is as of the site before the first */
         self->likelihood[k].site = self->last_site;
     }
-    self->cache_stamp = 1;
+    /* Every node's stamp is now stale, whatever the HMM's stamp is */
     tsls_hmm_clear_numbering(self);
     self->currents_stale = false;
     ret = seek_tree_position(tp, position);
@@ -1980,8 +1952,8 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
     }
     tsls_hmm_prune(self);
     *previous_total = tsls_hmm_total_likelihood(self);
-    ret = tsls_compressed_matrix_store_site(output, site, normalisation_factor,
-        self->num_likelihood_nodes, L_nodes, L, self->tree, false);
+    ret = tsls_compressed_matrix_store_site(
+        output, site, normalisation_factor, self->num_likelihood_nodes, L_nodes, L);
     if (ret != 0) {
         goto out;
     }
@@ -2032,8 +2004,7 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
     }
     tsls_hmm_insert_mutation_likelihoods(self, site);
     ret = tsls_compressed_matrix_store_site(output, site,
-        forward_normalisation_factor[site], self->num_likelihood_nodes, L_nodes, L,
-        self->tree, false);
+        forward_normalisation_factor[site], self->num_likelihood_nodes, L_nodes, L);
     if (ret != 0) {
         goto out;
     }
@@ -2133,12 +2104,10 @@ cmp_mutation_range(const void *a, const void *b)
     const tsls_mutation_range_t *x = (const tsls_mutation_range_t *) a;
     const tsls_mutation_range_t *y = (const tsls_mutation_range_t *) b;
 
-    /* Outer ranges first, and later mutations on a node last */
+    /* Outer ranges first: a range starts before those nested in it. Ranges
+     * with the same start are mutations on the same node, later ones last. */
     if (x->start != y->start) {
         return x->start < y->start ? -1 : 1;
-    }
-    if (x->end != y->end) {
-        return x->end > y->end ? -1 : 1;
     }
     return (x->order > y->order) - (x->order < y->order);
 }
@@ -2507,8 +2476,7 @@ tsls_hmm_compact_indexed(tsls_hmm_t *self, tsk_id_t site)
  * state it inherits. The touched nodes are coalesced at this site and the
  * next, and the whole list when it has grown enough. */
 static int WARN_UNUSED
-tsls_hmm_process_site_indexed(
-    tsls_hmm_t *self, tsk_id_t site, tsls_allele_t state, bool skip_dead)
+tsls_hmm_process_site_indexed(tsls_hmm_t *self, tsk_id_t site, tsls_allele_t state)
 {
     int ret = 0;
     tsls_likelihood_t *restrict L = self->likelihood;
@@ -2549,7 +2517,8 @@ tsls_hmm_process_site_indexed(
     self->max_likelihood_node[site] = best_node;
     self->num_touched = 0;
     dead = INFINITY;
-    if (skip_dead && site + 1 < self->end_site && self->switch_cost[site + 1] > 0) {
+    /* Trees are only numbered when dead nodes are skipped (see tsls_hmm_run) */
+    if (site + 1 < self->end_site && self->switch_cost[site + 1] > 0) {
         dead = best + self->switch_cost[site + 1];
         if (!(dead <= floor)) {
             dead = INFINITY;
@@ -2754,8 +2723,7 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
             tsls_hmm_next_stamp(self);
             handled = 0;
             if (self->tree_numbered) {
-                handled = tsls_hmm_process_site_indexed(
-                    self, site, haplotype[site], skip_dead);
+                handled = tsls_hmm_process_site_indexed(self, site, haplotype[site]);
             }
             if (handled < 0) {
                 ret = handled;

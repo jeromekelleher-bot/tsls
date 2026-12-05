@@ -37,7 +37,7 @@ tsls_blockalloc_init(tsls_blockalloc_t *self, size_t chunk_size)
 
     tsk_memset(self, 0, sizeof(tsls_blockalloc_t));
     if (chunk_size < 1) {
-        ret = TSK_ERR_BAD_PARAM_VALUE;
+        ret = TSLS_ERR_BAD_PARAM_VALUE;
         goto out;
     }
     self->chunk_size = chunk_size;
@@ -48,12 +48,12 @@ tsls_blockalloc_init(tsls_blockalloc_t *self, size_t chunk_size)
     self->num_chunks = 0;
     self->mem_chunks = malloc(sizeof(char *));
     if (self->mem_chunks == NULL) {
-        ret = TSK_ERR_NO_MEMORY;
+        ret = TSLS_ERR_NO_MEMORY;
         goto out;
     }
     self->mem_chunks[0] = malloc(chunk_size);
     if (self->mem_chunks[0] == NULL) {
-        ret = TSK_ERR_NO_MEMORY;
+        ret = TSLS_ERR_NO_MEMORY;
         goto out;
     }
     self->num_chunks = 1;
