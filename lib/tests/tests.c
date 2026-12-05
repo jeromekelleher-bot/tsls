@@ -66,7 +66,7 @@ static const char *acgt[] = { "A", "C", "G", "T" };
 static double rho[] = { 0.01, 0.01, 0.01, 0.01, 0.01 };
 static double mu[] = { 0.01, 0.01, 0.01, 0.01, 0.01 };
 
-static allele_t
+static tsls_allele_t
 acgt_code(char state)
 {
     return state == 'A' ? 0 : state == 'C' ? 1 : state == 'G' ? 2 : 3;
@@ -123,7 +123,7 @@ test_allele_encoding(void)
      * tree sequence, and a site with one allele. */
     const char *per_site[] = { "G", "C", "A", "C", "A", "T", "G", "A", "A", "T", "T" };
     tsk_size_t per_site_num_alleles[] = { 3, 3, 2, 2, 1 };
-    allele_t per_site_ancestral[] = { 2, 0, 0, 0, 0 };
+    tsls_allele_t per_site_ancestral[] = { 2, 0, 0, 0, 0 };
 
     build_forest_ts(&ts, true);
 
@@ -204,10 +204,10 @@ test_forest_matching(void)
     tsk_treeseq_t ts;
     tsls_index_t index;
     tsls_hmm_t hmm;
-    compressed_matrix_t fm, bm;
+    tsls_compressed_matrix_t fm, bm;
     /* The haplotype of node 1: C (under 3), C (ancestral), G, A (back mutation) */
-    allele_t h[] = { 1, 1, 2, 0 };
-    allele_t match[4];
+    tsls_allele_t h[] = { 1, 1, 2, 0 };
+    tsls_allele_t match[4];
     double left[4], right[4];
     tsk_id_t parent[4];
     size_t path_length, j, k, l;
@@ -244,7 +244,7 @@ test_forest_matching(void)
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
 
     /* Viterbi with the values recorded */
-    ret = compressed_matrix_alloc(&fm, 4, 1024);
+    ret = tsls_compressed_matrix_alloc(&fm, 4, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_hmm_find_path_matrix(
         &hmm, 0, 4, h, match, &path_length, left, right, parent, &fm);
@@ -256,17 +256,17 @@ test_forest_matching(void)
         CU_ASSERT(fm.flags[j] != NULL);
         CU_ASSERT(fm.normalisation_factor[j] > 0);
     }
-    compressed_matrix_free(&fm);
+    tsls_compressed_matrix_free(&fm);
 
-    ret = compressed_matrix_alloc(&fm, 4, 1024);
+    ret = tsls_compressed_matrix_alloc(&fm, 4, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = compressed_matrix_alloc(&bm, 4, 1024);
+    ret = tsls_compressed_matrix_alloc(&bm, 4, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_hmm_forward(&hmm, h, &fm);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_hmm_backward(&hmm, h, fm.normalisation_factor, &bm);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    CU_ASSERT(compressed_matrix_get_total_values(&fm) > 0);
+    CU_ASSERT(tsls_compressed_matrix_get_total_values(&fm) > 0);
 
     /* The Python tests check the values against a dense implementation;
      * here we just check that the outputs are populated. */
@@ -282,8 +282,8 @@ test_forest_matching(void)
         }
         CU_ASSERT(total > 0);
     }
-    compressed_matrix_free(&fm);
-    compressed_matrix_free(&bm);
+    tsls_compressed_matrix_free(&fm);
+    tsls_compressed_matrix_free(&bm);
 
     tsls_hmm_free(&hmm);
     tsls_index_free(&index);
@@ -297,13 +297,13 @@ test_bad_inputs(void)
     tsk_treeseq_t ts;
     tsls_index_t index;
     tsls_hmm_t hmm;
-    compressed_matrix_t cm;
+    tsls_compressed_matrix_t cm;
     double zero_mu[] = { 0, 0, 0, 0 };
     double norm[] = { 1, 1, 0, 1 };
-    allele_t h[] = { 1, 1, 2, 0 };
-    allele_t bad_h[] = { 1, 4, 2, 0 };
-    allele_t impossible_h[] = { 3, 3, 3, 3 };
-    allele_t match[4];
+    tsls_allele_t h[] = { 1, 1, 2, 0 };
+    tsls_allele_t bad_h[] = { 1, 4, 2, 0 };
+    tsls_allele_t impossible_h[] = { 3, 3, 3, 3 };
+    tsls_allele_t match[4];
     double left[4], right[4];
     tsk_id_t parent[4];
     size_t path_length;
@@ -321,19 +321,19 @@ test_bad_inputs(void)
         &hmm, 0, 4, impossible_h, match, &path_length, left, right, parent);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE_EXTREME_MUTATION_PROBA);
 
-    ret = compressed_matrix_alloc(&cm, 4, 1024);
+    ret = tsls_compressed_matrix_alloc(&cm, 4, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_hmm_forward(&hmm, impossible_h, &cm);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
     ret = tsls_hmm_backward(&hmm, h, norm, &cm);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_NORMALISATION_FACTOR);
-    compressed_matrix_free(&cm);
+    tsls_compressed_matrix_free(&cm);
 
-    ret = compressed_matrix_alloc(&cm, 3, 1024);
+    ret = tsls_compressed_matrix_alloc(&cm, 3, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_hmm_forward(&hmm, h, &cm);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
-    compressed_matrix_free(&cm);
+    tsls_compressed_matrix_free(&cm);
 
     tsls_hmm_free(&hmm);
     tsls_index_free(&index);

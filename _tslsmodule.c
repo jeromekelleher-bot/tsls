@@ -446,8 +446,9 @@ Hmm_find_path(Hmm *self, PyObject *args, PyObject *kwds)
 
     Py_BEGIN_ALLOW_THREADS
     err = tsls_hmm_find_path(self->hmm, (tsk_id_t) start, (tsk_id_t) end,
-        (allele_t *) PyArray_DATA(haplotype_array), (allele_t *) PyArray_DATA(match),
-        &num_edges, PyArray_DATA(left), PyArray_DATA(right), PyArray_DATA(parent));
+        (tsls_allele_t *) PyArray_DATA(haplotype_array),
+        (tsls_allele_t *) PyArray_DATA(match), &num_edges, PyArray_DATA(left),
+        PyArray_DATA(right), PyArray_DATA(parent));
     Py_END_ALLOW_THREADS
     if (err != 0) {
         handle_library_error(err);
@@ -476,7 +477,7 @@ out:
  * at site j are values[offsets[j]: offsets[j + 1]] and similarly for nodes
  * and flags. */
 static PyObject *
-compressed_matrix_to_tuple(const compressed_matrix_t *cm, bool with_flags)
+compressed_matrix_to_tuple(const tsls_compressed_matrix_t *cm, bool with_flags)
 {
     PyObject *ret = NULL;
     PyArrayObject *norm = NULL;
@@ -496,7 +497,7 @@ compressed_matrix_to_tuple(const compressed_matrix_t *cm, bool with_flags)
     norm = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
     dims[0] = (npy_intp) num_sites + 1;
     offsets = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_UINT64);
-    dims[0] = (npy_intp) compressed_matrix_get_total_values(cm);
+    dims[0] = (npy_intp) tsls_compressed_matrix_get_total_values(cm);
     nodes = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT32);
     values = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
     flags = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT8);
@@ -554,7 +555,7 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *forward_norm
     PyArrayObject *haplotype_array = NULL;
     PyArrayObject *forward_norm_array = NULL;
     const size_t num_sites = self->hmm->num_sites;
-    compressed_matrix_t cm;
+    tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
 
     haplotype_array = (PyArrayObject *) PyArray_FROMANY(
@@ -578,7 +579,7 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *forward_norm
             goto out;
         }
     }
-    err = compressed_matrix_alloc(
+    err = tsls_compressed_matrix_alloc(
         &cm, num_sites, 2 * (self->hmm->num_nodes + 1) * sizeof(double));
     cm_allocated = true;
     if (err != 0) {
@@ -589,9 +590,10 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *forward_norm
     Py_BEGIN_ALLOW_THREADS
     if (forward_norm_array == NULL) {
         err = tsls_hmm_forward(
-            self->hmm, (allele_t *) PyArray_DATA(haplotype_array), &cm);
+            self->hmm, (tsls_allele_t *) PyArray_DATA(haplotype_array), &cm);
     } else {
-        err = tsls_hmm_backward(self->hmm, (allele_t *) PyArray_DATA(haplotype_array),
+        err = tsls_hmm_backward(self->hmm,
+            (tsls_allele_t *) PyArray_DATA(haplotype_array),
             (double *) PyArray_DATA(forward_norm_array), &cm);
     }
     Py_END_ALLOW_THREADS
@@ -603,7 +605,7 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *forward_norm
     ret = compressed_matrix_to_tuple(&cm, false);
 out:
     if (cm_allocated) {
-        compressed_matrix_free(&cm);
+        tsls_compressed_matrix_free(&cm);
     }
     Py_XDECREF(haplotype_array);
     Py_XDECREF(forward_norm_array);
@@ -625,7 +627,7 @@ Hmm_viterbi_matrix(Hmm *self, PyObject *args, PyObject *kwds)
     PyArrayObject *right = NULL;
     PyArrayObject *parent = NULL;
     PyArrayObject *match = NULL;
-    compressed_matrix_t cm;
+    tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
     size_t num_edges;
     int start, end;
@@ -659,7 +661,7 @@ Hmm_viterbi_matrix(Hmm *self, PyObject *args, PyObject *kwds)
     }
     /* Sites outside [start, end) aren't matched, and are missing data */
     memset(PyArray_DATA(match), 0xff, (size_t) dims[0]);
-    err = compressed_matrix_alloc(
+    err = tsls_compressed_matrix_alloc(
         &cm, num_sites, 2 * (self->hmm->num_nodes + 1) * sizeof(double));
     cm_allocated = true;
     if (err != 0) {
@@ -668,8 +670,9 @@ Hmm_viterbi_matrix(Hmm *self, PyObject *args, PyObject *kwds)
     }
     Py_BEGIN_ALLOW_THREADS
     err = tsls_hmm_find_path_matrix(self->hmm, (tsk_id_t) start, (tsk_id_t) end,
-        (allele_t *) PyArray_DATA(haplotype_array), (allele_t *) PyArray_DATA(match),
-        &num_edges, PyArray_DATA(left), PyArray_DATA(right), PyArray_DATA(parent), &cm);
+        (tsls_allele_t *) PyArray_DATA(haplotype_array),
+        (tsls_allele_t *) PyArray_DATA(match), &num_edges, PyArray_DATA(left),
+        PyArray_DATA(right), PyArray_DATA(parent), &cm);
     Py_END_ALLOW_THREADS
     if (err != 0) {
         handle_library_error(err);
@@ -691,7 +694,7 @@ Hmm_viterbi_matrix(Hmm *self, PyObject *args, PyObject *kwds)
     matrix = NULL;
 out:
     if (cm_allocated) {
-        compressed_matrix_free(&cm);
+        tsls_compressed_matrix_free(&cm);
     }
     Py_XDECREF(haplotype_array);
     Py_XDECREF(left);
@@ -966,13 +969,15 @@ init_tsls(void)
     Py_INCREF(&HmmType);
     PyModule_AddObject(module, "Hmm", (PyObject *) &HmmType);
 
-    TslsLibraryError = PyErr_NewException("_tsls.LibraryError", NULL, NULL);
+    TslsLibraryError = PyErr_NewException("tsls.LibraryError", NULL, NULL);
     Py_INCREF(TslsLibraryError);
     PyModule_AddObject(module, "LibraryError", TslsLibraryError);
 
-    TslsMatchImpossible = PyErr_NewException("_tsls.MatchImpossible", NULL, NULL);
+    TslsMatchImpossible = PyErr_NewException("tsls.MatchImpossible", NULL, NULL);
     Py_INCREF(TslsMatchImpossible);
     PyModule_AddObject(module, "MatchImpossible", TslsMatchImpossible);
+
+    PyModule_AddIntConstant(module, "MISSING_DATA", TSLS_MISSING_DATA);
 
 #if PY_MAJOR_VERSION >= 3
     return module;

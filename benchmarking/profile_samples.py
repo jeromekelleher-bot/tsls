@@ -61,9 +61,8 @@ def main(genetic_map, mu, query_ids, missing, repeats, index_min_sites):
             if index_min_sites is not None:
                 kwargs["index_min_sites"] = index_min_sites
             hmm = tsls.Hmm(reference, r, np.full(m, mu), **kwargs)
-            matched = np.zeros(m, dtype=np.int8)
             before = time.perf_counter()
-            left, right, parent = hmm.find_path(h, start, end, matched)
+            (left, right, parent), matched = hmm.find_path(h, start, end)
             seconds = time.perf_counter() - before
             digest = hashlib.md5()
             for array in [left, right, parent, matched]:

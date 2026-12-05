@@ -173,8 +173,7 @@ def viterbi(am, ts, h):
     site j.
     """
     m = ts.num_sites
-    matched = np.zeros(m, dtype=np.int8)
-    left, _, parent = am.find_path(h.astype(np.int8), 0, m, matched)
+    (left, _, parent), matched = am.find_path(h.astype(np.int8), 0, m)
     index = np.argsort(left)
     segment = np.searchsorted(left[index], ts.sites_position, side="right") - 1
     return parent[index][segment], matched

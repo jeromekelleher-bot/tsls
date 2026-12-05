@@ -181,8 +181,7 @@ class Matcher:
         if end is None:
             end = self.num_sites
         hmm = self.make_hmm()
-        matched = np.zeros(self.num_sites, dtype=np.int8)
-        left, right, parent = hmm.find_path(h.astype(np.int8), start, end, matched)
+        (left, right, parent), matched = hmm.find_path(h.astype(np.int8), start, end)
         stats = {
             "total_memory": hmm.total_memory,
             "mean_traceback_size": hmm.mean_traceback_size,

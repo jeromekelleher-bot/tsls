@@ -37,8 +37,14 @@ THRESHOLD_TOLERANCE = 1e-9
 
 def switch_odds(recombination, num_nodes):
     """
-    Return the switch odds q of the specified recombination probability r:
+    Return the switch odds q of a recombination probability r, the odds of
+    switching to a given node rather than staying on a node:
     q = (r / n) / (1 - r + r / n), with n = num_nodes.
+
+    :param recombination: The recombination probability, or an array of
+        them.
+    :param int num_nodes: The number of nodes in the tree sequence.
+    :return: The switch odds, of the same shape as ``recombination``.
     """
     r = np.asarray(recombination, dtype=float)
     return (r / num_nodes) / (1 - r + r / num_nodes)
@@ -46,9 +52,9 @@ def switch_odds(recombination, num_nodes):
 
 def recombination_probability(switch_odds, num_nodes):
     """
-    Return the recombination probability r that gives the specified switch
-    odds q, the inverse of switch_odds: r = q n / (1 - q + q n), with
-    n = num_nodes. The odds must be between 0 and 1.
+    Return the recombination probability r that gives the switch odds q,
+    the inverse of :func:`tsls.switch_odds`: r = q n / (1 - q + q n), with
+    n = num_nodes.
 
     As q n grows r approaches 1, and the engine computes 1 - r with a
     relative error of about 1e-16 / (1 - r).
@@ -56,7 +62,13 @@ def recombination_probability(switch_odds, num_nodes):
     This is how to specify a model by the cost of a recombination, as sc2ts
     does: an engine that does not divide by n with recombination rho has the
     same Viterbi paths and forward-backward posteriors as this model with
-    r = recombination_probability(rho, n).
+    ``r = recombination_probability(rho, n)``.
+
+    :param switch_odds: The switch odds, or an array of them. They must be
+        between 0 and 1.
+    :param int num_nodes: The number of nodes in the tree sequence.
+    :return: The recombination probability, of the same shape as
+        ``switch_odds``.
     """
     q = np.asarray(switch_odds, dtype=float)
     if np.any(q < 0) or np.any(q > 1):
@@ -66,8 +78,13 @@ def recombination_probability(switch_odds, num_nodes):
 
 def mismatch_odds(mismatch, num_alleles):
     """
-    Return the mismatch odds e = mu / (1 - (A - 1) mu) of the specified
-    mismatch probability mu, where A = num_alleles.
+    Return the mismatch odds e of a mismatch probability mu, the odds of
+    mismatching rather than matching: e = mu / (1 - (A - 1) mu), where
+    A = num_alleles.
+
+    :param mismatch: The mismatch probability, or an array of them.
+    :param num_alleles: The number of alleles, or an array of them.
+    :return: The mismatch odds.
     """
     mu = np.asarray(mismatch, dtype=float)
     return mu / (1 - (np.asarray(num_alleles) - 1) * mu)
@@ -75,15 +92,20 @@ def mismatch_odds(mismatch, num_alleles):
 
 def mismatch_probability(mismatch_odds, num_alleles):
     """
-    Return the mismatch probability mu that gives the specified mismatch
-    odds e with A = num_alleles alleles, the inverse of mismatch_odds:
-    mu = e / (1 + (A - 1) e). The odds must be non-negative.
+    Return the mismatch probability mu that gives the mismatch odds e with
+    A = num_alleles alleles, the inverse of :func:`tsls.mismatch_odds`:
+    mu = e / (1 + (A - 1) e).
 
     This gives the same emission model with a different number of alleles.
     For example, sc2ts matches with 4 alleles when deletions are treated as
     missing data, but the tree sequence still has 5 (ACGT-): the mismatch
     probability ``mismatch_probability(mismatch_odds(mu, 4), 5)`` with the
     5 alleles gives the same Viterbi paths and posteriors as mu with 4.
+
+    :param mismatch_odds: The mismatch odds, or an array of them. They must
+        not be negative.
+    :param num_alleles: The number of alleles, or an array of them.
+    :return: The mismatch probability.
     """
     e = np.asarray(mismatch_odds, dtype=float)
     if np.any(e < 0):
@@ -128,8 +150,21 @@ def path_threshold(
     The returned path is optimal if its own odds are at least the threshold.
     If they are not, the run should be repeated with a lower threshold.
 
-    The mismatch and recombination probabilities, and the number of
-    alleles, can be scalars or per-site arrays.
+    :param int num_mismatches: The largest number of mismatches of an
+        optimal path.
+    :param mismatch: The mismatch probability, or an array of them for each
+        site.
+    :param num_alleles: The number of alleles, or an array of them for each
+        site.
+    :param int num_switches: The largest number of switches of an optimal
+        path.
+    :param recombination: The recombination probability, or an array of
+        them for each site. Needed if ``num_switches`` is not 0.
+    :param int num_nodes: The number of nodes in the tree sequence. Needed
+        if ``num_switches`` is not 0.
+    :param float tolerance: The relative amount to reduce the threshold by.
+    :return: The threshold, for the ``prune_threshold`` of
+        :class:`tsls.Hmm`.
     """
     if num_mismatches < 0 or num_switches < 0:
         raise ValueError("Numbers of mismatches and switches must be >= 0")
@@ -147,6 +182,13 @@ def lossless_threshold(recombination, num_nodes, *, tolerance=THRESHOLD_TOLERANC
     values at later sites: below the smallest switch odds q, a node loses to
     recombination at the next site whatever its value. Reduced by tolerance
     for rounding.
+
+    :param recombination: The recombination probability, or an array of
+        them for each site.
+    :param int num_nodes: The number of nodes in the tree sequence.
+    :param float tolerance: The relative amount to reduce the threshold by.
+    :return: The threshold, for the ``prune_threshold`` of
+        :class:`tsls.Hmm`.
     """
     return float(np.min(switch_odds(recombination, num_nodes))) * (1 - tolerance)
 
@@ -161,7 +203,11 @@ def read_genetic_map(path, positions):
     Only the position and map columns are used. Genetic positions are linearly
     interpolated between map entries, with an implicit entry of 0 cM at
     position 0. Beyond the last entry the recombination rate is zero. This
-    follows ``msprime.RateMap.read_hapmap``.
+    follows :meth:`msprime.RateMap.read_hapmap`.
+
+    :param path: The path of the genetic map.
+    :param positions: An array of physical positions.
+    :return: An array of the genetic position of each one, in Morgans.
     """
     map_position, map_cm = np.loadtxt(
         path, skiprows=1, usecols=(1, 3), unpack=True, ndmin=2
@@ -183,13 +229,16 @@ def recombination_probabilities(recombination_rate, positions):
     """
     Return the probability of recombination between each site and the
     previous one, given either a constant rate per unit of sequence length or
-    the path to a HapMap genetic map (see read_genetic_map). The genetic
+    a HapMap genetic map (see :func:`tsls.read_genetic_map`). The genetic
     distance d (Morgans) between adjacent sites is converted to the
     probability of an odd number of crossovers using Haldane's map function,
     (1 - exp(-2d)) / 2. The first site has probability 0.
 
-    The result is the per-site recombination probability r_j taken by
-    tsls.Hmm.
+    :param recombination_rate: The recombination rate per unit of sequence
+        length, or the path of a genetic map.
+    :param positions: An array of the position of each site.
+    :return: An array of the recombination probability at each site, for
+        the ``recombination`` of :class:`tsls.Hmm`.
     """
     positions = np.asarray(positions, dtype=np.float64)
     if isinstance(recombination_rate, (str, pathlib.Path)):

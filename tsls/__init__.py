@@ -2,7 +2,7 @@
 The Li and Stephens HMM on a tree sequence.
 """
 
-from _tsls import LibraryError, MatchImpossible
+from _tsls import MISSING_DATA, LibraryError, MatchImpossible
 
 from ._version import __version__
 from .matching import (
@@ -24,6 +24,7 @@ from .model import (
 )
 
 __all__ = [
+    "MISSING_DATA",
     "THRESHOLD_TOLERANCE",
     "CompressedMatrix",
     "Hmm",

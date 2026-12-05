@@ -187,11 +187,11 @@ insert_edge(
  * innermost loop of the HMM, so there is deliberately no assert here (the
  * Python module is compiled with asserts on); the marks are checked in
  * tsls_hmm_check_state. */
-static ALWAYS_INLINE allele_t
+static ALWAYS_INLINE tsls_allele_t
 get_memoised_allelic_state(tsls_node_t *restrict tree, tsk_id_t u,
-    allele_t ancestral_state, tsk_id_t *restrict touched, int *num_touched)
+    tsls_allele_t ancestral_state, tsk_id_t *restrict touched, int *num_touched)
 {
-    allele_t state;
+    tsls_allele_t state;
     tsk_id_t v = u;
     int n = *num_touched;
 
@@ -253,7 +253,8 @@ seek_tree_position(tsk_tree_position_t *tp, double x)
  */
 
 int
-compressed_matrix_alloc(compressed_matrix_t *self, size_t num_sites, size_t block_size)
+tsls_compressed_matrix_alloc(
+    tsls_compressed_matrix_t *self, size_t num_sites, size_t block_size)
 {
     int ret = 0;
 
@@ -278,7 +279,7 @@ out:
 }
 
 int
-compressed_matrix_free(compressed_matrix_t *self)
+tsls_compressed_matrix_free(tsls_compressed_matrix_t *self)
 {
     tsls_safe_free(self->normalisation_factor);
     tsls_safe_free(self->num_values);
@@ -290,7 +291,7 @@ compressed_matrix_free(compressed_matrix_t *self)
 }
 
 size_t
-compressed_matrix_get_total_values(const compressed_matrix_t *self)
+tsls_compressed_matrix_get_total_values(const tsls_compressed_matrix_t *self)
 {
     size_t j;
     size_t total = 0;
@@ -311,7 +312,7 @@ aligned_size(size_t size)
 /* Store the likelihoods of the specified nodes at this site, and if
  * with_flags is true their recombination_required flags. */
 static int WARN_UNUSED
-compressed_matrix_store_site(compressed_matrix_t *self, tsk_id_t site,
+tsls_compressed_matrix_store_site(tsls_compressed_matrix_t *self, tsk_id_t site,
     double normalisation_factor, int num_values, const tsk_id_t *restrict nodes,
     const tsls_likelihood_t *restrict L, const tsls_node_t *restrict tree,
     bool with_flags)
@@ -358,7 +359,7 @@ out:
 /* Store the normalised Viterbi values of the specified nodes at this site,
  * exp(-(cost - best_cost)), and their recombination_required flags. */
 static int WARN_UNUSED
-compressed_matrix_store_costs(compressed_matrix_t *self, tsk_id_t site,
+tsls_compressed_matrix_store_costs(tsls_compressed_matrix_t *self, tsk_id_t site,
     double normalisation_factor, int num_values, const tsk_id_t *restrict nodes,
     const tsls_likelihood_t *restrict L, const tsls_node_t *restrict tree,
     double best_cost)
@@ -508,7 +509,7 @@ tsls_index_encode_alleles(
             ret = code;
             goto out;
         }
-        self->ancestral_state[j] = (allele_t) code;
+        self->ancestral_state[j] = (tsls_allele_t) code;
         for (k = 0; k < ts->site_mutations_length[j]; k++) {
             mutation = &ts->site_mutations[j][k];
             code = encode_allele(mutation->derived_state, mutation->derived_state_length,
@@ -519,7 +520,7 @@ tsls_index_encode_alleles(
             }
             assert(mutation->id == (tsk_id_t) (self->site_mutations_offset[j] + k));
             self->mutation_node[mutation->id] = mutation->node;
-            self->mutation_derived_state[mutation->id] = (allele_t) code;
+            self->mutation_derived_state[mutation->id] = (tsls_allele_t) code;
         }
         /* With the numbering from the tree sequence, a site always has at
          * least two alleles, so that a haplotype can differ from a site with
@@ -915,7 +916,7 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index,
     /* Alloc in blocks of at least 4MiB, and large enough to hold the
      * traceback delta for a site at which every node changes. */
     self->traceback_block_size
-        = TSK_MAX(4 * 1024 * 1024, (2 * N + 2) * sizeof(traceback_entry_t));
+        = TSK_MAX(4 * 1024 * 1024, (2 * N + 2) * sizeof(tsls_traceback_entry_t));
     /* If the traceback allocator is using more than 2GiB of RAM free it, so
      * that other threads can use the memory */
     self->traceback_realloc_size = 2L * 1024L * 1024L * 1024L;
@@ -1165,13 +1166,13 @@ tsls_hmm_add_likelihood(tsls_hmm_t *self, tsk_id_t u, double value)
 }
 
 /* Record u's Viterbi state before it changes, at most once in each part of
- * the site's traceback delta (see traceback_delta_t): whether it is listed,
+ * the site's traceback delta (see tsls_traceback_delta_t): whether it is listed,
  * its cost and the site of its last change. */
 static inline void
 tsls_hmm_record_state(
     tsls_hmm_t *self, tsk_id_t u, bool listed, double cost, int32_t site)
 {
-    traceback_entry_t *entry;
+    tsls_traceback_entry_t *entry;
 
     if (self->stamp[u] != self->current_stamp) {
         self->stamp[u] = self->current_stamp;
@@ -1435,7 +1436,7 @@ tsls_hmm_set_allelic_state(tsls_hmm_t *self, const tsk_id_t site)
 {
     const tsls_index_t *index = self->index;
     const tsk_id_t *restrict node = index->mutation_node;
-    const allele_t *restrict derived_state = index->mutation_derived_state;
+    const tsls_allele_t *restrict derived_state = index->mutation_derived_state;
     const tsk_size_t stop = index->site_mutations_offset[site + 1];
     tsk_size_t j;
 
@@ -1558,11 +1559,12 @@ tsls_hmm_set_listed_ancestors(tsls_hmm_t *self)
  * likelihood, so the walk goes up the list's own tree rather than the
  * whole tree. States found are memoised on the list nodes passed, as in
  * get_memoised_allelic_state. */
-static ALWAYS_INLINE allele_t
+static ALWAYS_INLINE tsls_allele_t
 get_listed_allelic_state(tsls_node_t *restrict tree, const tsls_likelihood_t *restrict L,
-    tsk_id_t u, allele_t ancestral_state, tsk_id_t *restrict touched, int *num_touched)
+    tsk_id_t u, tsls_allele_t ancestral_state, tsk_id_t *restrict touched,
+    int *num_touched)
 {
-    allele_t state;
+    tsls_allele_t state;
     tsk_id_t v = u;
     int n = *num_touched;
 
@@ -1655,7 +1657,8 @@ tsls_hmm_coalesce_likelihoods(tsls_hmm_t *self)
 }
 
 static inline double
-emission_probability(allele_t node_state, allele_t state, double mu, double num_alleles)
+emission_probability(
+    tsls_allele_t node_state, tsls_allele_t state, double mu, double num_alleles)
 {
     if (state == TSLS_MISSING_DATA || node_state == state) {
         return 1 - (num_alleles - 1) * mu;
@@ -1664,7 +1667,7 @@ emission_probability(allele_t node_state, allele_t state, double mu, double num_
 }
 
 static inline int
-check_haplotype_state(const tsls_hmm_t *self, tsk_id_t site, allele_t state)
+check_haplotype_state(const tsls_hmm_t *self, tsk_id_t site, tsls_allele_t state)
 {
     const tsk_size_t num_alleles = self->index->num_alleles[site];
 
@@ -1729,14 +1732,14 @@ tsls_hmm_total_likelihood(const tsls_hmm_t *self)
 }
 
 /* Store the changes recorded at this site as its traceback delta (see
- * traceback_delta_t), and start recording the next site's. */
+ * tsls_traceback_delta_t), and start recording the next site's. */
 static int WARN_UNUSED
 tsls_hmm_store_traceback(tsls_hmm_t *self, const tsk_id_t site)
 {
     int ret = 0;
-    traceback_delta_t *restrict delta = &self->traceback[site];
+    tsls_traceback_delta_t *restrict delta = &self->traceback[site];
     const tsls_likelihood_t *restrict L = self->likelihood;
-    traceback_entry_t *restrict entries = self->delta_buffer;
+    tsls_traceback_entry_t *restrict entries = self->delta_buffer;
     int j, size;
 
     uint32_t *restrict stamp = self->stamp;
@@ -1773,13 +1776,13 @@ tsls_hmm_store_traceback(tsls_hmm_t *self, const tsk_id_t site)
     delta->entries = NULL;
     if (size > 0) {
         delta->entries = tsls_blockalloc_get(&self->traceback_allocator,
-            aligned_size((size_t) size * sizeof(traceback_entry_t)));
+            aligned_size((size_t) size * sizeof(tsls_traceback_entry_t)));
         if (delta->entries == NULL) {
             ret = TSLS_ERR_NO_MEMORY;
             goto out;
         }
         memcpy(delta->entries, self->delta_buffer,
-            (size_t) size * sizeof(traceback_entry_t));
+            (size_t) size * sizeof(tsls_traceback_entry_t));
     }
     self->total_traceback_size += (size_t) self->num_likelihood_nodes;
     self->total_delta_size += (size_t) size;
@@ -1821,7 +1824,7 @@ tsls_hmm_push_ceiling(tsls_hmm_t *self, tsk_id_t site, double ceiling)
  * change (see below), so the values stored are not all exact. */
 static int WARN_UNUSED
 tsls_hmm_process_site_viterbi(tsls_hmm_t *self, const tsk_id_t site,
-    const allele_t state, bool skip_dead, compressed_matrix_t *output)
+    const tsls_allele_t state, bool skip_dead, tsls_compressed_matrix_t *output)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     int ret = 0;
@@ -1830,7 +1833,7 @@ tsls_hmm_process_site_viterbi(tsls_hmm_t *self, const tsk_id_t site,
     const double ceiling = self->best_cost + self->switch_cost[site];
     const double match_cost = self->match_cost[site];
     const double mismatch_cost = self->mismatch_cost[site];
-    const allele_t ancestral_state = self->index->ancestral_state[site];
+    const tsls_allele_t ancestral_state = self->index->ancestral_state[site];
     tsk_id_t *restrict touched = self->likelihood_nodes_tmp;
     double *restrict new_cost = self->values_tmp;
     /* The recombination_required flag, plus 2 if the node mismatched */
@@ -1838,7 +1841,7 @@ tsls_hmm_process_site_viterbi(tsls_hmm_t *self, const tsk_id_t site,
     int num_touched = 0;
     double best, cost, prune_limit, floor, dead, matched;
     tsk_id_t u, best_node;
-    allele_t allele;
+    tsls_allele_t allele;
     int j;
 
     self->ceiling[site] = ceiling;
@@ -1938,7 +1941,7 @@ tsls_hmm_process_site_viterbi(tsls_hmm_t *self, const tsk_id_t site,
      * whose recombination_required flag differs from the inherited one. */
     tsls_hmm_coalesce_listed_likelihoods(self);
     if (output != NULL) {
-        ret = compressed_matrix_store_costs(output, site,
+        ret = tsls_compressed_matrix_store_costs(output, site,
             exp(-((best - self->best_cost) + self->stay_cost[site]
                   + self->emission_base[site])),
             self->num_likelihood_nodes, L_nodes, L, tree, best);
@@ -1958,7 +1961,7 @@ out:
  * first site, previous_total is negative and we use the current total. */
 static int WARN_UNUSED
 tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
-    const allele_t state, double *previous_total, compressed_matrix_t *output)
+    const tsls_allele_t state, double *previous_total, tsls_compressed_matrix_t *output)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     int ret = 0;
@@ -1968,7 +1971,7 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
     const double mu = self->mismatch_rate[site];
     const double n = tsls_hmm_get_n(self);
     const double num_alleles = (double) self->index->num_alleles[site];
-    const allele_t ancestral_state = self->index->ancestral_state[site];
+    const tsls_allele_t ancestral_state = self->index->ancestral_state[site];
     tsk_id_t *restrict touched = self->likelihood_nodes_tmp;
     int num_touched = 0;
     double total, normalisation_factor, p_e;
@@ -2004,7 +2007,7 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
     }
     tsls_hmm_prune(self);
     *previous_total = tsls_hmm_total_likelihood(self);
-    ret = compressed_matrix_store_site(output, site, normalisation_factor,
+    ret = tsls_compressed_matrix_store_site(output, site, normalisation_factor,
         self->num_likelihood_nodes, L_nodes, L, self->tree, false);
     if (ret != 0) {
         goto out;
@@ -2027,8 +2030,8 @@ typedef struct {
 
 static int WARN_UNUSED
 tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
-    const allele_t state, const double *forward_normalisation_factor,
-    backward_transition_t *transition, compressed_matrix_t *output)
+    const tsls_allele_t state, const double *forward_normalisation_factor,
+    backward_transition_t *transition, tsls_compressed_matrix_t *output)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     int ret = 0;
@@ -2037,7 +2040,7 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
     const double mu = self->mismatch_rate[site];
     const double n = tsls_hmm_get_n(self);
     const double num_alleles = (double) self->index->num_alleles[site];
-    const allele_t ancestral_state = self->index->ancestral_state[site];
+    const tsls_allele_t ancestral_state = self->index->ancestral_state[site];
     tsk_id_t *restrict touched = self->likelihood_nodes_tmp;
     int num_touched = 0;
     double x;
@@ -2055,8 +2058,9 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
         tsls_hmm_prune(self);
     }
     tsls_hmm_insert_mutation_likelihoods(self, site);
-    ret = compressed_matrix_store_site(output, site, forward_normalisation_factor[site],
-        self->num_likelihood_nodes, L_nodes, L, self->tree, false);
+    ret = tsls_compressed_matrix_store_site(output, site,
+        forward_normalisation_factor[site], self->num_likelihood_nodes, L_nodes, L,
+        self->tree, false);
     if (ret != 0) {
         goto out;
     }
@@ -2153,8 +2157,8 @@ tsls_hmm_set_list_index(tsls_hmm_t *self)
 static int
 cmp_mutation_range(const void *a, const void *b)
 {
-    const mutation_range_t *x = (const mutation_range_t *) a;
-    const mutation_range_t *y = (const mutation_range_t *) b;
+    const tsls_mutation_range_t *x = (const tsls_mutation_range_t *) a;
+    const tsls_mutation_range_t *y = (const tsls_mutation_range_t *) b;
 
     /* Outer ranges first, and later mutations on a node last */
     if (x->start != y->start) {
@@ -2196,7 +2200,7 @@ tsls_hmm_number_tree(tsls_hmm_t *self, tsk_id_t site)
     const size_t max_ranges = mutations_stop - mutations_start + 1;
     const tsk_id_t best_node
         = site > 0 ? self->max_likelihood_node[site - 1] : NULL_NODE;
-    mutation_range_t *ranges;
+    tsls_mutation_range_t *ranges;
     tsk_id_t root, u, p, s, k_site;
     tsk_size_t i;
     int32_t num_nodes, j, k, num_ranges;
@@ -2316,7 +2320,7 @@ out:
 }
 
 static inline int
-tsls_hmm_add_segment(tsls_hmm_t *self, int num, int32_t x, allele_t allele)
+tsls_hmm_add_segment(tsls_hmm_t *self, int num, int32_t x, tsls_allele_t allele)
 {
     if (num > 0 && self->segment_start[num - 1] == x) {
         self->segment_allele[num - 1] = allele;
@@ -2335,9 +2339,9 @@ tsls_hmm_add_segment(tsls_hmm_t *self, int num, int32_t x, allele_t allele)
 static int
 tsls_hmm_site_segments(tsls_hmm_t *self, tsk_id_t site)
 {
-    const mutation_range_t *restrict ranges = self->ranges;
+    const tsls_mutation_range_t *restrict ranges = self->ranges;
     const int32_t stop = self->range_offset[site + 1];
-    const allele_t ancestral_state = self->index->ancestral_state[site];
+    const tsls_allele_t ancestral_state = self->index->ancestral_state[site];
     int32_t *restrict stack = self->range_stack;
     int32_t j, r;
     int top, num;
@@ -2371,7 +2375,7 @@ tsls_hmm_site_segments(tsls_hmm_t *self, tsk_id_t site)
 
 /* Returns the allele at the numbered position x, given the site's
  * segments. */
-static inline allele_t
+static inline tsls_allele_t
 tsls_hmm_segment_allele(const tsls_hmm_t *self, int num_segments, int32_t x)
 {
     const int32_t *restrict start = self->segment_start;
@@ -2531,7 +2535,7 @@ tsls_hmm_compact_indexed(tsls_hmm_t *self, tsk_id_t site)
  * next, and the whole list when it has grown enough. */
 static int WARN_UNUSED
 tsls_hmm_process_site_indexed(
-    tsls_hmm_t *self, tsk_id_t site, allele_t state, bool skip_dead)
+    tsls_hmm_t *self, tsk_id_t site, tsls_allele_t state, bool skip_dead)
 {
     int ret = 0;
     tsls_likelihood_t *restrict L = self->likelihood;
@@ -2681,8 +2685,8 @@ tsls_hmm_next_stamp(tsls_hmm_t *self)
 
 static int WARN_UNUSED
 tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
-    const allele_t *haplotype, const double *forward_normalisation_factor,
-    compressed_matrix_t *output)
+    const tsls_allele_t *haplotype, const double *forward_normalisation_factor,
+    tsls_compressed_matrix_t *output)
 {
     int ret = 0;
     tsk_tree_position_t tp;
@@ -2819,11 +2823,11 @@ out:
  * the nodes' costs and sites, and their membership of the list in the
  * traceback_flag (1 if listed, -1 if not). */
 static inline void
-tsls_hmm_undo_traceback_entries(tsls_hmm_t *self, const traceback_delta_t *delta,
+tsls_hmm_undo_traceback_entries(tsls_hmm_t *self, const tsls_traceback_delta_t *delta,
     int start, int stop, tsls_node_t *restrict tree)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
-    const traceback_entry_t *restrict entries = delta->entries;
+    const tsls_traceback_entry_t *restrict entries = delta->entries;
     tsk_id_t u;
     int j;
 
@@ -2852,7 +2856,7 @@ tsls_hmm_undo_traceback_entries(tsls_hmm_t *self, const traceback_delta_t *delta
  * smaller than ceiling[j] (ceiling_pse[j] <= s). */
 static int WARN_UNUSED
 tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
-    allele_t *restrict match, size_t *path_length_out, double *restrict path_left,
+    tsls_allele_t *restrict match, size_t *path_length_out, double *restrict path_left,
     double *restrict path_right, tsk_id_t *restrict path_parent)
 {
     int ret = 0;
@@ -2862,7 +2866,7 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
     bool valid, recombine;
     tsls_node_t *restrict tree = self->tree;
     const tsls_likelihood_t *restrict L = self->likelihood;
-    const traceback_delta_t *delta;
+    const tsls_traceback_delta_t *delta;
     const double *restrict sites_position = self->sites_position;
     /* Every root of the traceback tree has the virtual root as its parent,
      * whose allelic state is the site's ancestral state, so the walk to find
@@ -2996,9 +3000,9 @@ out:
  * likelihood (before normalisation) as the normalisation factor. */
 int
 tsls_hmm_find_path_matrix(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
-    const allele_t *haplotype, allele_t *matched_haplotype, size_t *path_length,
-    double *path_left, double *path_right, tsk_id_t *path_parent,
-    compressed_matrix_t *output)
+    const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
+    size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
+    tsls_compressed_matrix_t *output)
 {
     int ret = 0;
     bool valid_window = false;
@@ -3037,8 +3041,8 @@ out:
 
 int
 tsls_hmm_find_path(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
-    const allele_t *haplotype, allele_t *matched_haplotype, size_t *path_length,
-    double *path_left, double *path_right, tsk_id_t *path_parent)
+    const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
+    size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent)
 {
     return tsls_hmm_find_path_matrix(self, start, end, haplotype, matched_haplotype,
         path_length, path_left, path_right, path_parent, NULL);
@@ -3046,7 +3050,7 @@ tsls_hmm_find_path(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
 
 int
 tsls_hmm_forward(
-    tsls_hmm_t *self, const allele_t *haplotype, compressed_matrix_t *output)
+    tsls_hmm_t *self, const tsls_allele_t *haplotype, tsls_compressed_matrix_t *output)
 {
     int ret = 0;
 
@@ -3063,8 +3067,8 @@ out:
 }
 
 int
-tsls_hmm_backward(tsls_hmm_t *self, const allele_t *haplotype,
-    const double *forward_normalisation_factor, compressed_matrix_t *output)
+tsls_hmm_backward(tsls_hmm_t *self, const tsls_allele_t *haplotype,
+    const double *forward_normalisation_factor, tsls_compressed_matrix_t *output)
 {
     int ret = 0;
     size_t j;
