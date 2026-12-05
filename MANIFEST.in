@@ -1,9 +1,28 @@
-include git-submodules/tskit/python/lwt_interface/*.h
-include lib/*.h
-include git-submodules/tskit/c/*.h
-include git-submodules/tskit/c/tskit/*.h
-include git-submodules/tskit/c/subprojects/kastore/*.h
+# setuptools_scm adds every file that is in git to the sdist, including the
+# whole tskit submodule. The sdist only needs what it takes to build the
+# extension module and run the tests.
+prune .github
+prune benchmarking
+prune docs
+prune verification
+prune lib/subprojects
+prune lib/tests
+exclude lib/meson.build
+exclude .clang-format .gitignore .gitmodules prek.toml uv.lock
+
 include README.md
+include CHANGELOG.md
 include LICENSE
 include LICENSING.md
+include lib/*.h
 recursive-include tests *.py
+
+# From tskit, only the C library and the headers that setup.py builds with.
+prune git-submodules/tskit
+include git-submodules/tskit/LICENSE
+include git-submodules/tskit/c/tskit.h
+include git-submodules/tskit/c/tskit/*.h
+include git-submodules/tskit/c/tskit/*.c
+include git-submodules/tskit/c/subprojects/kastore/kastore.h
+include git-submodules/tskit/c/subprojects/kastore/kastore.c
+include git-submodules/tskit/python/lwt_interface/tskit_lwt_interface.h
