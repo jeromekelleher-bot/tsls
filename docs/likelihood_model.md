@@ -1,3 +1,5 @@
+(sec_likelihood_model)=
+
 # The likelihood model
 
 This document defines the HMM that tsls computes, shows that sc2ts's
