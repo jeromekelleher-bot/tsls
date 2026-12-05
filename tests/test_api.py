@@ -15,6 +15,7 @@ API = [
     "MatchImpossible",
     "THRESHOLD_TOLERANCE",
     "TreeSequence",
+    "ViterbiMatch",
     "__version__",
     "load_compressed_matrix",
     "lossless_threshold",

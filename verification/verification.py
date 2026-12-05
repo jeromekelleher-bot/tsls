@@ -134,6 +134,47 @@ def n_weighted_rho(rho, n):
     return float(tsls.recombination_probability(rho, n))
 
 
+class Matcher:
+    """
+    A tsls.Hmm with the parameters of a model, which are arguments of each
+    run of the Hmm.
+    """
+
+    def __init__(
+        self,
+        hmm,
+        recombination,
+        mismatch,
+        *,
+        likelihood_threshold=None,
+        relative_prune_threshold=None,
+    ):
+        self.hmm = hmm
+        self.recombination = recombination
+        self.mismatch = mismatch
+        self.thresholds = dict(
+            likelihood_threshold=likelihood_threshold,
+            relative_prune_threshold=relative_prune_threshold,
+        )
+
+    def viterbi(self, h):
+        return self.hmm.viterbi(h, self.recombination, self.mismatch, **self.thresholds)
+
+    def forward_matrix(self, h):
+        return self.hmm.forward_matrix(
+            h, self.recombination, self.mismatch, **self.thresholds
+        )
+
+    def backward_matrix(self, h, normalisation_factor):
+        return self.hmm.backward_matrix(
+            h,
+            self.recombination,
+            self.mismatch,
+            normalisation_factor,
+            **self.thresholds,
+        )
+
+
 def make_matcher(
     ts,
     mu,
@@ -146,37 +187,34 @@ def make_matcher(
     tree_sequence=None,
 ):
     """
-    Return a tsls.Hmm. With weight_by_n=False, rho is the recombination of
+    Return a Matcher. With weight_by_n=False, rho is the recombination of
     an engine that does not divide by n, as in sc2ts. tsls
     always divides by n, so we give it the recombination probability with
     the same switch odds. This gives the same Viterbi paths and posteriors
     (docs/likelihood_model.md); only the forward log likelihood differs.
     """
-    m = ts.num_sites
     if tree_sequence is None:
         tree_sequence = tsls.TreeSequence(ts, alleles=ALLELES)
     if not weight_by_n:
         rho = n_weighted_rho(rho, ts.num_nodes)
-    return tsls.Hmm(
-        tree_sequence,
-        np.full(m, rho),
-        np.full(m, mu),
+    return Matcher(
+        tsls.Hmm(tree_sequence, count_distinct=count_distinct),
+        rho,
+        mu,
         likelihood_threshold=likelihood_threshold,
         relative_prune_threshold=relative_prune_threshold,
-        count_distinct=count_distinct,
     )
 
 
 def viterbi(am, ts, h):
     """
-    Return the (path, matched) tuple, where path[j] is the node copied at
-    site j.
+    Return the (path, match) tuple, where path[j] is the node copied at
+    site j and match is the tsls.ViterbiMatch.
     """
-    m = ts.num_sites
-    (left, _, parent), matched = am.find_path(h.astype(np.int8), 0, m)
-    index = np.argsort(left)
-    segment = np.searchsorted(left[index], ts.sites_position, side="right") - 1
-    return parent[index][segment], matched
+    match = am.viterbi(h.astype(np.int8))
+    index = np.argsort(match.left)
+    segment = np.searchsorted(match.left[index], ts.sites_position, side="right") - 1
+    return match.parent[index][segment], match
 
 
 def posterior(am, h):
@@ -636,7 +674,7 @@ def threading_replicate(
         ts, mu, rho, weight_by_n=weight_by_n, likelihood_threshold=likelihood_threshold
     )
     before = time.perf_counter()
-    path, _ = viterbi(am, ts, h)
+    path, match = viterbi(am, ts, h)
     viterbi_time = time.perf_counter() - before
 
     distance = np.zeros(m, dtype=int)
@@ -657,7 +695,7 @@ def threading_replicate(
         "mean_distance": np.mean(distance[distance >= 0]),
         "median_time_error": np.median(time_error),
         "viterbi_time": viterbi_time,
-        "mean_traceback_size": am.mean_traceback_size,
+        "mean_traceback_size": match.mean_traceback_size,
         "num_nodes": ts.num_nodes,
         "num_sites": m,
     }

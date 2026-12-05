@@ -60,12 +60,13 @@ def main(genetic_map, mu, query_ids, missing, repeats, index_min_sites):
             kwargs = {}
             if index_min_sites is not None:
                 kwargs["index_min_sites"] = index_min_sites
-            hmm = tsls.Hmm(reference, r, np.full(m, mu), **kwargs)
+            hmm = tsls.Hmm(reference, **kwargs)
             before = time.perf_counter()
-            (left, right, parent), matched = hmm.find_path(h, start, end)
+            match = hmm.viterbi(h, r, mu_array, start, end)
             seconds = time.perf_counter() - before
+            left, matched = match.left, match.matched_haplotype
             digest = hashlib.md5()
-            for array in [left, right, parent, matched]:
+            for array in [left, match.right, match.parent, matched]:
                 digest.update(np.ascontiguousarray(array).tobytes())
             log_likelihood = matcher.model_path_log_likelihood(
                 h,
@@ -85,9 +86,9 @@ def main(genetic_map, mu, query_ids, missing, repeats, index_min_sites):
                 "segments": len(left),
                 "path": digest.hexdigest()[:12],
                 "log_likelihood": log_likelihood,
-                "mean_values": round(hmm.mean_num_values, 1),
-                "traceback": round(hmm.mean_traceback_size, 1),
-                "delta": round(getattr(hmm, "mean_delta_size", float("nan")), 2),
+                "mean_values": round(match.mean_num_values, 1),
+                "traceback": round(match.mean_traceback_size, 1),
+                "delta": round(match.mean_delta_size, 2),
                 "memory_mib": round(hmm.total_memory / 2**20, 1),
             }
             counts = getattr(hmm, "step_counts", None)

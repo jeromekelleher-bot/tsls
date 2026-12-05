@@ -757,10 +757,9 @@ tsls_hmm_print_state(tsls_hmm_t *self, FILE *out)
     tsk_id_t u;
 
     fprintf(out, "HMM state\n");
-    fprintf(out, "site\tposition\trecomb_rate\tmut_rate\tnum_alleles\tancestral\n");
+    fprintf(out, "site\tposition\tnum_alleles\tancestral\n");
     for (j = 0; j < (int) self->num_sites; j++) {
-        fprintf(out, "%d\t%f\t%f\t%f\t%d\t%d\n", j, self->sites_position[j],
-            self->recombination_rate[j], self->mismatch_rate[j],
+        fprintf(out, "%d\t%f\t%d\t%d\n", j, self->sites_position[j],
             (int) self->index->num_alleles[j], (int) self->index->ancestral_state[j]);
     }
     fprintf(out, "tree = \n");
@@ -837,16 +836,13 @@ tsls_hmm_compute_costs(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end)
 }
 
 int
-tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index,
-    const double *recombination_rate, const double *mismatch_rate,
-    double likelihood_threshold, int flags)
+tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int flags)
 {
     int ret = 0;
     const size_t N = index->num_nodes;
 
     memset(self, 0, sizeof(tsls_hmm_t));
     self->flags = flags;
-    self->likelihood_threshold = likelihood_threshold;
     self->index_min_sites = 16;
     self->index = index;
     self->tree_sequence = index->tree_sequence;
@@ -854,9 +850,6 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index,
     self->num_nodes = N;
     self->sites_position = index->sites_position;
     self->sequence_length = index->sequence_length;
-    self->recombination_rate
-        = malloc((self->num_sites + 1) * sizeof(*self->recombination_rate));
-    self->mismatch_rate = malloc((self->num_sites + 1) * sizeof(*self->mismatch_rate));
     self->traceback = calloc(self->num_sites + 1, sizeof(*self->traceback));
     self->max_likelihood_node = malloc((self->num_sites + 1) * sizeof(tsk_id_t));
 
@@ -894,8 +887,7 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index,
     self->listed_bits = calloc(N / 64 + 2, sizeof(*self->listed_bits));
     self->range_offset = malloc((self->num_sites + 2) * sizeof(*self->range_offset));
 
-    if (self->recombination_rate == NULL || self->mismatch_rate == NULL
-        || self->traceback == NULL || self->max_likelihood_node == NULL
+    if (self->traceback == NULL || self->max_likelihood_node == NULL
         || self->tree == NULL || self->likelihood == NULL || self->num_children == NULL
         || self->num_below == NULL || self->num_inheriting == NULL
         || self->likelihood_nodes == NULL || self->likelihood_nodes_tmp == NULL
@@ -925,10 +917,6 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index,
         ret = TSLS_ERR_NO_MEMORY;
         goto out;
     }
-    memcpy(self->recombination_rate, recombination_rate,
-        self->num_sites * sizeof(*self->recombination_rate));
-    memcpy(self->mismatch_rate, mismatch_rate,
-        self->num_sites * sizeof(*self->mismatch_rate));
     memset(self->max_likelihood_node, 0xff, self->num_sites * sizeof(tsk_id_t));
     memset(self->preorder, 0xff, (N + 1) * sizeof(*self->preorder));
     memset(self->stamp, 0, (N + 1) * sizeof(*self->stamp));
@@ -940,8 +928,6 @@ out:
 int
 tsls_hmm_free(tsls_hmm_t *self)
 {
-    tsls_safe_free(self->recombination_rate);
-    tsls_safe_free(self->mismatch_rate);
     tsls_large_free_array(self->tree, self->num_nodes);
     tsls_large_free_array(self->likelihood, self->num_nodes);
     tsls_large_free_array(self->num_children, self->num_nodes);
@@ -982,24 +968,33 @@ tsls_hmm_free(tsls_hmm_t *self)
     return 0;
 }
 
-/* In Viterbi, give the nodes whose normalised values are below the
- * threshold the value likelihood_threshold. A node with a value below t
- * has odds less than t of being on an optimal path rather than the best
- * node at the site, so any path whose odds relative to the best path are at
- * least t is kept (see docs/likelihood_model.md). Unlike relative
- * pruning, this works with sparse sites. */
-int
-tsls_hmm_set_prune_threshold(tsls_hmm_t *self, double threshold)
+/* Set the parameters for a run (see tsls_hmm_params_t). The rates are
+ * borrowed until tsls_hmm_clear_params. */
+static int WARN_UNUSED
+tsls_hmm_set_params(tsls_hmm_t *self, const tsls_hmm_params_t *params)
 {
     int ret = 0;
 
-    if (!(threshold >= 0 && threshold <= 1)) {
+    if (!(params->prune_threshold >= 0 && params->prune_threshold <= 1)
+        || !(params->relative_prune_threshold >= 0
+             && params->relative_prune_threshold <= 1)) {
         ret = TSLS_ERR_BAD_PRUNING;
         goto out;
     }
-    self->prune_threshold = threshold;
+    self->recombination_rate = params->recombination_rate;
+    self->mismatch_rate = params->mismatch_rate;
+    self->likelihood_threshold = params->likelihood_threshold;
+    self->prune_threshold = params->prune_threshold;
+    self->relative_prune_threshold = params->relative_prune_threshold;
 out:
     return ret;
+}
+
+static void
+tsls_hmm_clear_params(tsls_hmm_t *self)
+{
+    self->recombination_rate = NULL;
+    self->mismatch_rate = NULL;
 }
 
 /* Number a tree for sparse sites (see tsls_hmm_number_tree) if at least
@@ -1015,24 +1010,6 @@ tsls_hmm_set_index_min_sites(tsls_hmm_t *self, int min_sites)
         goto out;
     }
     self->index_min_sites = min_sites;
-out:
-    return ret;
-}
-
-/* After normalisation at each site (by the maximum for Viterbi and the sum
- * for forward and backward), give nodes with values below threshold times
- * the maximum the value likelihood_threshold. This is approximate, and turns
- * off sparse Viterbi sites; 0 turns it off. */
-int
-tsls_hmm_set_relative_prune_threshold(tsls_hmm_t *self, double threshold)
-{
-    int ret = 0;
-
-    if (!(threshold >= 0 && threshold <= 1)) {
-        ret = TSLS_ERR_BAD_PRUNING;
-        goto out;
-    }
-    self->relative_prune_threshold = threshold;
 out:
     return ret;
 }
@@ -2999,14 +2976,18 @@ out:
  * traceback at each site are also stored in output, with the maximum
  * likelihood (before normalisation) as the normalisation factor. */
 int
-tsls_hmm_find_path_matrix(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
-    const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
+tsls_hmm_viterbi(tsls_hmm_t *self, const tsls_hmm_params_t *params, tsk_id_t start,
+    tsk_id_t end, const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
     size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
     tsls_compressed_matrix_t *output)
 {
     int ret = 0;
     bool valid_window = false;
 
+    ret = tsls_hmm_set_params(self, params);
+    if (ret != 0) {
+        goto out;
+    }
     if (start < 0 || end > (tsk_id_t) self->num_sites || start >= end) {
         ret = TSLS_ERR_BAD_SITE_RANGE;
         goto out;
@@ -3036,24 +3017,20 @@ out:
         memset(self->max_likelihood_node + start, 0xff,
             (size_t) (end - start) * sizeof(*self->max_likelihood_node));
     }
+    tsls_hmm_clear_params(self);
     return ret;
 }
 
 int
-tsls_hmm_find_path(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
-    const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
-    size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent)
-{
-    return tsls_hmm_find_path_matrix(self, start, end, haplotype, matched_haplotype,
-        path_length, path_left, path_right, path_parent, NULL);
-}
-
-int
-tsls_hmm_forward(
-    tsls_hmm_t *self, const tsls_allele_t *haplotype, tsls_compressed_matrix_t *output)
+tsls_hmm_forward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
+    const tsls_allele_t *haplotype, tsls_compressed_matrix_t *output)
 {
     int ret = 0;
 
+    ret = tsls_hmm_set_params(self, params);
+    if (ret != 0) {
+        goto out;
+    }
     if (output->num_sites != self->num_sites) {
         ret = TSLS_ERR_BAD_SITE_RANGE;
         goto out;
@@ -3063,16 +3040,22 @@ tsls_hmm_forward(
             self, MODE_FORWARD, 0, (tsk_id_t) self->num_sites, haplotype, NULL, output);
     }
 out:
+    tsls_hmm_clear_params(self);
     return ret;
 }
 
 int
-tsls_hmm_backward(tsls_hmm_t *self, const tsls_allele_t *haplotype,
-    const double *forward_normalisation_factor, tsls_compressed_matrix_t *output)
+tsls_hmm_backward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
+    const tsls_allele_t *haplotype, const double *forward_normalisation_factor,
+    tsls_compressed_matrix_t *output)
 {
     int ret = 0;
     size_t j;
 
+    ret = tsls_hmm_set_params(self, params);
+    if (ret != 0) {
+        goto out;
+    }
     if (output->num_sites != self->num_sites) {
         ret = TSLS_ERR_BAD_SITE_RANGE;
         goto out;
@@ -3088,6 +3071,7 @@ tsls_hmm_backward(tsls_hmm_t *self, const tsls_allele_t *haplotype,
             forward_normalisation_factor, output);
     }
 out:
+    tsls_hmm_clear_params(self);
     return ret;
 }
 

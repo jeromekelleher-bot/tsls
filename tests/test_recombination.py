@@ -394,17 +394,17 @@ class TestHmmWithRecombinationRate:
         tables.sort()
         return tables.tree_sequence(), a, b
 
-    def find_path(self, recombination, mismatch):
+    def viterbi(self, recombination, mismatch):
         ts, _, _ = self.reference_ts()
-        hmm = tsls.Hmm(ts, recombination, np.full(3, mismatch))
+        hmm = tsls.Hmm(ts)
         h = np.array([1, 1, 1], dtype=np.int8)
-        (left, _, parent), matched = hmm.find_path(h, 0, 3)
-        return left[::-1], parent[::-1], matched
+        match = hmm.viterbi(h, recombination, mismatch)
+        return match.left[::-1], match.parent[::-1], match.matched_haplotype
 
     def test_high_recombination_prefers_switch(self):
         _, a, b = self.reference_ts()
         r = tsls.recombination_probabilities(1e-3, self.positions)
-        left, parent, matched = self.find_path(r, 1e-20)
+        left, parent, matched = self.viterbi(r, 1e-20)
         assert list(parent) == [a, b]
         assert list(left) == [0, 30]
         np.testing.assert_array_equal(matched, [1, 1, 1])
@@ -412,7 +412,7 @@ class TestHmmWithRecombinationRate:
     def test_low_recombination_rate_prefers_mismatch(self):
         _, a, _ = self.reference_ts()
         r = tsls.recombination_probabilities(1e-12, self.positions)
-        _, parent, matched = self.find_path(r, 1e-2)
+        _, parent, matched = self.viterbi(r, 1e-2)
         assert list(parent) == [a]
         np.testing.assert_array_equal(matched, [1, 1, 0])
 
@@ -429,8 +429,8 @@ class TestHmmWithRecombinationRate:
         tables = ts.dump_tables()
         tables.mutations.add_row(site=1, node=b, derived_state="T")
         tables.sort()
-        hmm = tsls.Hmm(tables.tree_sequence(), r, np.full(3, 1e-20))
+        hmm = tsls.Hmm(tables.tree_sequence())
         h = np.array([1, 1, 1], dtype=np.int8)
-        (left, _, parent), matched = hmm.find_path(h, 0, 3)
-        assert list(parent[::-1]) == [a, b]
-        assert list(left[::-1]) == [0, 20]
+        match = hmm.viterbi(h, r, 1e-20)
+        assert list(match.parent[::-1]) == [a, b]
+        assert list(match.left[::-1]) == [0, 20]

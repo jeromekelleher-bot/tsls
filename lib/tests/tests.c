@@ -212,14 +212,17 @@ test_forest_matching(void)
     tsk_id_t parent[4];
     size_t path_length, j, k, l;
     double total;
+    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0, 0 };
 
     build_forest_ts(&ts, false);
     ret = index_init_acgt(&index, &ts);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_alloc(&hmm, &index, rho, mu, DBL_MIN, TSLS_EXTENDED_CHECKS);
+    ret = tsls_hmm_alloc(&hmm, &index, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
+    tsls_hmm_print_state(&hmm, _devnull);
 
-    ret = tsls_hmm_find_path(&hmm, 0, 4, h, match, &path_length, left, right, parent);
+    ret = tsls_hmm_viterbi(
+        &hmm, &params, 0, 4, h, match, &path_length, left, right, parent, NULL);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_EQUAL(path_length, 1);
     CU_ASSERT_EQUAL(parent[0], 1);
@@ -233,21 +236,23 @@ test_forest_matching(void)
     tsls_hmm_print_state(&hmm, _devnull);
 
     /* A window within the right tree, which is found by seeking backwards */
-    ret = tsls_hmm_find_path(&hmm, 2, 4, h, match, &path_length, left, right, parent);
+    ret = tsls_hmm_viterbi(
+        &hmm, &params, 2, 4, h, match, &path_length, left, right, parent, NULL);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_EQUAL(path_length, 1);
     CU_ASSERT_EQUAL(parent[0], 1);
     CU_ASSERT_EQUAL(left[0], 6);
     CU_ASSERT_EQUAL(right[0], 10);
 
-    ret = tsls_hmm_find_path(&hmm, 2, 1, h, match, &path_length, left, right, parent);
+    ret = tsls_hmm_viterbi(
+        &hmm, &params, 2, 1, h, match, &path_length, left, right, parent, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
 
     /* Viterbi with the values recorded */
     ret = tsls_compressed_matrix_alloc(&fm, 4, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_find_path_matrix(
-        &hmm, 0, 4, h, match, &path_length, left, right, parent, &fm);
+    ret = tsls_hmm_viterbi(
+        &hmm, &params, 0, 4, h, match, &path_length, left, right, parent, &fm);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_EQUAL(path_length, 1);
     CU_ASSERT_EQUAL(parent[0], 1);
@@ -262,9 +267,9 @@ test_forest_matching(void)
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_compressed_matrix_alloc(&bm, 4, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_forward(&hmm, h, &fm);
+    ret = tsls_hmm_forward(&hmm, &params, h, &fm);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_backward(&hmm, h, fm.normalisation_factor, &bm);
+    ret = tsls_hmm_backward(&hmm, &params, h, fm.normalisation_factor, &bm);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT(tsls_compressed_matrix_get_total_values(&fm) > 0);
 
@@ -307,33 +312,138 @@ test_bad_inputs(void)
     double left[4], right[4];
     tsk_id_t parent[4];
     size_t path_length;
+    tsls_hmm_params_t params = { rho, zero_mu, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t bad_params;
+    double bad_thresholds[] = { -0.1, 1.1, NAN };
+    size_t j;
 
     build_forest_ts(&ts, false);
     ret = index_init_acgt(&index, &ts);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_alloc(&hmm, &index, rho, zero_mu, DBL_MIN, 0);
+    ret = tsls_hmm_alloc(&hmm, &index, 0);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
 
-    ret = tsls_hmm_find_path(
-        &hmm, 0, 4, bad_h, match, &path_length, left, right, parent);
+    ret = tsls_hmm_viterbi(
+        &hmm, &params, 0, 4, bad_h, match, &path_length, left, right, parent, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
-    ret = tsls_hmm_find_path(
-        &hmm, 0, 4, impossible_h, match, &path_length, left, right, parent);
+    ret = tsls_hmm_viterbi(&hmm, &params, 0, 4, impossible_h, match, &path_length, left,
+        right, parent, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE_EXTREME_MUTATION_PROBA);
 
     ret = tsls_compressed_matrix_alloc(&cm, 4, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_forward(&hmm, impossible_h, &cm);
+    ret = tsls_hmm_forward(&hmm, &params, impossible_h, &cm);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
-    ret = tsls_hmm_backward(&hmm, h, norm, &cm);
+    ret = tsls_hmm_backward(&hmm, &params, h, norm, &cm);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_NORMALISATION_FACTOR);
+
+    /* The prune thresholds are checked by each run */
+    for (j = 0; j < sizeof(bad_thresholds) / sizeof(*bad_thresholds); j++) {
+        bad_params = params;
+        bad_params.prune_threshold = bad_thresholds[j];
+        ret = tsls_hmm_viterbi(
+            &hmm, &bad_params, 0, 4, h, match, &path_length, left, right, parent, NULL);
+        CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PRUNING);
+        bad_params = params;
+        bad_params.relative_prune_threshold = bad_thresholds[j];
+        ret = tsls_hmm_viterbi(
+            &hmm, &bad_params, 0, 4, h, match, &path_length, left, right, parent, NULL);
+        CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PRUNING);
+        ret = tsls_hmm_forward(&hmm, &bad_params, h, &cm);
+        CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PRUNING);
+        ret = tsls_hmm_backward(&hmm, &bad_params, h, norm, &cm);
+        CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PRUNING);
+    }
     tsls_compressed_matrix_free(&cm);
 
     ret = tsls_compressed_matrix_alloc(&cm, 3, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_forward(&hmm, h, &cm);
+    ret = tsls_hmm_forward(&hmm, &params, h, &cm);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
     tsls_compressed_matrix_free(&cm);
+
+    tsls_hmm_free(&hmm);
+    tsls_index_free(&index);
+    tsk_treeseq_free(&ts);
+}
+
+/* Run Viterbi and forward on the HMM with the specified parameters, and
+ * check the results against those of a new HMM. */
+static void
+verify_params(tsls_hmm_t *hmm, const tsls_index_t *index,
+    const tsls_hmm_params_t *params, const tsls_allele_t *h)
+{
+    int ret;
+    tsls_hmm_t fresh;
+    tsls_compressed_matrix_t fm[2];
+    tsls_hmm_t *hmms[] = { hmm, &fresh };
+    tsls_allele_t match[2][4];
+    double left[2][4], right[2][4];
+    tsk_id_t parent[2][4];
+    size_t path_length[2];
+    size_t j, k;
+
+    ret = tsls_hmm_alloc(&fresh, index, TSLS_EXTENDED_CHECKS);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    for (j = 0; j < 2; j++) {
+        ret = tsls_hmm_viterbi(hmms[j], params, 0, 4, h, match[j], &path_length[j],
+            left[j], right[j], parent[j], NULL);
+        CU_ASSERT_EQUAL_FATAL(ret, 0);
+        ret = tsls_compressed_matrix_alloc(&fm[j], 4, 1024);
+        CU_ASSERT_EQUAL_FATAL(ret, 0);
+        ret = tsls_hmm_forward(hmms[j], params, h, &fm[j]);
+        CU_ASSERT_EQUAL_FATAL(ret, 0);
+    }
+    CU_ASSERT_EQUAL_FATAL(path_length[0], path_length[1]);
+    for (k = 0; k < path_length[0]; k++) {
+        CU_ASSERT_EQUAL(left[0][k], left[1][k]);
+        CU_ASSERT_EQUAL(right[0][k], right[1][k]);
+        CU_ASSERT_EQUAL(parent[0][k], parent[1][k]);
+    }
+    for (k = 0; k < 4; k++) {
+        CU_ASSERT_EQUAL(match[0][k], match[1][k]);
+        CU_ASSERT_EQUAL(fm[0].normalisation_factor[k], fm[1].normalisation_factor[k]);
+        CU_ASSERT_EQUAL(fm[0].num_values[k], fm[1].num_values[k]);
+    }
+    CU_ASSERT_EQUAL(
+        tsls_hmm_get_mean_traceback_size(hmm), tsls_hmm_get_mean_traceback_size(&fresh));
+    for (j = 0; j < 2; j++) {
+        tsls_compressed_matrix_free(&fm[j]);
+    }
+    tsls_hmm_free(&fresh);
+}
+
+static void
+test_params_change(void)
+{
+    int ret;
+    tsk_treeseq_t ts;
+    tsls_index_t index;
+    tsls_hmm_t hmm;
+    /* The haplotype of node 1 with a mismatch at the last site */
+    tsls_allele_t h[] = { 1, 1, 2, 3 };
+    double high_rho[] = { 0.5, 0.5, 0.5, 0.5 };
+    double low_mu[] = { 1e-6, 1e-6, 1e-3, 1e-6 };
+    tsls_hmm_params_t params[] = {
+        { rho, mu, DBL_MIN, 0, 0 },
+        { high_rho, low_mu, 1e-20, 0, 0 },
+        { rho, low_mu, DBL_MIN, 0.5, 0 },
+        { high_rho, mu, DBL_MIN, 0, 0.5 },
+        { rho, mu, DBL_MIN, 0, 0 },
+    };
+    size_t j;
+
+    build_forest_ts(&ts, false);
+    ret = index_init_acgt(&index, &ts);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    ret = tsls_hmm_alloc(&hmm, &index, TSLS_EXTENDED_CHECKS);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+
+    /* The results depend only on the parameters of the run, and not on those
+     * of the runs before it */
+    for (j = 0; j < sizeof(params) / sizeof(*params); j++) {
+        verify_params(&hmm, &index, &params[j], h);
+    }
 
     tsls_hmm_free(&hmm);
     tsls_index_free(&index);
@@ -389,6 +499,7 @@ main(int argc, char **argv)
         { "test_allele_encoding", test_allele_encoding },
         { "test_forest_matching", test_forest_matching },
         { "test_bad_inputs", test_bad_inputs },
+        { "test_params_change", test_params_change },
         { "test_strerror", test_strerror },
         { NULL, NULL },
     };

@@ -133,7 +133,7 @@ larger than 1), the engine computes `1 - r` with relative error about
 
 ## Exact Viterbi thresholds
 
-**Pruning, not flooring.** `Hmm(prune_threshold=t)` gives every node whose
+**Pruning, not flooring.** `Hmm.viterbi(prune_threshold=t)` gives every node whose
 normalised Viterbi value is below t the value `likelihood_threshold`
 (effectively 0). From then on it can only be reached by recombination.
 Pruning only lowers values. The old `likelihood_threshold` *floor* raises

@@ -295,59 +295,24 @@ Hmm_init(Hmm *self, PyObject *args, PyObject *kwds)
     int ret = -1;
     int err;
     int extended_checks = 0;
-    double relative_prune_threshold = 0;
     int count_distinct = 0;
     int sparse = 1;
     int index_min_sites = 16;
-    static char *kwlist[]
-        = { "tree_sequence", "recombination", "mismatch", "extended_checks",
-              "likelihood_threshold", "prune_threshold", "relative_prune_threshold",
-              "count_distinct", "sparse", "index_min_sites", NULL };
+    static char *kwlist[] = { "tree_sequence", "extended_checks", "count_distinct",
+        "sparse", "index_min_sites", NULL };
     TreeSequence *tree_sequence = NULL;
-    PyObject *recombination = NULL;
-    PyObject *mismatch = NULL;
-    PyArrayObject *recombination_array = NULL;
-    PyArrayObject *mismatch_array = NULL;
-    npy_intp *shape;
-    double likelihood_threshold = DBL_MIN;
-    double prune_threshold = 0;
     int flags = 0;
-    size_t num_sites;
 
     self->hmm = NULL;
     self->tree_sequence = NULL;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!OO|idddiii", kwlist,
-            &TreeSequenceType, &tree_sequence, &recombination, &mismatch,
-            &extended_checks, &likelihood_threshold, &prune_threshold,
-            &relative_prune_threshold, &count_distinct, &sparse, &index_min_sites)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!|iiii", kwlist, &TreeSequenceType,
+            &tree_sequence, &extended_checks, &count_distinct, &sparse,
+            &index_min_sites)) {
         goto out;
     }
     self->tree_sequence = tree_sequence;
     Py_INCREF(self->tree_sequence);
     if (TreeSequence_check_state(self->tree_sequence) != 0) {
-        goto out;
-    }
-    num_sites = tsk_treeseq_get_num_sites(tree_sequence->tree_sequence);
-
-    recombination_array = (PyArrayObject *) PyArray_FromAny(recombination,
-        PyArray_DescrFromType(NPY_FLOAT64), 1, 1, NPY_ARRAY_IN_ARRAY, NULL);
-    if (recombination_array == NULL) {
-        goto out;
-    }
-    shape = PyArray_DIMS(recombination_array);
-    if (shape[0] != (npy_intp) num_sites) {
-        PyErr_SetString(
-            PyExc_ValueError, "Size of recombination array must be num_sites");
-        goto out;
-    }
-    mismatch_array = (PyArrayObject *) PyArray_FromAny(
-        mismatch, PyArray_DescrFromType(NPY_FLOAT64), 1, 1, NPY_ARRAY_IN_ARRAY, NULL);
-    if (mismatch_array == NULL) {
-        goto out;
-    }
-    shape = PyArray_DIMS(mismatch_array);
-    if (shape[0] != (npy_intp) num_sites) {
-        PyErr_SetString(PyExc_ValueError, "Size of mismatch array must be num_sites");
         goto out;
     }
 
@@ -365,19 +330,7 @@ Hmm_init(Hmm *self, PyObject *args, PyObject *kwds)
     if (!sparse) {
         flags |= TSLS_DISABLE_SPARSE;
     }
-    err = tsls_hmm_alloc(self->hmm, self->tree_sequence->index,
-        PyArray_DATA(recombination_array), PyArray_DATA(mismatch_array),
-        likelihood_threshold, flags);
-    if (err != 0) {
-        handle_library_error(err);
-        goto out;
-    }
-    err = tsls_hmm_set_relative_prune_threshold(self->hmm, relative_prune_threshold);
-    if (err != 0) {
-        handle_library_error(err);
-        goto out;
-    }
-    err = tsls_hmm_set_prune_threshold(self->hmm, prune_threshold);
+    err = tsls_hmm_alloc(self->hmm, self->tree_sequence->index, flags);
     if (err != 0) {
         handle_library_error(err);
         goto out;
@@ -389,86 +342,54 @@ Hmm_init(Hmm *self, PyObject *args, PyObject *kwds)
     }
     ret = 0;
 out:
-    Py_XDECREF(recombination_array);
-    Py_XDECREF(mismatch_array);
     return ret;
 }
 
-static PyObject *
-Hmm_find_path(Hmm *self, PyObject *args, PyObject *kwds)
+/* Return a new reference to the specified rate as an array of doubles with a
+ * value for each site, or NULL with an exception set. */
+static PyArrayObject *
+Hmm_parse_rate(Hmm *self, PyObject *rate, const char *name)
 {
-    int err;
-    PyObject *ret = NULL;
-    static char *kwlist[] = { "haplotype", "start", "end", NULL };
-    PyObject *haplotype = NULL;
-    PyArrayObject *haplotype_array = NULL;
-    npy_intp *shape;
-    size_t num_edges;
-    int start, end;
-    PyArrayObject *left = NULL;
-    PyArrayObject *right = NULL;
-    PyArrayObject *parent = NULL;
-    PyArrayObject *match = NULL;
-    npy_intp dims[1];
+    PyArrayObject *ret = NULL;
+    PyArrayObject *array = NULL;
 
-    if (Hmm_check_state(self) != 0) {
+    array
+        = (PyArrayObject *) PyArray_FROMANY(rate, NPY_FLOAT64, 1, 1, NPY_ARRAY_IN_ARRAY);
+    if (array == NULL) {
         goto out;
     }
-    if (!PyArg_ParseTupleAndKeywords(
-            args, kwds, "Oii", kwlist, &haplotype, &start, &end)) {
+    if (PyArray_DIM(array, 0) != (npy_intp) self->hmm->num_sites) {
+        PyErr_Format(PyExc_ValueError, "Size of %s array must be num_sites", name);
         goto out;
     }
-    haplotype_array
-        = (PyArrayObject *) PyArray_FROM_OTF(haplotype, NPY_INT8, NPY_ARRAY_IN_ARRAY);
-    if (haplotype_array == NULL) {
+    ret = array;
+    array = NULL;
+out:
+    Py_XDECREF(array);
+    return ret;
+}
+
+/* Return a new reference to the specified haplotype as an array with a value
+ * for each site, or NULL with an exception set. */
+static PyArrayObject *
+Hmm_parse_haplotype(Hmm *self, PyObject *haplotype)
+{
+    PyArrayObject *ret = NULL;
+    PyArrayObject *array = NULL;
+
+    array = (PyArrayObject *) PyArray_FROMANY(
+        haplotype, NPY_INT8, 1, 1, NPY_ARRAY_IN_ARRAY);
+    if (array == NULL) {
         goto out;
     }
-    if (PyArray_NDIM(haplotype_array) != 1) {
-        PyErr_SetString(PyExc_ValueError, "Dim != 1");
-        goto out;
-    }
-    shape = PyArray_DIMS(haplotype_array);
-    if (shape[0] != (npy_intp) self->hmm->num_sites) {
+    if (PyArray_DIM(array, 0) != (npy_intp) self->hmm->num_sites) {
         PyErr_SetString(PyExc_ValueError, "Incorrect size for input haplotype.");
         goto out;
     }
-
-    dims[0] = self->hmm->num_sites;
-    left = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
-    right = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
-    parent = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT32);
-    match = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT8);
-    if (left == NULL || right == NULL || parent == NULL || match == NULL) {
-        goto out;
-    }
-    /* Sites outside [start, end) aren't matched, and are missing data */
-    memset(PyArray_DATA(match), 0xff, (size_t) dims[0]);
-
-    Py_BEGIN_ALLOW_THREADS
-    err = tsls_hmm_find_path(self->hmm, (tsk_id_t) start, (tsk_id_t) end,
-        (tsls_allele_t *) PyArray_DATA(haplotype_array),
-        (tsls_allele_t *) PyArray_DATA(match), &num_edges, PyArray_DATA(left),
-        PyArray_DATA(right), PyArray_DATA(parent));
-    Py_END_ALLOW_THREADS
-    if (err != 0) {
-        handle_library_error(err);
-        goto out;
-    }
-    ret = Py_BuildValue(
-        "(kNNNN)", (unsigned long) num_edges, left, right, parent, match);
-    if (ret == NULL) {
-        goto out;
-    }
-    left = NULL;
-    right = NULL;
-    parent = NULL;
-    match = NULL;
+    ret = array;
+    array = NULL;
 out:
-    Py_XDECREF(haplotype_array);
-    Py_XDECREF(match);
-    Py_XDECREF(left);
-    Py_XDECREF(right);
-    Py_XDECREF(parent);
+    Py_XDECREF(array);
     return ret;
 }
 
@@ -548,23 +469,31 @@ out:
  * (normalisation_factor, offsets, nodes, values), where the values at site
  * j are nodes[offsets[j]: offsets[j + 1]] and similarly for values. */
 static PyObject *
-Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *forward_norm)
+Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *recombination,
+    PyObject *mismatch, PyObject *forward_norm, double likelihood_threshold,
+    double relative_prune_threshold)
 {
     int err;
     PyObject *ret = NULL;
     PyArrayObject *haplotype_array = NULL;
+    PyArrayObject *recombination_array = NULL;
+    PyArrayObject *mismatch_array = NULL;
     PyArrayObject *forward_norm_array = NULL;
     const size_t num_sites = self->hmm->num_sites;
+    tsls_hmm_params_t params;
     tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
 
-    haplotype_array = (PyArrayObject *) PyArray_FROMANY(
-        haplotype, NPY_INT8, 1, 1, NPY_ARRAY_IN_ARRAY);
+    haplotype_array = Hmm_parse_haplotype(self, haplotype);
     if (haplotype_array == NULL) {
         goto out;
     }
-    if (PyArray_DIM(haplotype_array, 0) != (npy_intp) num_sites) {
-        PyErr_SetString(PyExc_ValueError, "Incorrect size for input haplotype.");
+    recombination_array = Hmm_parse_rate(self, recombination, "recombination");
+    if (recombination_array == NULL) {
+        goto out;
+    }
+    mismatch_array = Hmm_parse_rate(self, mismatch, "mismatch");
+    if (mismatch_array == NULL) {
         goto out;
     }
     if (forward_norm != NULL) {
@@ -579,6 +508,11 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *forward_norm
             goto out;
         }
     }
+    params.recombination_rate = PyArray_DATA(recombination_array);
+    params.mismatch_rate = PyArray_DATA(mismatch_array);
+    params.likelihood_threshold = likelihood_threshold;
+    params.prune_threshold = 0;
+    params.relative_prune_threshold = relative_prune_threshold;
     err = tsls_compressed_matrix_alloc(
         &cm, num_sites, 2 * (self->hmm->num_nodes + 1) * sizeof(double));
     cm_allocated = true;
@@ -590,9 +524,9 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *forward_norm
     Py_BEGIN_ALLOW_THREADS
     if (forward_norm_array == NULL) {
         err = tsls_hmm_forward(
-            self->hmm, (tsls_allele_t *) PyArray_DATA(haplotype_array), &cm);
+            self->hmm, &params, (tsls_allele_t *) PyArray_DATA(haplotype_array), &cm);
     } else {
-        err = tsls_hmm_backward(self->hmm,
+        err = tsls_hmm_backward(self->hmm, &params,
             (tsls_allele_t *) PyArray_DATA(haplotype_array),
             (double *) PyArray_DATA(forward_norm_array), &cm);
     }
@@ -608,25 +542,34 @@ out:
         tsls_compressed_matrix_free(&cm);
     }
     Py_XDECREF(haplotype_array);
+    Py_XDECREF(recombination_array);
+    Py_XDECREF(mismatch_array);
     Py_XDECREF(forward_norm_array);
     return ret;
 }
 
-/* Run the Viterbi algorithm, returning the find_path outputs followed by
- * the compressed matrix of normalised Viterbi values with flags. */
+/* Run the Viterbi algorithm, returning (path_length, left, right, parent,
+ * matched_haplotype), followed, if with_matrix, by the compressed matrix of
+ * normalised Viterbi values with flags. */
 static PyObject *
-Hmm_viterbi_matrix(Hmm *self, PyObject *args, PyObject *kwds)
+Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
 {
     int err;
     PyObject *ret = NULL;
     PyObject *matrix = NULL;
-    static char *kwlist[] = { "haplotype", "start", "end", NULL };
+    static char *kwlist[] = { "haplotype", "recombination", "mismatch", "start", "end",
+        "likelihood_threshold", "prune_threshold", "relative_prune_threshold", NULL };
     PyObject *haplotype = NULL;
+    PyObject *recombination = NULL;
+    PyObject *mismatch = NULL;
     PyArrayObject *haplotype_array = NULL;
+    PyArrayObject *recombination_array = NULL;
+    PyArrayObject *mismatch_array = NULL;
     PyArrayObject *left = NULL;
     PyArrayObject *right = NULL;
     PyArrayObject *parent = NULL;
     PyArrayObject *match = NULL;
+    tsls_hmm_params_t params;
     tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
     size_t num_edges;
@@ -637,20 +580,29 @@ Hmm_viterbi_matrix(Hmm *self, PyObject *args, PyObject *kwds)
     if (Hmm_check_state(self) != 0) {
         goto out;
     }
-    if (!PyArg_ParseTupleAndKeywords(
-            args, kwds, "Oii", kwlist, &haplotype, &start, &end)) {
+    params.likelihood_threshold = DBL_MIN;
+    params.prune_threshold = 0;
+    params.relative_prune_threshold = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|ddd", kwlist, &haplotype,
+            &recombination, &mismatch, &start, &end, &params.likelihood_threshold,
+            &params.prune_threshold, &params.relative_prune_threshold)) {
         goto out;
     }
     num_sites = self->hmm->num_sites;
-    haplotype_array = (PyArrayObject *) PyArray_FROMANY(
-        haplotype, NPY_INT8, 1, 1, NPY_ARRAY_IN_ARRAY);
+    haplotype_array = Hmm_parse_haplotype(self, haplotype);
     if (haplotype_array == NULL) {
         goto out;
     }
-    if (PyArray_DIM(haplotype_array, 0) != (npy_intp) num_sites) {
-        PyErr_SetString(PyExc_ValueError, "Incorrect size for input haplotype.");
+    recombination_array = Hmm_parse_rate(self, recombination, "recombination");
+    if (recombination_array == NULL) {
         goto out;
     }
+    mismatch_array = Hmm_parse_rate(self, mismatch, "mismatch");
+    if (mismatch_array == NULL) {
+        goto out;
+    }
+    params.recombination_rate = PyArray_DATA(recombination_array);
+    params.mismatch_rate = PyArray_DATA(mismatch_array);
     dims[0] = (npy_intp) num_sites;
     left = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
     right = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
@@ -661,29 +613,36 @@ Hmm_viterbi_matrix(Hmm *self, PyObject *args, PyObject *kwds)
     }
     /* Sites outside [start, end) aren't matched, and are missing data */
     memset(PyArray_DATA(match), 0xff, (size_t) dims[0]);
-    err = tsls_compressed_matrix_alloc(
-        &cm, num_sites, 2 * (self->hmm->num_nodes + 1) * sizeof(double));
-    cm_allocated = true;
-    if (err != 0) {
-        handle_library_error(err);
-        goto out;
+    if (with_matrix) {
+        err = tsls_compressed_matrix_alloc(
+            &cm, num_sites, 2 * (self->hmm->num_nodes + 1) * sizeof(double));
+        cm_allocated = true;
+        if (err != 0) {
+            handle_library_error(err);
+            goto out;
+        }
     }
     Py_BEGIN_ALLOW_THREADS
-    err = tsls_hmm_find_path_matrix(self->hmm, (tsk_id_t) start, (tsk_id_t) end,
+    err = tsls_hmm_viterbi(self->hmm, &params, (tsk_id_t) start, (tsk_id_t) end,
         (tsls_allele_t *) PyArray_DATA(haplotype_array),
         (tsls_allele_t *) PyArray_DATA(match), &num_edges, PyArray_DATA(left),
-        PyArray_DATA(right), PyArray_DATA(parent), &cm);
+        PyArray_DATA(right), PyArray_DATA(parent), with_matrix ? &cm : NULL);
     Py_END_ALLOW_THREADS
     if (err != 0) {
         handle_library_error(err);
         goto out;
     }
-    matrix = compressed_matrix_to_tuple(&cm, true);
-    if (matrix == NULL) {
-        goto out;
+    if (with_matrix) {
+        matrix = compressed_matrix_to_tuple(&cm, true);
+        if (matrix == NULL) {
+            goto out;
+        }
+        ret = Py_BuildValue(
+            "(kNNNNN)", (unsigned long) num_edges, left, right, parent, match, matrix);
+    } else {
+        ret = Py_BuildValue(
+            "(kNNNN)", (unsigned long) num_edges, left, right, parent, match);
     }
-    ret = Py_BuildValue(
-        "(kNNNNN)", (unsigned long) num_edges, left, right, parent, match, matrix);
     if (ret == NULL) {
         goto out;
     }
@@ -697,6 +656,8 @@ out:
         tsls_compressed_matrix_free(&cm);
     }
     Py_XDECREF(haplotype_array);
+    Py_XDECREF(recombination_array);
+    Py_XDECREF(mismatch_array);
     Py_XDECREF(left);
     Py_XDECREF(right);
     Py_XDECREF(parent);
@@ -706,19 +667,39 @@ out:
 }
 
 static PyObject *
+Hmm_viterbi(Hmm *self, PyObject *args, PyObject *kwds)
+{
+    return Hmm_run_viterbi(self, args, kwds, false);
+}
+
+static PyObject *
+Hmm_viterbi_matrix(Hmm *self, PyObject *args, PyObject *kwds)
+{
+    return Hmm_run_viterbi(self, args, kwds, true);
+}
+
+static PyObject *
 Hmm_forward_matrix(Hmm *self, PyObject *args, PyObject *kwds)
 {
     PyObject *ret = NULL;
-    static char *kwlist[] = { "haplotype", NULL };
+    static char *kwlist[] = { "haplotype", "recombination", "mismatch",
+        "likelihood_threshold", "relative_prune_threshold", NULL };
     PyObject *haplotype = NULL;
+    PyObject *recombination = NULL;
+    PyObject *mismatch = NULL;
+    double likelihood_threshold = DBL_MIN;
+    double relative_prune_threshold = 0;
 
     if (Hmm_check_state(self) != 0) {
         goto out;
     }
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O", kwlist, &haplotype)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOO|dd", kwlist, &haplotype,
+            &recombination, &mismatch, &likelihood_threshold,
+            &relative_prune_threshold)) {
         goto out;
     }
-    ret = Hmm_run_compressed_matrix(self, haplotype, NULL);
+    ret = Hmm_run_compressed_matrix(self, haplotype, recombination, mismatch, NULL,
+        likelihood_threshold, relative_prune_threshold);
 out:
     return ret;
 }
@@ -727,18 +708,26 @@ static PyObject *
 Hmm_backward_matrix(Hmm *self, PyObject *args, PyObject *kwds)
 {
     PyObject *ret = NULL;
-    static char *kwlist[] = { "haplotype", "normalisation_factor", NULL };
+    static char *kwlist[]
+        = { "haplotype", "recombination", "mismatch", "normalisation_factor",
+              "likelihood_threshold", "relative_prune_threshold", NULL };
     PyObject *haplotype = NULL;
+    PyObject *recombination = NULL;
+    PyObject *mismatch = NULL;
     PyObject *forward_norm = NULL;
+    double likelihood_threshold = DBL_MIN;
+    double relative_prune_threshold = 0;
 
     if (Hmm_check_state(self) != 0) {
         goto out;
     }
-    if (!PyArg_ParseTupleAndKeywords(
-            args, kwds, "OO", kwlist, &haplotype, &forward_norm)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOO|dd", kwlist, &haplotype,
+            &recombination, &mismatch, &forward_norm, &likelihood_threshold,
+            &relative_prune_threshold)) {
         goto out;
     }
-    ret = Hmm_run_compressed_matrix(self, haplotype, forward_norm);
+    ret = Hmm_run_compressed_matrix(self, haplotype, recombination, mismatch,
+        forward_norm, likelihood_threshold, relative_prune_threshold);
 out:
     return ret;
 }
@@ -879,8 +868,9 @@ static PyGetSetDef Hmm_getsetters[] = {
 };
 
 static PyMethodDef Hmm_methods[] = {
-    { "find_path", (PyCFunction) Hmm_find_path, METH_VARARGS | METH_KEYWORDS,
-        "Returns a best match path for the specified haplotype through the ancestors." },
+    { "viterbi", (PyCFunction) Hmm_viterbi, METH_VARARGS | METH_KEYWORDS,
+        "Runs the Viterbi algorithm and returns a most likely path for the "
+        "haplotype and the haplotype it gives." },
     { "viterbi_matrix", (PyCFunction) Hmm_viterbi_matrix, METH_VARARGS | METH_KEYWORDS,
         "Runs the Viterbi algorithm and also returns the compressed matrix of "
         "normalised values and recombination flags." },

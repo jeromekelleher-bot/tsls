@@ -63,9 +63,10 @@ class Case:
         return d["mismatch_site"][a:b]
 
     def hmm(self):
-        return tsls.Hmm(
-            self.reference, self.data["recombination"], self.data["mismatch"]
-        )
+        return tsls.Hmm(self.reference)
+
+    def rates(self):
+        return self.data["recombination"], self.data["mismatch"]
 
     def num_alleles(self):
         """
@@ -130,18 +131,18 @@ def path_haplotypes(case, paths):
     return H
 
 
-def find_path(case, j):
+def viterbi(case, j):
     h, start, end = case.query(j)
-    (left, right, parent), matched = case.hmm().find_path(h, start, end)
-    path = left[::-1], right[::-1], parent[::-1]
-    return path, matched
+    match = case.hmm().viterbi(h, *case.rates(), start, end)
+    path = match.left[::-1], match.right[::-1], match.parent[::-1]
+    return path, match.matched_haplotype
 
 
 class TestViterbi:
     def test_log_likelihood(self, case):
         for j in range(case.num_queries):
             h, start, end = case.query(j)
-            path, matched = find_path(case, j)
+            path, matched = viterbi(case, j)
             ll = path_log_likelihood(case, h, start, end, path, matched)
             expected = case.data["log_likelihood"][j]
             assert ll == pytest.approx(expected, rel=1e-9)
@@ -149,7 +150,7 @@ class TestViterbi:
     def test_num_mismatches(self, case):
         for j in range(case.num_queries):
             h, start, end = case.query(j)
-            _, matched = find_path(case, j)
+            _, matched = viterbi(case, j)
             sites = np.arange(start, end)
             observed = sites[h[sites] != -1]
             num_mismatches = np.sum(h[observed] != matched[observed])
@@ -161,7 +162,7 @@ class TestViterbi:
             if not case.data["same_as_tsinfer"][j]:
                 continue
             h, start, end = case.query(j)
-            path, matched = find_path(case, j)
+            path, matched = viterbi(case, j)
             expected = case.path(j)
             for a, b in zip(path, expected):
                 np.testing.assert_array_equal(a, b)
@@ -173,7 +174,7 @@ class TestViterbi:
         assert num_compared > 0
 
     def test_matched_haplotype_is_path_haplotype(self, case):
-        results = [find_path(case, j) for j in range(case.num_queries)]
+        results = [viterbi(case, j) for j in range(case.num_queries)]
         H = path_haplotypes(case, [path for path, _ in results])
         for j, (_, matched) in enumerate(results):
             _, start, end = case.query(j)
@@ -183,7 +184,7 @@ class TestViterbi:
         positions = case.ts.sites_position
         for j in range(case.num_queries):
             _, start, end = case.query(j)
-            (left, right, _), _ = find_path(case, j)
+            (left, right, _), _ = viterbi(case, j)
             assert left[0] <= positions[start]
             assert right[-1] > positions[end - 1]
             np.testing.assert_array_equal(left[1:], right[:-1])
@@ -197,7 +198,7 @@ class TestForwardBackward:
         # The sc2ts queries are long, so check a few of them.
         for j in range(0, case.num_queries, 4 if case.ts.num_sites > 10000 else 1):
             h, _, _ = case.query(j)
-            F = case.hmm().forward_matrix(h)
+            F = case.hmm().forward_matrix(h, *case.rates())
             assert F.log_likelihood == pytest.approx(expected[j], rel=1e-10)
 
     def test_posteriors(self, case):
@@ -206,8 +207,8 @@ class TestForwardBackward:
         for j in range(case.num_queries):
             h, _, _ = case.query(j)
             hmm = case.hmm()
-            F = hmm.forward_matrix(h)
-            B = hmm.backward_matrix(h, F.normalisation_factor)
+            F = hmm.forward_matrix(h, *case.rates())
+            B = hmm.backward_matrix(h, *case.rates(), F.normalisation_factor)
             P = F.decode() * B.decode()
             P /= np.sum(P, axis=1)[:, np.newaxis]
             if j == 0:

@@ -165,12 +165,20 @@ class Matcher:
             )
 
     def make_hmm(self, **kwargs):
-        return tsls.Hmm(
-            self.reference,
+        return tsls.Hmm(self.reference, **kwargs)
+
+    def viterbi(self, hmm, h, start=0, end=None):
+        """
+        Run Viterbi on the specified Hmm with the parameters of the model,
+        and return the tsls.ViterbiMatch.
+        """
+        return hmm.viterbi(
+            h,
             self.recombination,
             self.mismatch,
+            start,
+            end,
             prune_threshold=self.prune_threshold,
-            **kwargs,
         )
 
     def match(self, h, start=0, end=None):
@@ -178,14 +186,19 @@ class Matcher:
         Match the specified haplotype over the sites from start to end
         (exclusive). The path covers only these sites.
         """
-        if end is None:
-            end = self.num_sites
+        # A new Hmm for each match, as tsinfer and sc2ts make them
         hmm = self.make_hmm()
-        (left, right, parent), matched = hmm.find_path(h.astype(np.int8), start, end)
+        match = self.viterbi(hmm, h.astype(np.int8), start, end)
         stats = {
             "total_memory": hmm.total_memory,
-            "mean_traceback_size": hmm.mean_traceback_size,
-            "mean_num_values": hmm.mean_num_values,
-            "num_sparse_sites": hmm.num_sparse_sites,
+            "mean_traceback_size": match.mean_traceback_size,
+            "mean_num_values": match.mean_num_values,
+            "num_sparse_sites": match.num_sparse_sites,
         }
-        return left[::-1].copy(), right[::-1].copy(), parent[::-1].copy(), matched, stats
+        return (
+            match.left[::-1].copy(),
+            match.right[::-1].copy(),
+            match.parent[::-1].copy(),
+            match.matched_haplotype,
+            stats,
+        )

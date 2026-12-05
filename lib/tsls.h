@@ -197,8 +197,30 @@ typedef struct {
     double current;
 } tsls_likelihood_t;
 
+/* The parameters of a run of the HMM. The rates are arrays with a value for
+ * each site, borrowed for the run. */
+typedef struct {
+    /* The recombination and mismatch probabilities at each site */
+    const double *recombination_rate;
+    const double *mismatch_rate;
+    /* After normalisation at each site, values below this are set to it */
+    double likelihood_threshold;
+    /* In Viterbi, give the nodes whose normalised values are below this the
+     * value likelihood_threshold. A node with a value below t has odds less
+     * than t of being on an optimal path rather than the best node at the
+     * site, so any path whose odds relative to the best path are at least t
+     * is kept (see docs/likelihood_model.md). 0 turns it off. */
+    double prune_threshold;
+    /* After normalisation at each site (by the maximum for Viterbi and the
+     * sum for forward and backward), give nodes with values below this
+     * times the maximum the value likelihood_threshold. This is
+     * approximate; 0 turns it off. */
+    double relative_prune_threshold;
+} tsls_hmm_params_t;
+
 /* The Li and Stephens HMM on a tree sequence. The index is borrowed, and
- * must not be changed or freed while the HMM is in use. */
+ * must not be changed or freed while the HMM is in use. It holds the working
+ * memory of a run, and can be run any number of times, with any parameters. */
 typedef struct {
     int flags;
     const tsls_index_t *index;
@@ -207,17 +229,13 @@ typedef struct {
     size_t num_sites;
     const double *sites_position;
     double sequence_length;
-    /* Input LS model rates */
+    /* The parameters of the current run (see tsls_hmm_params_t). The rates
+     * are borrowed, and are NULL between runs. */
     double likelihood_threshold;
-    /* After normalisation at each site, nodes with values below this times
-     * the maximum are given the value likelihood_threshold, in all three
-     * algorithms (0: off; see tsls_hmm_set_relative_prune_threshold) */
     double relative_prune_threshold;
-    /* In Viterbi, nodes with normalised values below this are given the
-     * value likelihood_threshold (see tsls_hmm_set_prune_threshold) */
     double prune_threshold;
-    double *recombination_rate;
-    double *mismatch_rate;
+    const double *recombination_rate;
+    const double *mismatch_rate;
     /* Viterbi works with costs, minus the logs of the odds (see
      * docs/likelihood_model.md): per site, the cost of switching relative
      * to staying, and the costs of the two emissions, less the smaller of
@@ -362,26 +380,20 @@ int tsls_index_init(tsls_index_t *self, const tsk_treeseq_t *tree_sequence,
     const char **alleles, const tsk_size_t *num_site_alleles);
 int tsls_index_free(tsls_index_t *self);
 
-int tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index,
-    const double *recombination_rate, const double *mismatch_rate,
-    double likelihood_threshold, int flags);
-int tsls_hmm_set_relative_prune_threshold(tsls_hmm_t *self, double threshold);
-int tsls_hmm_set_prune_threshold(tsls_hmm_t *self, double threshold);
+int tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int flags);
 int tsls_hmm_set_index_min_sites(tsls_hmm_t *self, int min_sites);
 int tsls_hmm_free(tsls_hmm_t *self);
 double tsls_hmm_get_mean_num_values(const tsls_hmm_t *self);
 double tsls_hmm_get_mean_num_updated(const tsls_hmm_t *self);
-int tsls_hmm_find_path(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
-    const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
-    size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent);
-int tsls_hmm_find_path_matrix(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
-    const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
+int tsls_hmm_viterbi(tsls_hmm_t *self, const tsls_hmm_params_t *params, tsk_id_t start,
+    tsk_id_t end, const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
     size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
     tsls_compressed_matrix_t *output);
-int tsls_hmm_forward(
-    tsls_hmm_t *self, const tsls_allele_t *haplotype, tsls_compressed_matrix_t *output);
-int tsls_hmm_backward(tsls_hmm_t *self, const tsls_allele_t *haplotype,
-    const double *forward_normalisation_factor, tsls_compressed_matrix_t *output);
+int tsls_hmm_forward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
+    const tsls_allele_t *haplotype, tsls_compressed_matrix_t *output);
+int tsls_hmm_backward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
+    const tsls_allele_t *haplotype, const double *forward_normalisation_factor,
+    tsls_compressed_matrix_t *output);
 int tsls_hmm_print_state(tsls_hmm_t *self, FILE *out);
 double tsls_hmm_get_mean_traceback_size(tsls_hmm_t *self);
 double tsls_hmm_get_mean_delta_size(const tsls_hmm_t *self);

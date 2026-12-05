@@ -5,14 +5,20 @@
 Initial alpha release. tsls replaces the Li and Stephens HMM engines in tsinfer
 and tskit.
 
-- Viterbi (`Hmm.find_path`, `Hmm.viterbi_matrix`), forward and backward
+- Viterbi (`Hmm.viterbi`, `Hmm.viterbi_matrix`), forward and backward
   (`Hmm.forward_matrix`, `Hmm.backward_matrix`) algorithms on a tskit tree
   sequence, in which every node in the tree is a state.
-- `Hmm.find_path(h, start=0, end=None)` returns the
-  `((left, right, parent), matched)` tuple, the path and the haplotype it
-  gives, as `Hmm.viterbi_matrix` does. The path is in right-to-left order.
-- `tsls.Hmm` takes the recombination and mismatch probabilities as one
-  value for every site, or an array with a value for each site.
+- A `tsls.Hmm` holds what is shared between runs on a tree sequence. The
+  parameters of the model are arguments of each run: the recombination and
+  mismatch probabilities, as one value for every site or an array with a
+  value for each site, and the `likelihood_threshold`, `prune_threshold`
+  and `relative_prune_threshold`. One `Hmm` can be used for any number of
+  haplotypes and parameters.
+- `Hmm.viterbi(h, recombination, mismatch, start=0, end=None)` returns a
+  `tsls.ViterbiMatch`, as `Hmm.viterbi_matrix` does: the path (`left`,
+  `right`, `parent`, in right-to-left order), the haplotype it gives
+  (`matched_haplotype`), the statistics of the run, and from
+  `viterbi_matrix` the `matrix` of values.
 - One likelihood model, with functions for its odds and exact Viterbi
   prune thresholds (`switch_odds`, `recombination_probability`,
   `mismatch_odds`, `path_threshold` etc.; see the likelihood model page of the documentation).
@@ -24,7 +30,7 @@ and tskit.
 - Bad inputs raise `ValueError`, and `tsls.MatchImpossible` is raised
   when no path is possible.
 - Missing data in a haplotype is `tsls.MISSING_DATA` (-1). The matched
-  haplotype from `find_path` and `viterbi_matrix` is missing outside the
+  haplotype from `viterbi` and `viterbi_matrix` is missing outside the
   sites matched.
 - `relative_prune_threshold` is experimental. The `sparse`,
   `index_min_sites`, `count_distinct` and `extended_checks` arguments of
