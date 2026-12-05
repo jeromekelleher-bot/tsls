@@ -2,9 +2,15 @@
 The Li and Stephens HMM on a tree sequence.
 """
 
+import logging
+import queue
+import threading
+
 import numpy as np
 
 import _tsls
+
+logger = logging.getLogger(__name__)
 
 
 def _site_alleles(alleles, num_sites):
@@ -105,6 +111,18 @@ class Index(_tsls.Index):
         self.ts = ts
         self.alleles = alleles
         super().__init__(ll_tables, alleles=flat_alleles, num_alleles=num_alleles)
+
+
+def _index(ts, alleles):
+    """
+    Return the tsls.Index for the ts and alleles arguments of an Hmm
+    or a MatchingManager.
+    """
+    if not isinstance(ts, Index):
+        return Index(ts, alleles=alleles)
+    if alleles is not None:
+        raise ValueError("Specify alleles when making the tsls.Index")
+    return ts
 
 
 class CompressedMatrix:
@@ -397,8 +415,9 @@ class Hmm(_tsls.Hmm):
     the runs before.
 
     An Hmm holds the working memory of its last run, so it must not be used
-    by two threads at the same time. Make one for each thread, from a shared
-    :class:`tsls.Index`.
+    by two threads at the same time. A :class:`tsls.MatchingManager` runs
+    matches in threads, with an Hmm for each. Otherwise, make one for each
+    thread from a shared :class:`tsls.Index`.
 
     :param ts: The tree sequence to match against: a
         :class:`tskit.TreeSequence`, or a :class:`tsls.Index` to share one
@@ -420,7 +439,10 @@ class Hmm(_tsls.Hmm):
 
     - ``ts``: the :class:`tskit.TreeSequence`.
     - ``index``: the :class:`tsls.Index`.
-    - ``total_memory``: the memory used by this Hmm, in bytes.
+    - ``total_memory``: the memory held for the Viterbi traceback, in bytes.
+      This grows to what the largest run needed, and is kept for the runs
+      after it. The rest of the working memory is not counted: it is in
+      proportion to the number of nodes, and does not change.
     - ``mean_traceback_size``: the number of nodes with a value of their
       own at a site in the last Viterbi run, averaged over all the sites of
       the tree sequence.
@@ -452,11 +474,7 @@ class Hmm(_tsls.Hmm):
         count_distinct=False,
         extended_checks=False,
     ):
-        index = ts
-        if not isinstance(ts, Index):
-            index = Index(ts, alleles=alleles)
-        elif alleles is not None:
-            raise ValueError("Specify alleles when making the tsls.Index")
+        index = _index(ts, alleles)
         kwargs = {
             "extended_checks": extended_checks,
             "count_distinct": count_distinct,
@@ -653,3 +671,229 @@ class Hmm(_tsls.Hmm):
             ),
         )
         return CompressedMatrix(self.ts, *arrays)
+
+
+# The kinds of message that the worker threads of a MatchingManager send.
+_RESULT = 0
+_ERROR = 1
+_DONE = 2
+
+
+class MatchingManager:
+    """
+    Runs matches against a tree sequence in worker threads. Each worker has
+    its own :class:`tsls.Hmm`, which it keeps between matches so that the
+    working memory is allocated once, and the traceback memory that the
+    Hmms hold can be limited.
+
+    .. code-block:: python
+
+        manager = tsls.MatchingManager(ts, num_threads=8)
+
+        def run_match(hmm, h):
+            return hmm.viterbi(h, recombination, mismatch)
+
+        for match in manager.run(run_match, haplotypes):
+            ...
+
+    With a ``memory_limit``, a match is not started while the Hmms hold
+    more than the limit in total and another match is running, and the Hmms
+    that are not running then free their traceback memory. Below the limit,
+    nothing is freed. The limit holds back new matches, and not the ones
+    that are running, so the total can go over it while they finish. A match
+    always starts when no other is running, so one match can take more than
+    the limit, and a limit that is too small runs the matches one at a
+    time. The limit applies to the ``total_memory``
+    of each :class:`tsls.Hmm`, which is not available on Windows: there,
+    any limit runs the matches one at a time.
+
+    :param ts: The tree sequence to match against: a
+        :class:`tskit.TreeSequence` or a :class:`tsls.Index`.
+    :param alleles: The alleles, as in :class:`tsls.Index`. This can only
+        be given with a :class:`tskit.TreeSequence`.
+    :param int num_threads: The number of worker threads. The default is 0,
+        which runs the matches in the calling thread.
+    :param int memory_limit: The limit on the traceback memory of the Hmms,
+        in bytes. The default is no limit.
+
+    The attributes of a MatchingManager are:
+
+    - ``ts``: the :class:`tskit.TreeSequence`.
+    - ``index``: the :class:`tsls.Index`.
+    - ``num_threads``: the number of worker threads.
+    - ``memory_limit``: the memory limit, or None.
+    - ``total_memory``: the sum of the ``total_memory`` of its Hmms.
+    """
+
+    def __init__(self, ts, *, alleles=None, num_threads=0, memory_limit=None):
+        if num_threads < 0:
+            raise ValueError("num_threads must be at least 0")
+        if memory_limit is not None and memory_limit < 0:
+            raise ValueError("memory_limit must be at least 0")
+        self.index = _index(ts, alleles)
+        self.ts = self.index.ts
+        self.num_threads = num_threads
+        self.memory_limit = memory_limit
+        # The Hmm of each worker, made when the worker first runs a match.
+        self._hmms = [None for _ in range(max(num_threads, 1))]
+        # Guards the fields below, and the memory of the Hmms that are not
+        # running. Workers waiting for memory are notified when a match ends.
+        self._condition = threading.Condition()
+        self._num_running = 0
+        self._stop = False
+        self._active = False
+
+    @property
+    def total_memory(self):
+        return sum(hmm.total_memory for hmm in self._hmms if hmm is not None)
+
+    def _over_limit(self):
+        return self.total_memory > self.memory_limit
+
+    def _start_match(self, worker):
+        """
+        Return the Hmm for the specified worker to run a match with, when
+        the memory limit allows the match to start. Return None if the run
+        is stopped while waiting.
+        """
+        hmm = self._hmms[worker]
+        if hmm is None:
+            hmm = Hmm(self.index)
+            self._hmms[worker] = hmm
+        if self.memory_limit is not None:
+            with self._condition:
+                if self._over_limit():
+                    logger.debug("Worker %d over memory limit: releasing", worker)
+                    hmm._release_memory()
+                    while self._over_limit() and self._num_running > 0:
+                        if self._stop:
+                            return None
+                        logger.debug("Worker %d over memory limit: waiting", worker)
+                        self._condition.wait()
+                self._num_running += 1
+        return hmm
+
+    def _finish_match(self, worker):
+        if self.memory_limit is not None:
+            with self._condition:
+                self._num_running -= 1
+                if self._over_limit():
+                    logger.debug("Worker %d over memory limit: releasing", worker)
+                    self._hmms[worker]._release_memory()
+                self._condition.notify_all()
+
+    def _stop_workers(self):
+        with self._condition:
+            self._stop = True
+            self._condition.notify_all()
+
+    def _worker(self, worker, function, work, work_lock, messages):
+        """
+        Run matches for items of work until there are none left or the run
+        is stopped, sending the results.
+        """
+        try:
+            while True:
+                with work_lock:
+                    if self._stop:
+                        break
+                    try:
+                        item = next(work)
+                    except StopIteration:
+                        break
+                hmm = self._start_match(worker)
+                if hmm is None:
+                    break
+                try:
+                    result = function(hmm, item)
+                finally:
+                    self._finish_match(worker)
+                messages.put((_RESULT, result))
+        except BaseException as error:
+            self._stop_workers()
+            messages.put((_ERROR, error))
+        finally:
+            messages.put((_DONE, None))
+
+    def _run_threads(self, function, work):
+        work = iter(work)
+        work_lock = threading.Lock()
+        messages = queue.SimpleQueue()
+        threads = [
+            threading.Thread(
+                target=self._worker,
+                args=(j, function, work, work_lock, messages),
+                name=f"tsls-match-{j}",
+                daemon=True,
+            )
+            for j in range(self.num_threads)
+        ]
+        started = []
+        error = None
+        try:
+            for thread in threads:
+                thread.start()
+                started.append(thread)
+            num_done = 0
+            while num_done < len(threads) and error is None:
+                kind, value = messages.get()
+                if kind == _DONE:
+                    num_done += 1
+                elif kind == _ERROR:
+                    error = value
+                else:
+                    yield value
+        finally:
+            self._stop_workers()
+            for thread in started:
+                thread.join()
+        if error is not None:
+            raise error
+
+    def _run_calling_thread(self, function, work):
+        for item in work:
+            hmm = self._start_match(0)
+            try:
+                result = function(hmm, item)
+            finally:
+                self._finish_match(0)
+            yield result
+
+    def run(self, function, work):
+        """
+        Run ``function(hmm, item)`` for each item of work, and return an
+        iterator over the values that it returns, **in the order that the
+        matches finish**. The function is called in a worker thread with
+        the worker's :class:`tsls.Hmm`, which it can run any number of
+        times, and must not use after it returns. To tell the results
+        apart, return the item or its key with the result.
+
+        The work is any iterable. An item is taken from it when a worker is
+        free, so a generator is consumed as the matches are run. Results
+        wait until they are consumed, however many there are.
+
+        If the function or the work raises an exception, the other workers
+        stop after their current match, and the exception is raised here:
+        results that were not yet returned are lost. Closing the iterator
+        early stops the workers in the same way. The manager can be used
+        again afterwards. It runs one set of work at a time.
+
+        :param function: The function to call for each item, with the
+            worker's Hmm and the item.
+        :param work: An iterable of the items.
+        :return: An iterator over the values returned by the function.
+        :raises RuntimeError: If a run is already in progress.
+        """
+        with self._condition:
+            if self._active:
+                raise RuntimeError("A run is already in progress")
+            self._active = True
+            self._stop = False
+        try:
+            if self.num_threads == 0:
+                yield from self._run_calling_thread(function, work)
+            else:
+                yield from self._run_threads(function, work)
+        finally:
+            with self._condition:
+                self._active = False

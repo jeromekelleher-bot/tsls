@@ -19,6 +19,12 @@ and tskit.
   `right`, `parent`, in right-to-left order), the haplotype it gives
   (`matched_haplotype`), the statistics of the run, and from
   `viterbi_matrix` the `matrix` of values.
+- `tsls.MatchingManager(ts, num_threads=..., memory_limit=...)` runs matches
+  in worker threads: `manager.run(function, work)` calls
+  `function(hmm, item)` for each item of work with the worker's `Hmm`, and
+  returns the results as the matches finish. Each worker keeps one `Hmm`,
+  and `memory_limit` limits the traceback memory (`Hmm.total_memory`) that
+  they hold: over the limit, idle `Hmm`s free theirs and new matches wait.
 - One likelihood model, with functions for its odds and exact Viterbi
   prune thresholds (`switch_odds`, `recombination_probability`,
   `mismatch_odds`, `path_threshold` etc.; see the likelihood model page of the documentation).

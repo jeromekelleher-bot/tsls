@@ -17,6 +17,7 @@ namespace.
     Index
     Hmm
     ViterbiMatch
+    MatchingManager
     CompressedMatrix
     load_compressed_matrix
     recombination_probabilities
@@ -38,6 +39,9 @@ namespace.
     :members: viterbi, viterbi_matrix, forward_matrix, backward_matrix
 
 .. autoclass:: tsls.ViterbiMatch
+
+.. autoclass:: tsls.MatchingManager
+    :members: run
 
 .. py:data:: MISSING_DATA
     :value: -1

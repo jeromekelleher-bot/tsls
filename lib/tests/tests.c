@@ -2622,6 +2622,82 @@ test_large_arrays(void)
     fixture_free(&fixture);
 }
 
+/* Run Viterbi on the haplotype of node 1 in the forest, and check the path */
+static void
+verify_node1_path(tsls_hmm_t *hmm, tsk_id_t start, tsk_id_t end)
+{
+    int ret;
+    tsls_allele_t h[] = { 1, 1, 2, 0 };
+    tsls_allele_t match[4];
+    double left[4], right[4];
+    tsk_id_t parent[4];
+    size_t path_length;
+    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0, 0 };
+
+    ret = tsls_hmm_viterbi(
+        hmm, &params, start, end, h, match, &path_length, left, right, parent, NULL);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    CU_ASSERT_EQUAL(path_length, 1);
+    CU_ASSERT_EQUAL(parent[0], 1);
+}
+
+static void
+test_release_memory(void)
+{
+    int ret;
+    tsk_treeseq_t ts;
+    tsls_index_t index;
+    tsls_hmm_t hmm;
+    size_t one_block, small_block, grown;
+
+    build_forest_ts(&ts, false);
+    ret = index_init_acgt(&index, &ts);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    ret = tsls_hmm_alloc(&hmm, &index, TSLS_EXTENDED_CHECKS);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+
+    /* A new HMM can be released, and a run that fits in the first block
+     * does not grow the traceback */
+    one_block = tsls_hmm_get_total_memory(&hmm);
+    ret = tsls_hmm_release_memory(&hmm);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    CU_ASSERT_EQUAL(tsls_hmm_get_total_memory(&hmm), one_block);
+    verify_node1_path(&hmm, 0, 4);
+    CU_ASSERT_EQUAL(tsls_hmm_get_total_memory(&hmm), one_block);
+
+    /* With blocks that hold the traceback of one site, a run takes several
+     * blocks, which are kept for the runs after it */
+    hmm.traceback_block_size = 4 * sizeof(tsls_traceback_entry_t);
+    ret = tsls_hmm_release_memory(&hmm);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    small_block = tsls_hmm_get_total_memory(&hmm);
+    CU_ASSERT(small_block < one_block);
+    verify_node1_path(&hmm, 0, 4);
+    grown = tsls_hmm_get_total_memory(&hmm);
+    CU_ASSERT(grown > small_block);
+    verify_node1_path(&hmm, 2, 4);
+    CU_ASSERT_EQUAL(tsls_hmm_get_total_memory(&hmm), grown);
+
+    /* Releasing goes back to one block. The traceback of the last run is
+     * gone, and the HMM runs as before. */
+    ret = tsls_hmm_release_memory(&hmm);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    CU_ASSERT_EQUAL(tsls_hmm_get_total_memory(&hmm), small_block);
+    CU_ASSERT(tsls_hmm_get_mean_traceback_size(&hmm) > 0);
+    tsls_hmm_print_state(&hmm, _devnull);
+    verify_node1_path(&hmm, 0, 4);
+    CU_ASSERT_EQUAL(tsls_hmm_get_total_memory(&hmm), grown);
+
+    /* A run releases the traceback first if it is over the HMM's own limit */
+    hmm.traceback_realloc_size = small_block;
+    verify_node1_path(&hmm, 2, 4);
+    CU_ASSERT(tsls_hmm_get_total_memory(&hmm) < grown);
+
+    tsls_hmm_free(&hmm);
+    tsls_index_free(&index);
+    tsk_treeseq_free(&ts);
+}
+
 static void
 test_strerror(void)
 {
@@ -2692,6 +2768,7 @@ main(int argc, char **argv)
         { "test_stamp_wraparound", test_stamp_wraparound },
         { "test_traceback_realloc", test_traceback_realloc },
         { "test_large_arrays", test_large_arrays },
+        { "test_release_memory", test_release_memory },
         { "test_strerror", test_strerror },
         { NULL, NULL },
     };

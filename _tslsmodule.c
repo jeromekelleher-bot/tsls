@@ -732,6 +732,27 @@ out:
     return ret;
 }
 
+/* The GIL is held, so that no other thread reads total_memory while the
+ * traceback is freed. */
+static PyObject *
+Hmm_release_memory(Hmm *self, PyObject *Py_UNUSED(ignored))
+{
+    PyObject *ret = NULL;
+    int err;
+
+    if (Hmm_check_state(self) != 0) {
+        goto out;
+    }
+    err = tsls_hmm_release_memory(self->hmm);
+    if (err != 0) {
+        handle_library_error(err);
+        goto out;
+    }
+    ret = Py_BuildValue("");
+out:
+    return ret;
+}
+
 static PyObject *
 Hmm_get_mean_traceback_size(Hmm *self, void *closure)
 {
@@ -878,6 +899,8 @@ static PyMethodDef Hmm_methods[] = {
         "Runs the forward algorithm and returns the compressed matrix arrays." },
     { "backward_matrix", (PyCFunction) Hmm_backward_matrix, METH_VARARGS | METH_KEYWORDS,
         "Runs the backward algorithm and returns the compressed matrix arrays." },
+    { "_release_memory", (PyCFunction) Hmm_release_memory, METH_NOARGS,
+        "Frees the memory of the traceback. The Hmm must not be running." },
     { NULL } /* Sentinel */
 };
 

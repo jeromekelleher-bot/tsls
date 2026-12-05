@@ -9,6 +9,7 @@ from .matching import (
     CompressedMatrix,
     Hmm,
     Index,
+    MatchingManager,
     ViterbiMatch,
     load_compressed_matrix,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "Index",
     "LibraryError",
     "MatchImpossible",
+    "MatchingManager",
     "ViterbiMatch",
     "__version__",
     "load_compressed_matrix",

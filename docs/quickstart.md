@@ -122,6 +122,31 @@ The probability at a site is shared between the nodes that are equally good
 to copy there, which is why sample 3 does not have a probability of 1 at
 the first site.
 
+## Matching many haplotypes
+
+A {class}`tsls.Hmm` can be used for any number of haplotypes, one after
+another. To match haplotypes in several threads, a
+{class}`tsls.MatchingManager` runs a function for each item of work, and
+gives it the `Hmm` of the thread it is running in. The function runs the
+match, and returns whatever is needed from it. Here an item of work is the
+ID of a sample, and we match the haplotype of each of the first five samples.
+
+```{code-cell}
+manager = tsls.MatchingManager(ts, alleles=alleles, num_threads=2)
+
+def run_match(hmm, sample):
+    h = G[:, sample].astype(np.int8)
+    return sample, hmm.viterbi(h, recombination, mismatch)
+
+for sample, match in manager.run(run_match, range(5)):
+    print(f"Sample {sample} copies {len(match.parent)} segment(s)")
+```
+
+The results are returned as the matches finish, which may not be the order
+of the work, so the function returns the sample with its match. With a
+`memory_limit`, the manager also limits the memory that the matches take:
+see {class}`tsls.MatchingManager`.
+
 ## Next steps
 
 - {ref}`sec_likelihood_model` defines the model, and shows how to choose

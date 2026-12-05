@@ -2913,16 +2913,31 @@ out:
     return ret;
 }
 
+/* Free the memory of the traceback, which grows to what the largest run
+ * needed, and go back to one block. The traceback of the last run is lost;
+ * its statistics are kept. This must not be called during a run. */
+int
+tsls_hmm_release_memory(tsls_hmm_t *self)
+{
+    int ret = 0;
+
+    memset(self->traceback, 0, self->num_sites * sizeof(*self->traceback));
+    tsls_blockalloc_free(&self->traceback_allocator);
+    if (tsls_blockalloc_init(&self->traceback_allocator, self->traceback_block_size)
+        != 0) {
+        ret = TSLS_ERR_NO_MEMORY;
+    }
+    return ret;
+}
+
 static int
 tsls_hmm_reset_traceback(tsls_hmm_t *self)
 {
     int ret = 0;
 
     if (self->traceback_allocator.total_size > self->traceback_realloc_size) {
-        tsls_blockalloc_free(&self->traceback_allocator);
-        if (tsls_blockalloc_init(&self->traceback_allocator, self->traceback_block_size)
-            != 0) {
-            ret = TSLS_ERR_NO_MEMORY;
+        ret = tsls_hmm_release_memory(self);
+        if (ret != 0) {
             goto out;
         }
     } else {
