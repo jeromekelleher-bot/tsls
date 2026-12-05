@@ -57,6 +57,13 @@ test = [
     "pytest-xdist>=3.8.0",
 ]
 
+docs = [
+    "jupyter-book<2",
+    "msprime",
+    "sphinx-book-theme",
+    "sphinx-issues",
+]
+
 # Fully pin lint requirements for determinism.
 lint = [
     "clang-format==21.1.8",
@@ -71,6 +78,7 @@ packaging = [
 ]
 
 dev = [
+    {include-group = "docs"},
     {include-group = "lint"},
     {include-group = "test"},
     {include-group = "packaging"},

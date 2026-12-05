@@ -441,8 +441,8 @@ class Hmm(_tsls.Hmm):
         """
         Run the backward algorithm on a haplotype, scaled by the
         normalisation factors of its forward matrix. The product of the
-        forward and backward values at a site is then proportional to the
-        posterior probability of copying each node there.
+        forward and backward values at a site is then the posterior
+        probability of copying each node there.
 
         :param h: The haplotype.
         :param normalisation_factor: The ``normalisation_factor`` array of
