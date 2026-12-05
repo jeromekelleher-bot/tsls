@@ -229,13 +229,10 @@ typedef struct {
     size_t num_sites;
     const double *sites_position;
     double sequence_length;
-    /* The parameters of the current run (see tsls_hmm_params_t). The rates
-     * are borrowed, and are NULL between runs. */
-    double likelihood_threshold;
-    double relative_prune_threshold;
-    double prune_threshold;
-    const double *recombination_rate;
-    const double *mismatch_rate;
+    /* The parameters of the current run, which are input and not state: a
+     * copy of the struct given to the run, so the rates are borrowed. It is
+     * zeroed between runs. */
+    tsls_hmm_params_t params;
     /* Viterbi works with costs, minus the logs of the odds (see
      * docs/likelihood_model.md): per site, the cost of switching relative
      * to staying, and the costs of the two emissions, less the smaller of
