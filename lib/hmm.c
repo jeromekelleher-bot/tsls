@@ -814,8 +814,8 @@ tsls_hmm_compute_costs(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end)
     tsk_id_t j;
 
     for (j = start; j < end; j++) {
-        r = self->recombination_rate[j];
-        mu = self->mismatch_rate[j];
+        r = self->params.recombination_rate[j];
+        mu = self->params.mismatch_rate[j];
         num_alleles = (double) self->index->num_alleles[j];
         /* Staying has probability 1 - r + r / n, switching r / n */
         stay = neg_log1p(r / n - r);
@@ -981,11 +981,7 @@ tsls_hmm_set_params(tsls_hmm_t *self, const tsls_hmm_params_t *params)
         ret = TSLS_ERR_BAD_PRUNING;
         goto out;
     }
-    self->recombination_rate = params->recombination_rate;
-    self->mismatch_rate = params->mismatch_rate;
-    self->likelihood_threshold = params->likelihood_threshold;
-    self->prune_threshold = params->prune_threshold;
-    self->relative_prune_threshold = params->relative_prune_threshold;
+    self->params = *params;
 out:
     return ret;
 }
@@ -993,8 +989,7 @@ out:
 static void
 tsls_hmm_clear_params(tsls_hmm_t *self)
 {
-    self->recombination_rate = NULL;
-    self->mismatch_rate = NULL;
+    memset(&self->params, 0, sizeof(self->params));
 }
 
 /* Number a tree for sparse sites (see tsls_hmm_number_tree) if at least
@@ -1049,17 +1044,17 @@ tsls_hmm_prune(tsls_hmm_t *self)
     double max_L, cutoff;
     int j;
 
-    if (self->relative_prune_threshold == 0 || num_likelihood_nodes == 0) {
+    if (self->params.relative_prune_threshold == 0 || num_likelihood_nodes == 0) {
         return;
     }
     max_L = 0;
     for (j = 0; j < num_likelihood_nodes; j++) {
         max_L = TSK_MAX(max_L, L[L_nodes[j]].value);
     }
-    cutoff = self->relative_prune_threshold * max_L;
+    cutoff = self->params.relative_prune_threshold * max_L;
     for (j = 0; j < num_likelihood_nodes; j++) {
         if (L[L_nodes[j]].value < cutoff) {
-            L[L_nodes[j]].value = self->likelihood_threshold;
+            L[L_nodes[j]].value = self->params.likelihood_threshold;
         }
     }
 }
@@ -1859,9 +1854,10 @@ tsls_hmm_process_site_viterbi(tsls_hmm_t *self, const tsk_id_t site,
     tsls_hmm_unset_allelic_state(self, site);
 
     if (best == INFINITY) {
-        if (self->mismatch_rate[site] <= 0 || self->mismatch_rate[site] >= 1) {
+        if (self->params.mismatch_rate[site] <= 0
+            || self->params.mismatch_rate[site] >= 1) {
             ret = TSLS_ERR_MATCH_IMPOSSIBLE_EXTREME_MUTATION_PROBA;
-        } else if (self->recombination_rate[site] == 0) {
+        } else if (self->params.recombination_rate[site] == 0) {
             ret = TSLS_ERR_MATCH_IMPOSSIBLE_ZERO_RECOMB_PRECISION;
         } else {
             ret = TSLS_ERR_MATCH_IMPOSSIBLE;
@@ -1944,8 +1940,8 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
     int ret = 0;
     const tsk_id_t *restrict L_nodes = self->likelihood_nodes;
     tsls_node_t *restrict tree = self->tree;
-    const double rho = self->recombination_rate[site];
-    const double mu = self->mismatch_rate[site];
+    const double rho = self->params.recombination_rate[site];
+    const double mu = self->params.mismatch_rate[site];
     const double n = tsls_hmm_get_n(self);
     const double num_alleles = (double) self->index->num_alleles[site];
     const tsls_allele_t ancestral_state = self->index->ancestral_state[site];
@@ -1979,8 +1975,8 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
     }
     for (j = 0; j < self->num_likelihood_nodes; j++) {
         u = L_nodes[j];
-        L[u].value
-            = TSK_MAX(L[u].value / normalisation_factor, self->likelihood_threshold);
+        L[u].value = TSK_MAX(
+            L[u].value / normalisation_factor, self->params.likelihood_threshold);
     }
     tsls_hmm_prune(self);
     *previous_total = tsls_hmm_total_likelihood(self);
@@ -2014,7 +2010,7 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
     int ret = 0;
     const tsk_id_t *restrict L_nodes = self->likelihood_nodes;
     tsls_node_t *restrict tree = self->tree;
-    const double mu = self->mismatch_rate[site];
+    const double mu = self->params.mismatch_rate[site];
     const double n = tsls_hmm_get_n(self);
     const double num_alleles = (double) self->index->num_alleles[site];
     const tsls_allele_t ancestral_state = self->index->ancestral_state[site];
@@ -2030,7 +2026,7 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
             x = (1 - transition->rho) * L[u].value
                 + transition->rho * transition->total / n;
             L[u].value = TSK_MAX(
-                x / transition->normalisation_factor, self->likelihood_threshold);
+                x / transition->normalisation_factor, self->params.likelihood_threshold);
         }
         tsls_hmm_prune(self);
     }
@@ -2054,7 +2050,7 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
     tsls_hmm_unset_allelic_state(self, site);
     transition->pending = true;
     transition->total = tsls_hmm_total_likelihood(self);
-    transition->rho = self->recombination_rate[site];
+    transition->rho = self->params.recombination_rate[site];
     transition->normalisation_factor = forward_normalisation_factor[site];
     tsls_hmm_coalesce_likelihoods(self);
 out:
@@ -2670,7 +2666,8 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     backward_transition_t transition;
     const double *restrict position = self->sites_position;
     const int direction = mode == MODE_BACKWARD ? TSK_DIR_REVERSE : TSK_DIR_FORWARD;
-    const double prune = TSK_MAX(self->prune_threshold, self->relative_prune_threshold);
+    const double prune
+        = TSK_MAX(self->params.prune_threshold, self->params.relative_prune_threshold);
     /* Values are exact at every site only if they are output or counted,
      * or sparse processing is off */
     const bool skip_dead
@@ -2708,7 +2705,7 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     self->delta_size = 0;
     self->delta_num_transition = 0;
     self->prune_cost = prune > 0 ? -log(prune) : INFINITY;
-    self->floor_cost = neg_log(self->likelihood_threshold);
+    self->floor_cost = neg_log(self->params.likelihood_threshold);
     tsls_hmm_next_stamp(self);
     /* The forward algorithm starts from the uniform distribution over the
      * nodes and the backward from 1. */
