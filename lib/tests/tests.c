@@ -219,7 +219,6 @@ test_forest_matching(void)
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_hmm_alloc(&hmm, &index, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    tsls_hmm_print_state(&hmm, _devnull);
 
     ret = tsls_hmm_viterbi(
         &hmm, &params, 0, 4, h, match, &path_length, left, right, parent, NULL);
