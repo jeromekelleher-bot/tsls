@@ -41,6 +41,16 @@ ninja -C build
 uvx meson test -C build
 ```
 
+The tests run every case in the library apart from failures to allocate
+memory, and check the results against a dense implementation of the model.
+To see the coverage:
+
+```bash
+uvx meson setup -Db_coverage=true build-cov lib
+ninja -C build-cov test
+uvx gcovr -r lib --object-directory build-cov -f 'lib/(hmm|blockalloc|err)\.c'
+```
+
 ## Lint
 
 ```bash
