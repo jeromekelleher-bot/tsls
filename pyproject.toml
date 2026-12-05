@@ -26,7 +26,7 @@ classifiers = [
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
     "Operating System :: POSIX",
     "Operating System :: MacOS :: MacOS X",
@@ -46,6 +46,8 @@ dependencies = [
 ]
 
 [project.urls]
+Documentation = "https://tskit.dev/tsls/docs/stable"
+Changelog = "https://tskit.dev/tsls/docs/stable/CHANGELOG.html"
 "Source Code" = "https://github.com/tskit-dev/tsls/"
 "Bug Tracker" = "https://github.com/tskit-dev/tsls/issues"
 
@@ -77,6 +79,10 @@ packaging = [
   "validate-pyproject[all]"
 ]
 
+wheels = [
+  "cibuildwheel",
+]
+
 dev = [
     {include-group = "docs"},
     {include-group = "lint"},
@@ -87,6 +93,18 @@ dev = [
 [tool.setuptools]
 packages = ["tsls"]
 include-package-data = true
+
+[tool.cibuildwheel]
+build = ["cp311-*", "cp312-*", "cp313-*", "cp314-*"]
+build-frontend = "build"
+build-verbosity = 1
+test-command = [
+  "python -c \"import tsls; print(tsls.__version__)\"",
+]
+
+[tool.cibuildwheel.linux]
+archs = ["x86_64"]
+skip = ["*musllinux*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

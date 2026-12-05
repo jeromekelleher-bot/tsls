@@ -1,6 +1,9 @@
 # tsls
 The Li and Stephens HMM on a tree sequence.
 
+tsls is in alpha: the API may change between releases. The documentation
+is at https://tskit.dev/tsls/docs/.
+
 tsls is the Li and Stephens hidden Markov model engine for
 [tsinfer](https://github.com/tskit-dev/tsinfer) and
 [sc2ts](https://github.com/tskit-dev/sc2ts). It replaces the separate
@@ -44,14 +47,13 @@ node 0's only child is node 1 and neither has mutations.
 
 ## Installation
 
-tsls isn't on PyPI yet. It builds against the tskit C library in the
-`git-submodules/tskit` submodule, so install it from git, for example:
-
 ```
-uv add "tsls @ git+https://github.com/tskit-dev/tsls"
+python -m pip install tsls
 ```
 
-or clone it with `--recurse-submodules` (or run `git submodule update --init`).
+To build it from source, clone the repository with `--recurse-submodules`
+(or run `git submodule update --init`): tsls builds against the tskit C
+library in the `git-submodules/tskit` submodule.
 
 ## Development
 
