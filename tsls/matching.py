@@ -107,9 +107,10 @@ class TreeSequence(_tsls.TreeSequence):
 
 class CompressedMatrix:
     """
-    The values computed by the Viterbi, forward or backward algorithm, as
-    :meth:`tsls.Hmm.viterbi_matrix`, :meth:`tsls.Hmm.forward_matrix` and
-    :meth:`tsls.Hmm.backward_matrix` return them. At each site it stores a
+    The values computed by the Viterbi, forward or backward algorithm:
+    :meth:`tsls.Hmm.forward_matrix` and :meth:`tsls.Hmm.backward_matrix`
+    return one, and :meth:`tsls.Hmm.viterbi_matrix` returns one as the
+    ``matrix`` of its :class:`tsls.ViterbiMatch`. At each site it stores a
     list of (node, value) pairs, and the value of a node in the tree is the
     value of its nearest ancestor (including itself) in this list.
 
@@ -248,6 +249,105 @@ def load_compressed_matrix(path, ts):
         )
 
 
+# The statistics of a Viterbi run that a ViterbiMatch copies from its Hmm.
+_VITERBI_STATISTICS = [
+    "mean_traceback_size",
+    "mean_num_values",
+    "max_num_values",
+    "mean_num_updated",
+    "mean_delta_size",
+    "num_sparse_sites",
+    "mean_num_distinct_values",
+]
+
+
+class ViterbiMatch:
+    """
+    The result of the Viterbi algorithm on a haplotype, as
+    :meth:`tsls.Hmm.viterbi` and :meth:`tsls.Hmm.viterbi_matrix` return it:
+    the copying path, the haplotype it gives, and statistics of the run.
+
+    The path covers ``[x, y)``, where x is the position of site ``start``
+    (0 if ``start`` is 0) and y is the position of site ``end`` (the
+    sequence length if ``end`` is the number of sites). Each breakpoint is
+    the position of the first site copied from the next segment.
+
+    The attributes of a ViterbiMatch are:
+
+    - ``left``, ``right``, ``parent``: arrays with one value for each
+      segment of the path, **from right to left** along the sequence:
+      ``parent`` is copied over ``[left, right)``.
+    - ``matched_haplotype``: the haplotype of the path, with
+      :data:`tsls.MISSING_DATA` at the sites outside ``[start, end)``.
+    - ``start``, ``end``: the sites matched, ``[start, end)``.
+    - ``matrix``: from :meth:`tsls.Hmm.viterbi_matrix`, the
+      :class:`tsls.CompressedMatrix` of the values stored in the traceback.
+      Otherwise None.
+    - ``mean_traceback_size``: the number of nodes with a value of their
+      own at a site, averaged over all the sites of the tree sequence.
+
+    The following attributes are diagnostics for tuning the engine, and may
+    change: ``mean_num_values`` and ``max_num_values`` (the mean and
+    maximum number of nodes with their own value after each site),
+    ``mean_num_updated`` (the mean number of node values computed per
+    site), ``mean_delta_size`` (the mean number of traceback entries per
+    site), ``num_sparse_sites`` (the number of sites processed sparsely)
+    and ``mean_num_distinct_values`` (see ``count_distinct`` in
+    :class:`tsls.Hmm`).
+    """
+
+    def __init__(
+        self,
+        left,
+        right,
+        parent,
+        matched_haplotype,
+        start,
+        end,
+        *,
+        matrix=None,
+        mean_traceback_size=None,
+        mean_num_values=None,
+        max_num_values=None,
+        mean_num_updated=None,
+        mean_delta_size=None,
+        num_sparse_sites=None,
+        mean_num_distinct_values=None,
+    ):
+        self.left = left
+        self.right = right
+        self.parent = parent
+        self.matched_haplotype = matched_haplotype
+        self.start = start
+        self.end = end
+        self.matrix = matrix
+        self.mean_traceback_size = mean_traceback_size
+        self.mean_num_values = mean_num_values
+        self.max_num_values = max_num_values
+        self.mean_num_updated = mean_num_updated
+        self.mean_delta_size = mean_delta_size
+        self.num_sparse_sites = num_sparse_sites
+        self.mean_num_distinct_values = mean_num_distinct_values
+
+
+def _site_rate(rate, num_sites):
+    """
+    Return the specified rate as an array with a value for each site, if it
+    is one value for all of them.
+    """
+    if np.ndim(rate) == 0:
+        rate = np.full(num_sites, rate, dtype=np.float64)
+    return rate
+
+
+def _thresholds(**kwargs):
+    """
+    Return the thresholds that were specified, leaving out the others so
+    that they take their default values.
+    """
+    return {key: value for key, value in kwargs.items() if value is not None}
+
+
 class Hmm(_tsls.Hmm):
     """
     The Li and Stephens HMM for matching haplotypes against a tree sequence,
@@ -262,9 +362,37 @@ class Hmm(_tsls.Hmm):
     that Viterbi depends on. To specify a recombination by its cost in
     mismatches, as sc2ts does, use :func:`tsls.recombination_probability`.
 
-    A haplotype is an array with one ``int8`` value for each site: the index
-    of an allele at the site, as described in :class:`tsls.TreeSequence`, or
-    :data:`tsls.MISSING_DATA`.
+    An Hmm holds what is shared between the runs of the algorithms on a
+    tree sequence. The parameters of the model are arguments of each run,
+    so one Hmm can be used for any number of haplotypes with any
+    parameters:
+
+    - ``h``: the haplotype, an array with one ``int8`` value for each site:
+      the index of an allele at the site, as described in
+      :class:`tsls.TreeSequence`, or :data:`tsls.MISSING_DATA`.
+    - ``recombination``: the recombination probability at each site: an
+      array with one value for each site, or one value for all of them.
+    - ``mismatch``: the mismatch probability at each site: an array with
+      one value for each site, or one value for all of them.
+    - ``likelihood_threshold``: after normalisation at each site, values
+      below this are set to it. It is there to avoid underflow, and should
+      be well below the switch odds. The default is the smallest positive
+      normal float.
+    - ``prune_threshold``: in Viterbi, nodes whose values (normalised by
+      the maximum at each site) are below this are dropped, and can only be
+      reached again by recombination. Any path whose odds relative to the
+      best are at least the threshold is kept: :func:`tsls.path_threshold`
+      gives the threshold that finds the optimal path if it has at most a
+      given number of mismatches. The default is 0, which drops nothing.
+    - ``relative_prune_threshold``: *Experimental.* Set the values of nodes
+      less than this fraction of the maximum to ``likelihood_threshold``,
+      in Viterbi, forward and backward. This is approximate in forward and
+      backward (a fraction of at most the switch odds was accurate on the
+      sc2ts and tsinfer benchmarks). In Viterbi it is the same as
+      ``prune_threshold``. The default is 0, which turns it off.
+
+    A threshold that is not specified takes its default, whatever it was in
+    the runs before.
 
     An Hmm holds the working memory of its last run, so it must not be used
     by two threads at the same time. Make one for each thread, from a shared
@@ -273,29 +401,8 @@ class Hmm(_tsls.Hmm):
     :param ts: The tree sequence to match against: a
         :class:`tskit.TreeSequence`, or a :class:`tsls.TreeSequence` to
         share one between HMMs.
-    :param recombination: The recombination probability at each site: an
-        array with one value for each site, or one value for all of them.
-    :param mismatch: The mismatch probability at each site: an array with
-        one value for each site, or one value for all of them.
     :param alleles: The alleles, as in :class:`tsls.TreeSequence`. This can
         only be given with a :class:`tskit.TreeSequence`.
-    :param float likelihood_threshold: After normalisation at each site,
-        values below this are set to it. It is there to avoid underflow,
-        and should be well below the switch odds. The default is the
-        smallest positive normal float.
-    :param float prune_threshold: In Viterbi, nodes whose values (normalised
-        by the maximum at each site) are below this are dropped, and can
-        only be reached again by recombination. Any path whose odds
-        relative to the best are at least the threshold is kept:
-        :func:`tsls.path_threshold` gives the threshold that finds the
-        optimal path if it has at most a given number of mismatches. The
-        default is 0, which drops nothing.
-    :param float relative_prune_threshold: *Experimental.* Set the values of
-        nodes less than this fraction of the maximum to
-        ``likelihood_threshold``, in Viterbi, forward and backward. This is
-        approximate in forward and backward (a fraction of at most the
-        switch odds was accurate on the sc2ts and tsinfer benchmarks). In
-        Viterbi it is the same as ``prune_threshold``.
     :param bool sparse: *For tuning and tests; may change.* If False,
         Viterbi processes every site in full. See the notes below.
     :param int index_min_sites: *For tuning and tests; may change.* Viterbi
@@ -329,19 +436,15 @@ class Hmm(_tsls.Hmm):
     values computed per site), ``mean_delta_size`` (the mean number of
     traceback entries per site), ``num_sparse_sites`` (the number of sites
     processed sparsely) and ``mean_num_distinct_values`` (see
-    ``count_distinct``).
+    ``count_distinct``). A :class:`tsls.ViterbiMatch` has the statistics of
+    its own Viterbi run.
     """
 
     def __init__(
         self,
         ts,
-        recombination,
-        mismatch,
         *,
         alleles=None,
-        likelihood_threshold=None,
-        prune_threshold=None,
-        relative_prune_threshold=None,
         sparse=True,
         index_min_sites=None,
         count_distinct=False,
@@ -351,93 +454,174 @@ class Hmm(_tsls.Hmm):
             ts = TreeSequence(ts, alleles=alleles)
         elif alleles is not None:
             raise ValueError("Specify alleles when making the tsls.TreeSequence")
-        if np.ndim(recombination) == 0:
-            recombination = np.full(ts.num_sites, recombination, dtype=np.float64)
-        if np.ndim(mismatch) == 0:
-            mismatch = np.full(ts.num_sites, mismatch, dtype=np.float64)
         kwargs = {
             "extended_checks": extended_checks,
             "count_distinct": count_distinct,
             "sparse": sparse,
         }
-        if relative_prune_threshold is not None:
-            kwargs["relative_prune_threshold"] = relative_prune_threshold
-        if likelihood_threshold is not None:
-            kwargs["likelihood_threshold"] = likelihood_threshold
-        if prune_threshold is not None:
-            kwargs["prune_threshold"] = prune_threshold
         if index_min_sites is not None:
             kwargs["index_min_sites"] = index_min_sites
         self.tree_sequence = ts
         self.ts = ts.ts
-        super().__init__(ts, recombination=recombination, mismatch=mismatch, **kwargs)
+        super().__init__(ts, **kwargs)
 
-    def find_path(self, h, start=0, end=None):
+    def _viterbi_match(self, result, start, end):
+        """
+        Return the ViterbiMatch for the result of the Viterbi run that has
+        just finished on the sites [start, end).
+        """
+        path_len, left, right, parent, matched = result[:5]
+        matrix = None
+        if len(result) > 5:
+            matrix = CompressedMatrix(self.ts, *result[5])
+        statistics = {name: getattr(self, name) for name in _VITERBI_STATISTICS}
+        return ViterbiMatch(
+            left[:path_len],
+            right[:path_len],
+            parent[:path_len],
+            matched,
+            start,
+            end,
+            matrix=matrix,
+            **statistics,
+        )
+
+    def viterbi(
+        self,
+        h,
+        recombination,
+        mismatch,
+        start=0,
+        end=None,
+        *,
+        likelihood_threshold=None,
+        prune_threshold=None,
+        relative_prune_threshold=None,
+    ):
         """
         Run the Viterbi algorithm on a haplotype over the sites
         ``[start, end)``, and return the copying path and the haplotype it
-        gives.
-
-        The path covers ``[x, y)``, where x is the position of site
-        ``start`` (0 if ``start`` is 0) and y is the position of site
-        ``end`` (the sequence length if ``end`` is the number of sites).
-        Each breakpoint is the position of the first site copied from the
-        next segment. Among equally likely paths, which one is returned is
-        not specified, and can change between versions of tsls.
+        gives. Among equally likely paths, which one is returned is not
+        specified, and can change between versions of tsls.
 
         :param h: The haplotype.
+        :param recombination: The recombination probability at each site.
+        :param mismatch: The mismatch probability at each site.
         :param int start: The first site to match.
         :param int end: One past the last site to match. The default is the
             number of sites.
-        :return: The ``((left, right, parent), matched)`` tuple. ``left``,
-            ``right`` and ``parent`` are arrays with one value for each
-            segment of the path, **from right to left** along the sequence:
-            ``parent`` is copied over ``[left, right)``. ``matched`` is the
-            haplotype of the path, with :data:`tsls.MISSING_DATA` at the
-            sites outside ``[start, end)``.
+        :param float likelihood_threshold: See :class:`tsls.Hmm`.
+        :param float prune_threshold: See :class:`tsls.Hmm`.
+        :param float relative_prune_threshold: See :class:`tsls.Hmm`.
+        :return: The :class:`tsls.ViterbiMatch`.
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
         """
         if end is None:
             end = self.ts.num_sites
-        path_len, left, right, parent, matched = super().find_path(h, start, end)
-        return (left[:path_len], right[:path_len], parent[:path_len]), matched
-
-    def viterbi_matrix(self, h, start=0, end=None):
-        """
-        Run the Viterbi algorithm as :meth:`find_path` does, and also
-        return the values stored in the traceback.
-
-        :param h: The haplotype.
-        :param int start: The first site to match.
-        :param int end: One past the last site to match. The default is the
-            number of sites.
-        :return: The ``((left, right, parent), matched, matrix)`` tuple: the
-            path and the matched haplotype, as :meth:`find_path` returns
-            them, and the :class:`tsls.CompressedMatrix` of the values
-            stored in the traceback.
-        :raises tsls.MatchImpossible: If no path has a likelihood above zero.
-        """
-        if end is None:
-            end = self.ts.num_sites
-        path_len, left, right, parent, matched, arrays = super().viterbi_matrix(
-            h, start, end
+        result = super().viterbi(
+            h,
+            _site_rate(recombination, self.ts.num_sites),
+            _site_rate(mismatch, self.ts.num_sites),
+            start,
+            end,
+            **_thresholds(
+                likelihood_threshold=likelihood_threshold,
+                prune_threshold=prune_threshold,
+                relative_prune_threshold=relative_prune_threshold,
+            ),
         )
-        path = (left[:path_len], right[:path_len], parent[:path_len])
-        return path, matched, CompressedMatrix(self.ts, *arrays)
+        return self._viterbi_match(result, start, end)
 
-    def forward_matrix(self, h):
+    def viterbi_matrix(
+        self,
+        h,
+        recombination,
+        mismatch,
+        start=0,
+        end=None,
+        *,
+        likelihood_threshold=None,
+        prune_threshold=None,
+        relative_prune_threshold=None,
+    ):
+        """
+        Run the Viterbi algorithm as :meth:`viterbi` does, and also return
+        the values stored in the traceback. This processes every site in
+        full.
+
+        :param h: The haplotype.
+        :param recombination: The recombination probability at each site.
+        :param mismatch: The mismatch probability at each site.
+        :param int start: The first site to match.
+        :param int end: One past the last site to match. The default is the
+            number of sites.
+        :param float likelihood_threshold: See :class:`tsls.Hmm`.
+        :param float prune_threshold: See :class:`tsls.Hmm`.
+        :param float relative_prune_threshold: See :class:`tsls.Hmm`.
+        :return: The :class:`tsls.ViterbiMatch`, whose ``matrix`` is the
+            :class:`tsls.CompressedMatrix` of the values stored in the
+            traceback.
+        :raises tsls.MatchImpossible: If no path has a likelihood above zero.
+        """
+        if end is None:
+            end = self.ts.num_sites
+        result = super().viterbi_matrix(
+            h,
+            _site_rate(recombination, self.ts.num_sites),
+            _site_rate(mismatch, self.ts.num_sites),
+            start,
+            end,
+            **_thresholds(
+                likelihood_threshold=likelihood_threshold,
+                prune_threshold=prune_threshold,
+                relative_prune_threshold=relative_prune_threshold,
+            ),
+        )
+        return self._viterbi_match(result, start, end)
+
+    def forward_matrix(
+        self,
+        h,
+        recombination,
+        mismatch,
+        *,
+        likelihood_threshold=None,
+        relative_prune_threshold=None,
+    ):
         """
         Run the forward algorithm on a haplotype.
 
         :param h: The haplotype.
+        :param recombination: The recombination probability at each site.
+        :param mismatch: The mismatch probability at each site.
+        :param float likelihood_threshold: See :class:`tsls.Hmm`.
+        :param float relative_prune_threshold: See :class:`tsls.Hmm`.
         :return: The :class:`tsls.CompressedMatrix` of forward
             probabilities, normalised at each site. Its
             ``log_likelihood`` is the log likelihood of the haplotype.
         :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
         """
-        return CompressedMatrix(self.ts, *super().forward_matrix(h))
+        arrays = super().forward_matrix(
+            h,
+            _site_rate(recombination, self.ts.num_sites),
+            _site_rate(mismatch, self.ts.num_sites),
+            **_thresholds(
+                likelihood_threshold=likelihood_threshold,
+                relative_prune_threshold=relative_prune_threshold,
+            ),
+        )
+        return CompressedMatrix(self.ts, *arrays)
 
-    def backward_matrix(self, h, normalisation_factor):
+    def backward_matrix(
+        self,
+        h,
+        recombination,
+        mismatch,
+        normalisation_factor,
+        *,
+        likelihood_threshold=None,
+        relative_prune_threshold=None,
+    ):
         """
         Run the backward algorithm on a haplotype, scaled by the
         normalisation factors of its forward matrix. The product of the
@@ -445,12 +629,24 @@ class Hmm(_tsls.Hmm):
         probability of copying each node there.
 
         :param h: The haplotype.
+        :param recombination: The recombination probability at each site.
+        :param mismatch: The mismatch probability at each site.
         :param normalisation_factor: The ``normalisation_factor`` array of
             the :class:`tsls.CompressedMatrix` that :meth:`forward_matrix`
-            returned for the haplotype.
+            returned for the haplotype, with the same parameters.
+        :param float likelihood_threshold: See :class:`tsls.Hmm`.
+        :param float relative_prune_threshold: See :class:`tsls.Hmm`.
         :return: The :class:`tsls.CompressedMatrix` of backward
             probabilities.
         """
-        return CompressedMatrix(
-            self.ts, *super().backward_matrix(h, normalisation_factor)
+        arrays = super().backward_matrix(
+            h,
+            _site_rate(recombination, self.ts.num_sites),
+            _site_rate(mismatch, self.ts.num_sites),
+            normalisation_factor,
+            **_thresholds(
+                likelihood_threshold=likelihood_threshold,
+                relative_prune_threshold=relative_prune_threshold,
+            ),
         )
+        return CompressedMatrix(self.ts, *arrays)

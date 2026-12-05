@@ -103,21 +103,20 @@ class TestConversions:
         # gives the same Viterbi paths and posteriors as 5 alleles with the
         # mismatch probability that has the same odds.
         ts = EXAMPLES["two_trees"]()
-        m = ts.num_sites
         mu4 = 0.0125
         mu5 = tsls.mismatch_probability(tsls.mismatch_odds(mu4, 4), 5)
         A, present, _ = dense.node_states(ts, ALLELES)
         results = []
         for alleles, mu in [(ALLELES[:4], mu4), (ALLELES, mu5)]:
-            hmm = tsls.Hmm(ts, np.full(m, 0.05), np.full(m, mu), alleles=alleles)
+            hmm = tsls.Hmm(ts, alleles=alleles)
             paths = []
             posteriors = []
             for h in queries(ts, A, present):
                 h = np.where(h == 4, -1, h).astype(np.int8)
-                path, _ = hmm.find_path(h, 0, m)
-                paths.append(path)
-                F = hmm.forward_matrix(h)
-                B = hmm.backward_matrix(h, F.normalisation_factor)
+                match = hmm.viterbi(h, 0.05, mu)
+                paths.append((match.left, match.right, match.parent))
+                F = hmm.forward_matrix(h, 0.05, mu)
+                B = hmm.backward_matrix(h, 0.05, mu, F.normalisation_factor)
                 posteriors.append(F.decode() * B.decode())
             results.append((paths, posteriors))
         for a, b in zip(results[0][0], results[1][0]):
@@ -198,9 +197,10 @@ class TestModelEquivalence:
         q_a = np.full(m, q)
         mu = np.full(m, 0.02)
         r = tsls.recombination_probability(q_a, ts.num_nodes)
-        am = tsls.Hmm(ts, r, mu, alleles=ALLELES, extended_checks=True)
+        am = tsls.Hmm(ts, alleles=ALLELES, extended_checks=True)
         for h in queries(ts, A, present):
-            path = path_by_site(ts, *am.find_path(h, 0, m)[0])
+            match = am.viterbi(h, r, mu)
+            path = path_by_site(ts, match.left, match.right, match.parent)
             args = (A, present, continuous, h, q_a, mu, A_NUM, 1)
             value = dense.path_log_likelihood(*args, path)
             assert value == pytest.approx(dense.viterbi_log_likelihood(*args), rel=1e-9)
@@ -227,18 +227,10 @@ def test_viterbi_values_are_odds(name, rho, mu):
 
 class TestPruneThreshold:
     def run(self, ts, h, rho, mu, threshold, sparse=True):
-        m = ts.num_sites
-        am = tsls.Hmm(
-            ts,
-            rho,
-            mu,
-            alleles=ALLELES,
-            prune_threshold=threshold,
-            extended_checks=True,
-            sparse=sparse,
-        )
-        edges, match = am.find_path(h, 0, m)
-        return path_by_site(ts, *edges), match, am
+        am = tsls.Hmm(ts, alleles=ALLELES, extended_checks=True, sparse=sparse)
+        match = am.viterbi(h, rho, mu, prune_threshold=threshold)
+        path = path_by_site(ts, match.left, match.right, match.parent)
+        return path, match.matched_haplotype, match
 
     @pytest.mark.parametrize("seed", range(6))
     @pytest.mark.parametrize("num_trees_hint", [0, 3])
@@ -261,8 +253,8 @@ class TestPruneThreshold:
             t = tsls.path_threshold(
                 k, mu, A_NUM, num_switches=s, recombination=rho, num_nodes=n
             )
-            path, match, am = self.run(ts, h, rho, mu, t, sparse)
-            num_sparse_sites += am.num_sparse_sites
+            path, match, result = self.run(ts, h, rho, mu, t, sparse)
+            num_sparse_sites += result.num_sparse_sites
             np.testing.assert_array_equal(match, A[np.arange(m), path])
             value = dense.path_log_likelihood(*args, path)
             assert value == pytest.approx(optimum, rel=1e-9)
@@ -336,21 +328,16 @@ class TestPruneThreshold:
         mu = np.full(m, 0.01)
         for h in noisy_queries(ts, A, present, 0):
             path1, match1, _ = self.run(ts, h, rho, mu, 0)
-            am = tsls.Hmm(ts, rho, mu, alleles=ALLELES)
-            edges, match2 = am.find_path(h, 0, m)
-            path2 = path_by_site(ts, *edges)
+            am = tsls.Hmm(ts, alleles=ALLELES)
+            match2 = am.viterbi(h, rho, mu)
+            path2 = path_by_site(ts, match2.left, match2.right, match2.parent)
             np.testing.assert_array_equal(path1, path2)
-            np.testing.assert_array_equal(match1, match2)
+            np.testing.assert_array_equal(match1, match2.matched_haplotype)
 
     @pytest.mark.parametrize("threshold", [-0.1, 1.1, np.nan])
     def test_bad_threshold(self, threshold):
         ts = EXAMPLES["single_tree"]()
-        m = ts.num_sites
+        am = tsls.Hmm(ts, alleles=ALLELES)
+        h = np.zeros(ts.num_sites, dtype=np.int8)
         with pytest.raises(ValueError, match="prune threshold"):
-            tsls.Hmm(
-                ts,
-                np.full(m, 0.01),
-                np.full(m, 0.01),
-                alleles=ALLELES,
-                prune_threshold=threshold,
-            )
+            am.viterbi(h, 0.01, 0.01, prune_threshold=threshold)

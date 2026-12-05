@@ -49,7 +49,7 @@ either.
   `profile_samples.py` (chr20p samples) or `profile_sc2ts.py` (sc2ts
   queries), pinned to one core, keeping the best time per query, and
   checks that the paths are the same.
-- `callgrind.py measure`: counts the instructions in `find_path` on the
+- `callgrind.py measure`: counts the instructions in `Hmm.viterbi` on the
   tsinfer workloads, with setup run uninstrumented, optionally against the
   counts of another build (`--baseline-dir`).
 

@@ -16,6 +16,7 @@ namespace.
 
     TreeSequence
     Hmm
+    ViterbiMatch
     CompressedMatrix
     load_compressed_matrix
     recombination_probabilities
@@ -34,7 +35,9 @@ namespace.
 .. autoclass:: tsls.TreeSequence
 
 .. autoclass:: tsls.Hmm
-    :members: find_path, viterbi_matrix, forward_matrix, backward_matrix
+    :members: viterbi, viterbi_matrix, forward_matrix, backward_matrix
+
+.. autoclass:: tsls.ViterbiMatch
 
 .. py:data:: MISSING_DATA
     :value: -1

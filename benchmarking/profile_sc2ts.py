@@ -53,10 +53,11 @@ def main(ts_path, mismatch_threshold, query_ids, sparse, repeats, index_min_site
                 kwargs["index_min_sites"] = index_min_sites
             hmm = m.make_hmm(sparse=sparse, **kwargs)
             before = time.perf_counter()
-            (left, right, parent), matched = hmm.find_path(h, start, end)
+            match = m.viterbi(hmm, h, start, end)
             seconds = time.perf_counter() - before
+            left, matched = match.left, match.matched_haplotype
             digest = hashlib.md5()
-            for array in [left, right, parent, matched]:
+            for array in [left, match.right, match.parent, matched]:
                 digest.update(np.ascontiguousarray(array).tobytes())
             log_likelihood = matcher.model_path_log_likelihood(
                 h,
@@ -76,10 +77,10 @@ def main(ts_path, mismatch_threshold, query_ids, sparse, repeats, index_min_site
                 "segments": len(left),
                 "path": digest.hexdigest()[:12],
                 "log_likelihood": log_likelihood,
-                "sparse_sites": hmm.num_sparse_sites,
-                "mean_values": round(hmm.mean_num_values, 1),
-                "updated": round(hmm.mean_num_updated, 1),
-                "delta": round(getattr(hmm, "mean_delta_size", float("nan")), 2),
+                "sparse_sites": match.num_sparse_sites,
+                "mean_values": round(match.mean_num_values, 1),
+                "updated": round(match.mean_num_updated, 1),
+                "delta": round(match.mean_delta_size, 2),
                 "memory_mib": round(hmm.total_memory / 2**20, 1),
             }
             print(json.dumps(row), flush=True)

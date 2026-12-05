@@ -267,18 +267,16 @@ def queries(ts, A, present):
     return [np.asarray(h, dtype=np.int8) for h in H]
 
 
-def make_matcher(ts, rho, mu, likelihood_threshold=None, prune_threshold=None):
-    m = ts.num_sites
-    am = tsls.Hmm(
-        ts,
-        np.full(m, rho),
-        np.full(m, mu),
-        alleles=ALLELES,
-        likelihood_threshold=likelihood_threshold,
-        prune_threshold=prune_threshold,
-        extended_checks=True,
-    )
-    return am, ts.num_nodes
+def make_matcher(ts):
+    return tsls.Hmm(ts, alleles=ALLELES, extended_checks=True)
+
+
+def assert_matches_equal(match1, match2):
+    """
+    Check that two ViterbiMatches have the same path and matched haplotype.
+    """
+    for attr in ["left", "right", "parent", "matched_haplotype"]:
+        np.testing.assert_array_equal(getattr(match1, attr), getattr(match2, attr))
 
 
 def path_by_site(ts, left, right, parent, start=0, end=None):
@@ -319,14 +317,15 @@ class TestAgainstDense:
     def test_viterbi(self, example, rate, rho, mu):
         ts, A, present, continuous = example
         rho = model_rho(ts, rho, rate)
-        am, n = make_matcher(ts, rho, mu)
+        am = make_matcher(ts)
+        n = ts.num_nodes
         m = ts.num_sites
         rho_a = np.full(m, rho)
         mu_a = np.full(m, mu)
         for h in queries(ts, A, present):
-            (left, right, parent), match = am.find_path(h, 0, m)
-            path = path_by_site(ts, left, right, parent)
-            np.testing.assert_array_equal(match, A[np.arange(m), path])
+            match = am.viterbi(h, rho, mu)
+            path = path_by_site(ts, match.left, match.right, match.parent)
+            np.testing.assert_array_equal(match.matched_haplotype, A[np.arange(m), path])
             assert np.all(present[np.arange(m), path])
             value = dense.path_log_likelihood(
                 A, present, continuous, h, rho_a, mu_a, len(ALLELES), n, path
@@ -339,18 +338,19 @@ class TestAgainstDense:
     def test_forward_backward(self, example, rate, rho, mu):
         ts, A, present, continuous = example
         rho = model_rho(ts, rho, rate)
-        am, n = make_matcher(ts, rho, mu)
+        am = make_matcher(ts)
+        n = ts.num_nodes
         m = ts.num_sites
         rho_a = np.full(m, rho)
         mu_a = np.full(m, mu)
         for h in queries(ts, A, present):
-            fm = am.forward_matrix(h)
+            fm = am.forward_matrix(h, rho, mu)
             F, c = dense.forward(A, present, continuous, h, rho_a, mu_a, len(ALLELES), n)
             np.testing.assert_allclose(fm.normalisation_factor, c, rtol=1e-12)
             np.testing.assert_allclose(fm.decode(), F, rtol=1e-12, atol=1e-300)
             assert fm.log_likelihood == pytest.approx(np.sum(np.log(c)))
 
-            bm = am.backward_matrix(h, fm.normalisation_factor)
+            bm = am.backward_matrix(h, rho, mu, fm.normalisation_factor)
             B = dense.backward(
                 A, present, continuous, h, rho_a, mu_a, len(ALLELES), n, c
             )
@@ -361,12 +361,13 @@ class TestAgainstDense:
         ts, A, present, continuous = example
         threshold = 1e-3
         rho = model_rho(ts, rho, rate)
-        am, n = make_matcher(ts, rho, mu, likelihood_threshold=threshold)
+        am = make_matcher(ts)
+        n = ts.num_nodes
         m = ts.num_sites
         rho_a = np.full(m, rho)
         mu_a = np.full(m, mu)
         for h in queries(ts, A, present):
-            fm = am.forward_matrix(h)
+            fm = am.forward_matrix(h, rho, mu, likelihood_threshold=threshold)
             F, c = dense.forward(
                 A,
                 present,
@@ -379,7 +380,9 @@ class TestAgainstDense:
                 threshold=threshold,
             )
             np.testing.assert_allclose(fm.decode(), F, rtol=1e-12)
-            bm = am.backward_matrix(h, fm.normalisation_factor)
+            bm = am.backward_matrix(
+                h, rho, mu, fm.normalisation_factor, likelihood_threshold=threshold
+            )
             B = dense.backward(
                 A,
                 present,
@@ -393,9 +396,9 @@ class TestAgainstDense:
                 threshold=threshold,
             )
             np.testing.assert_allclose(bm.decode(), B, rtol=1e-12)
-            (left, right, parent), match = am.find_path(h, 0, m)
-            path = path_by_site(ts, left, right, parent)
-            np.testing.assert_array_equal(match, A[np.arange(m), path])
+            match = am.viterbi(h, rho, mu, likelihood_threshold=threshold)
+            path = path_by_site(ts, match.left, match.right, match.parent)
+            np.testing.assert_array_equal(match.matched_haplotype, A[np.arange(m), path])
 
 
 class TestViterbiPaths:
@@ -404,17 +407,16 @@ class TestViterbiPaths:
         # needs two switches, so a node in every tree is preferred.
         ts = gap_ts()
         A, _, _ = dense.node_states(ts, ALLELES)
-        am, _ = make_matcher(ts, 1e-4, 1e-2)
+        am = make_matcher(ts)
         h = A[:, 3]
-        (_, _, parent), match = am.find_path(h, 0, ts.num_sites)
-        assert 3 not in parent
+        match = am.viterbi(h, 1e-4, 1e-2)
+        assert 3 not in match.parent
         # With a high recombination rate, we copy node 3 in two segments.
-        am, _ = make_matcher(ts, 0.3, 1e-3)
-        (left, right, parent), match = am.find_path(h, 0, ts.num_sites)
+        match = am.viterbi(h, 0.3, 1e-3)
         # Breakpoints are at site positions: the first site after the gap.
-        assert list(parent) == [3, 3]
-        assert list(left) == [9, 0]
-        np.testing.assert_array_equal(match, h)
+        assert list(match.parent) == [3, 3]
+        assert list(match.left) == [9, 0]
+        np.testing.assert_array_equal(match.matched_haplotype, h)
 
     @pytest.mark.parametrize("name", list(EXAMPLES))
     def test_exact_copy(self, name):
@@ -422,8 +424,7 @@ class TestViterbiPaths:
         # copied exactly with no recombination.
         ts = EXAMPLES[name]()
         A, _, continuous = dense.node_states(ts, ALLELES)
-        am, _ = make_matcher(ts, 1e-4, 1e-3)
-        m = ts.num_sites
+        am = make_matcher(ts)
         always = np.all(continuous, axis=0)
         for u in range(ts.num_nodes):
             h = A[:, u]
@@ -432,33 +433,33 @@ class TestViterbiPaths:
             num_same = np.sum(np.all(A == h[:, None], axis=0) & always)
             if num_same > 1:
                 continue
-            (left, right, parent), match = am.find_path(h, 0, m)
-            assert list(parent) == [u]
-            assert list(left) == [0]
-            assert list(right) == [ts.sequence_length]
-            np.testing.assert_array_equal(match, h)
+            match = am.viterbi(h, 1e-4, 1e-3)
+            assert list(match.parent) == [u]
+            assert list(match.left) == [0]
+            assert list(match.right) == [ts.sequence_length]
+            np.testing.assert_array_equal(match.matched_haplotype, h)
 
     def test_two_tree_recombinant(self):
         # Copy node 4 (only in the left tree) then node 7 (only in the right)
         ts = two_tree_ts()
         A, _, _ = dense.node_states(ts, ALLELES)
         h = np.concatenate([A[:3, 4], A[3:, 7]])
-        am, _ = make_matcher(ts, 1e-2, 1e-3)
-        (left, right, parent), match = am.find_path(h, 0, ts.num_sites)
-        np.testing.assert_array_equal(match, h)
+        am = make_matcher(ts)
+        match = am.viterbi(h, 1e-2, 1e-3)
+        np.testing.assert_array_equal(match.matched_haplotype, h)
         # The path is returned right-to-left
-        assert list(parent) == [7, 4]
-        assert list(right) == [20, 12]
-        assert list(left) == [12, 0]
+        assert list(match.parent) == [7, 4]
+        assert list(match.right) == [20, 12]
+        assert list(match.left) == [12, 0]
 
     def test_isolated_node_never_copied(self):
         ts = isolated_root_ts()
         A, present, _ = dense.node_states(ts, ALLELES)
         assert not np.any(present[:, 0])
-        am, _ = make_matcher(ts, 0.2, 0.05)
+        am = make_matcher(ts)
         for h in queries(ts, A, present):
-            (_, _, parent), match = am.find_path(h, 0, ts.num_sites)
-            assert 0 not in parent
+            match = am.viterbi(h, 0.2, 0.05)
+            assert 0 not in match.parent
 
     def test_start_end(self):
         ts = two_tree_ts()
@@ -466,12 +467,12 @@ class TestViterbiPaths:
         h = A[:, 0].copy()
         h[0] = -1
         h[-1] = -1
-        am, _ = make_matcher(ts, 1e-4, 1e-3)
-        (left, right, parent), match = am.find_path(h, 1, ts.num_sites - 1)
-        assert list(parent) == [0]
-        assert list(left) == [ts.sites_position[1]]
-        assert list(right) == [ts.sites_position[-1]]
-        np.testing.assert_array_equal(match[1:-1], h[1:-1])
+        am = make_matcher(ts)
+        match = am.viterbi(h, 1e-4, 1e-3, 1, ts.num_sites - 1)
+        assert list(match.parent) == [0]
+        assert list(match.left) == [ts.sites_position[1]]
+        assert list(match.right) == [ts.sites_position[-1]]
+        np.testing.assert_array_equal(match.matched_haplotype[1:-1], h[1:-1])
 
     @pytest.mark.parametrize("name", list(EXAMPLES))
     def test_windows(self, name):
@@ -481,15 +482,20 @@ class TestViterbiPaths:
         ts = EXAMPLES[name]()
         A, present, continuous = dense.node_states(ts, ALLELES)
         rho, mu = 0.05, 0.02
-        am, n = make_matcher(ts, rho, mu)
+        am = make_matcher(ts)
+        n = ts.num_nodes
         m = ts.num_sites
         for h in queries(ts, A, present)[:4]:
             for start in range(m):
                 for end in range(start + 1, m + 1):
-                    (left, right, parent), match = am.find_path(h, start, end)
-                    path = path_by_site(ts, left, right, parent, start, end)
+                    match = am.viterbi(h, rho, mu, start, end)
+                    path = path_by_site(
+                        ts, match.left, match.right, match.parent, start, end
+                    )
                     sites = np.arange(start, end)
-                    np.testing.assert_array_equal(match[start:end], A[sites, path])
+                    np.testing.assert_array_equal(
+                        match.matched_haplotype[start:end], A[sites, path]
+                    )
                     window = (A[start:end], present[start:end])
                     cont = continuous[start:end].copy()
                     cont[0] = present[start]
@@ -504,23 +510,21 @@ class TestViterbiPaths:
 class TestInterface:
     def test_unknown_allele(self):
         ts = single_tree_ts()
-        m = ts.num_sites
         with pytest.raises(ValueError, match="not in its site.s list"):
-            tsls.Hmm(ts, np.zeros(m), np.zeros(m), alleles=["A", "C"])
+            tsls.Hmm(ts, alleles=["A", "C"])
 
     def test_duplicate_alleles(self):
         ts = single_tree_ts()
-        m = ts.num_sites
         with pytest.raises(ValueError, match="unique"):
-            tsls.Hmm(ts, np.zeros(m), np.zeros(m), alleles=["A", "A"])
+            tsls.Hmm(ts, alleles=["A", "A"])
 
     def test_default_binary_alleles(self):
         tables = tskit.Tree.generate_balanced(2, span=4).tree_sequence.dump_tables()
         add_mutations(tables, [(1, "0", [(0, "1")])])
         ts = finalise(tables)
-        am = tsls.Hmm(ts, np.full(1, 1e-3), np.full(1, 1e-3))
-        (_, _, parent), match = am.find_path(np.array([1], dtype=np.int8), 0, 1)
-        assert list(parent) == [0]
+        am = tsls.Hmm(ts)
+        match = am.viterbi(np.array([1], dtype=np.int8), 1e-3, 1e-3)
+        assert list(match.parent) == [0]
 
     @pytest.mark.parametrize("name", list(EXAMPLES))
     def test_per_site_alleles(self, name):
@@ -528,12 +532,12 @@ class TestInterface:
         # the matched haplotypes are tskit's genotypes.
         ts = EXAMPLES[name]()
         m = ts.num_sites
-        am = tsls.Hmm(ts, np.full(m, 1e-4), np.full(m, 1e-3), extended_checks=True)
+        am = tsls.Hmm(ts, extended_checks=True)
         G = ts.genotype_matrix(isolated_as_missing=False)
         for j in range(ts.num_samples):
             h = G[:, j].astype(np.int8)
-            _, match = am.find_path(h, 0, m)
-            np.testing.assert_array_equal(match, h)
+            match = am.viterbi(h, np.full(m, 1e-4), np.full(m, 1e-3))
+            np.testing.assert_array_equal(match.matched_haplotype, h)
 
     def test_site_without_mutations(self):
         # As in tsinfer's ancestor matching, a haplotype can carry an allele
@@ -541,12 +545,12 @@ class TestInterface:
         tables = tskit.Tree.generate_balanced(2, span=4).tree_sequence.dump_tables()
         add_mutations(tables, [(1, "0", [(0, "1")]), (2, "0", [])])
         ts = finalise(tables)
-        am = tsls.Hmm(ts, np.full(2, 1e-3), np.full(2, 1e-3))
-        (_, _, parent), match = am.find_path(np.array([1, 1], dtype=np.int8), 0, 2)
-        assert list(parent) == [0]
-        assert list(match) == [1, 0]
+        am = tsls.Hmm(ts)
+        match = am.viterbi(np.array([1, 1], dtype=np.int8), 1e-3, 1e-3)
+        assert list(match.parent) == [0]
+        assert list(match.matched_haplotype) == [1, 0]
         with pytest.raises(ValueError, match="Haplotype allele"):
-            am.find_path(np.array([1, 2], dtype=np.int8), 0, 2)
+            am.viterbi(np.array([1, 2], dtype=np.int8), 1e-3, 1e-3)
 
     def test_shared_tree_sequence(self):
         ts = two_tree_ts()
@@ -555,110 +559,121 @@ class TestInterface:
         assert tts.num_sites == ts.num_sites
         m = ts.num_sites
         with pytest.raises(ValueError, match="making the tsls.TreeSequence"):
-            tsls.Hmm(tts, np.full(m, 0.01), np.full(m, 0.01), alleles=ALLELES)
-        am1 = tsls.Hmm(tts, np.full(m, 0.01), np.full(m, 0.01))
-        am2 = tsls.Hmm(ts, np.full(m, 0.01), np.full(m, 0.01), alleles=ALLELES)
+            tsls.Hmm(tts, alleles=ALLELES)
+        am1 = tsls.Hmm(tts)
+        am2 = tsls.Hmm(ts, alleles=ALLELES)
         assert am1.tree_sequence is tts
+        assert am1.ts is ts
         h = np.zeros(m, dtype=np.int8)
-        path1, match1 = am1.find_path(h, 0, m)
-        path2, match2 = am2.find_path(h, 0, m)
-        for x, y in zip(path1, path2):
-            np.testing.assert_array_equal(x, y)
-        np.testing.assert_array_equal(match1, match2)
+        assert_matches_equal(am1.viterbi(h, 0.01, 0.01), am2.viterbi(h, 0.01, 0.01))
 
     @pytest.mark.parametrize("state", [5, -2])
     def test_bad_haplotype_allele(self, state):
         ts = single_tree_ts()
-        am, _ = make_matcher(ts, 1e-2, 1e-2)
+        am = make_matcher(ts)
         h = np.zeros(ts.num_sites, dtype=np.int8)
         h[1] = state
         with pytest.raises(ValueError, match="Haplotype allele"):
-            am.find_path(h, 0, ts.num_sites)
+            am.viterbi(h, 1e-2, 1e-2)
         with pytest.raises(ValueError, match="Haplotype allele"):
-            am.forward_matrix(h)
+            am.forward_matrix(h, 1e-2, 1e-2)
 
     @pytest.mark.parametrize(("start", "end"), [(0, 0), (-1, 2), (2, 1), (0, 5)])
     def test_bad_site_range(self, start, end):
         ts = single_tree_ts()
-        am, _ = make_matcher(ts, 1e-2, 1e-2)
+        am = make_matcher(ts)
         h = np.zeros(ts.num_sites, dtype=np.int8)
         with pytest.raises(ValueError, match="site range"):
-            am.find_path(h, start, end)
+            am.viterbi(h, 1e-2, 1e-2, start, end)
 
     def test_bad_lengths(self):
-        ts = tsls.TreeSequence(single_tree_ts())
-        with pytest.raises(ValueError, match="recombination"):
-            tsls.Hmm(ts, np.zeros(1), np.zeros(ts.num_sites))
-        with pytest.raises(ValueError, match="mismatch"):
-            tsls.Hmm(ts, np.zeros(ts.num_sites), np.zeros(1))
-        am, _ = make_matcher(single_tree_ts(), 1e-2, 1e-2)
-        with pytest.raises(ValueError):
-            am.forward_matrix(np.zeros(1, dtype=np.int8))
-        h = np.zeros(ts.num_sites, dtype=np.int8)
+        ts = single_tree_ts()
+        m = ts.num_sites
+        am = make_matcher(ts)
+        h = np.zeros(m, dtype=np.int8)
+        norm = np.ones(m)
+        for rho, mu, name in [
+            (np.zeros(1), np.zeros(m), "recombination"),
+            (np.zeros(m), np.zeros(1), "mismatch"),
+            (np.zeros((m, 1)), np.zeros(m), None),
+        ]:
+            with pytest.raises(ValueError, match=name):
+                am.viterbi(h, rho, mu)
+            with pytest.raises(ValueError, match=name):
+                am.viterbi_matrix(h, rho, mu)
+            with pytest.raises(ValueError, match=name):
+                am.forward_matrix(h, rho, mu)
+            with pytest.raises(ValueError, match=name):
+                am.backward_matrix(h, rho, mu, norm)
+        short = np.zeros(1, dtype=np.int8)
+        with pytest.raises(ValueError, match="haplotype"):
+            am.viterbi(short, 1e-2, 1e-2)
+        with pytest.raises(ValueError, match="haplotype"):
+            am.forward_matrix(short, 1e-2, 1e-2)
+        with pytest.raises(ValueError, match="haplotype"):
+            am.backward_matrix(short, 1e-2, 1e-2, norm)
         with pytest.raises(ValueError, match="normalisation_factor"):
-            am.backward_matrix(h, np.ones(1))
+            am.backward_matrix(h, 1e-2, 1e-2, np.ones(1))
 
     def test_bad_normalisation_factor(self):
         ts = single_tree_ts()
-        am, _ = make_matcher(ts, 1e-2, 1e-2)
+        am = make_matcher(ts)
         h = np.zeros(ts.num_sites, dtype=np.int8)
         with pytest.raises(ValueError, match="normalisation"):
-            am.backward_matrix(h, np.zeros(ts.num_sites))
+            am.backward_matrix(h, 1e-2, 1e-2, np.zeros(ts.num_sites))
 
     def test_match_impossible(self):
         ts = single_tree_ts()
-        am, _ = make_matcher(ts, 0, 0)
+        am = make_matcher(ts)
         h = np.full(ts.num_sites, 4, dtype=np.int8)
         with pytest.raises(tsls.MatchImpossible):
-            am.find_path(h, 0, ts.num_sites)
+            am.viterbi(h, 0, 0)
         with pytest.raises(tsls.MatchImpossible):
-            am.forward_matrix(h)
+            am.forward_matrix(h, 0, 0)
 
     def test_non_integer_coordinates(self):
         # Node 0 on [0, 1.5), and node 1 on [1.5, 3.25)
         tables = tskit.Tree.generate_balanced(2, span=3.25).tree_sequence.dump_tables()
         add_mutations(tables, [(0.5, "0", [(0, "1")]), (2.75, "0", [(1, "1")])])
         ts = finalise(tables)
-        am = tsls.Hmm(ts, np.full(2, 0.4), np.full(2, 1e-3))
-        (left, right, parent), match = am.find_path(
-            np.array([1, 1], dtype=np.int8), 0, 2
-        )
-        assert left.dtype == np.float64
-        assert list(parent) == [1, 0]
-        assert list(left) == [2.75, 0]
-        assert list(right) == [3.25, 2.75]
+        am = tsls.Hmm(ts)
+        match = am.viterbi(np.array([1, 1], dtype=np.int8), 0.4, 1e-3)
+        assert match.left.dtype == np.float64
+        assert list(match.parent) == [1, 0]
+        assert list(match.left) == [2.75, 0]
+        assert list(match.right) == [3.25, 2.75]
 
     def test_memory_stats(self):
         ts = two_tree_ts()
-        am, _ = make_matcher(ts, 1e-2, 1e-2)
+        am = make_matcher(ts)
         assert am.total_memory > 0
+        assert am.mean_traceback_size == 0
         h = np.zeros(ts.num_sites, dtype=np.int8)
-        am.find_path(h, 0, ts.num_sites)
-        assert am.mean_traceback_size > 0
+        match = am.viterbi(h, 1e-2, 1e-2)
+        assert match.mean_traceback_size > 0
+        assert am.mean_traceback_size == match.mean_traceback_size
 
     def test_reuse_matcher(self):
         # Running the algorithms repeatedly on the same matcher gives the
         # same results.
         ts = two_tree_ts()
         A, present, _ = dense.node_states(ts, ALLELES)
-        am, _ = make_matcher(ts, 0.2, 0.05)
+        am = make_matcher(ts)
         h = queries(ts, A, present)[-1]
-        m = ts.num_sites
         results = []
         for _ in range(2):
-            path, match = am.find_path(h, 0, m)
-            fm = am.forward_matrix(h)
-            bm = am.backward_matrix(h, fm.normalisation_factor)
-            results.append((path, match, fm.decode(), bm.decode()))
-        for x, y in zip(results[0][0], results[1][0]):
-            np.testing.assert_array_equal(x, y)
+            match = am.viterbi(h, 0.2, 0.05)
+            fm = am.forward_matrix(h, 0.2, 0.05)
+            bm = am.backward_matrix(h, 0.2, 0.05, fm.normalisation_factor)
+            results.append((match, fm.decode(), bm.decode()))
+        assert_matches_equal(results[0][0], results[1][0])
         for x, y in zip(results[0][1:], results[1][1:]):
             np.testing.assert_array_equal(x, y)
 
     def test_compressed_matrix(self):
         ts = single_tree_ts()
-        am, _ = make_matcher(ts, 1e-2, 1e-2)
-        fm = am.forward_matrix(np.zeros(ts.num_sites, dtype=np.int8))
+        am = make_matcher(ts)
+        fm = am.forward_matrix(np.zeros(ts.num_sites, dtype=np.int8), 1e-2, 1e-2)
         assert fm.num_sites == ts.num_sites
         nodes, values = fm.get_site(0)
         assert len(nodes) == len(values) > 0
@@ -667,20 +682,13 @@ class TestInterface:
 
 
 class TestPruning:
-    def run_all(self, ts, h, **kwargs):
-        m = ts.num_sites
-        am = tsls.Hmm(
-            ts,
-            np.full(m, 0.05),
-            np.full(m, 0.02),
-            alleles=ALLELES,
-            extended_checks=True,
-            **kwargs,
-        )
-        path, match = am.find_path(h, 0, m)
-        fm = am.forward_matrix(h)
-        bm = am.backward_matrix(h, fm.normalisation_factor)
-        return am, path, match, fm.decode(), bm.decode()
+    def run_all(self, ts, h, relative_prune_threshold=None, **kwargs):
+        am = tsls.Hmm(ts, alleles=ALLELES, extended_checks=True, **kwargs)
+        params = dict(relative_prune_threshold=relative_prune_threshold)
+        match = am.viterbi(h, 0.05, 0.02, **params)
+        fm = am.forward_matrix(h, 0.05, 0.02, **params)
+        bm = am.backward_matrix(h, 0.05, 0.02, fm.normalisation_factor, **params)
+        return match, fm.decode(), bm.decode()
 
     @pytest.mark.parametrize("name", list(EXAMPLES))
     def test_weak_pruning_is_exact(self, name):
@@ -689,13 +697,9 @@ class TestPruning:
         for h in queries(ts, A, present):
             # Pruning processes every Viterbi site in full, which may choose
             # another path among equally likely ones than sparse sites do.
-            _, path1, match1, F1, B1 = self.run_all(ts, h, sparse=False)
-            _, path2, match2, F2, B2 = self.run_all(
-                ts, h, relative_prune_threshold=1e-300
-            )
-            for x, y in zip(path1, path2):
-                np.testing.assert_array_equal(x, y)
-            np.testing.assert_array_equal(match1, match2)
+            match1, F1, B1 = self.run_all(ts, h, sparse=False)
+            match2, F2, B2 = self.run_all(ts, h, relative_prune_threshold=1e-300)
+            assert_matches_equal(match1, match2)
             np.testing.assert_array_equal(F1, F2)
             np.testing.assert_array_equal(B1, B2)
 
@@ -703,10 +707,9 @@ class TestPruning:
         ts = two_tree_ts()
         A, present, _ = dense.node_states(ts, ALLELES)
         h = queries(ts, A, present)[-2]
-        am1, *_ = self.run_all(ts, h)
-        size1 = am1.mean_traceback_size
-        am2, *_ = self.run_all(ts, h, relative_prune_threshold=0.5)
-        assert am2.mean_traceback_size < size1
+        match1, *_ = self.run_all(ts, h)
+        match2, *_ = self.run_all(ts, h, relative_prune_threshold=0.5)
+        assert match2.mean_traceback_size < match1.mean_traceback_size
 
     @pytest.mark.parametrize("name", list(EXAMPLES))
     @pytest.mark.parametrize("rate", RATES)
@@ -722,13 +725,15 @@ class TestPruning:
         threshold = tsls.lossless_threshold(rho, n)
         m = ts.num_sites
         if kind == "floor":
-            am, _ = make_matcher(ts, rho, mu, likelihood_threshold=threshold)
+            params = dict(likelihood_threshold=threshold)
         else:
-            am, _ = make_matcher(ts, rho, mu, prune_threshold=threshold)
+            params = dict(prune_threshold=threshold)
+        am = make_matcher(ts)
         rho_a = np.full(m, rho)
         mu_a = np.full(m, mu)
         for h in queries(ts, A, present):
-            path = path_by_site(ts, *am.find_path(h, 0, m)[0])
+            match = am.viterbi(h, rho, mu, **params)
+            path = path_by_site(ts, match.left, match.right, match.parent)
             value = dense.path_log_likelihood(
                 A, present, continuous, h, rho_a, mu_a, len(ALLELES), n, path
             )
@@ -741,43 +746,50 @@ class TestPruning:
         ts = two_tree_ts()
         A, present, _ = dense.node_states(ts, ALLELES)
         h = queries(ts, A, present)[-2]
-        am, *_ = self.run_all(ts, h, count_distinct=True)
-        assert 0 < am.mean_num_distinct_values <= am.mean_traceback_size
-        am, *_ = self.run_all(ts, h)
-        assert am.mean_num_distinct_values == 0
+        match, *_ = self.run_all(ts, h, count_distinct=True)
+        assert 0 < match.mean_num_distinct_values <= match.mean_traceback_size
+        match, *_ = self.run_all(ts, h)
+        assert match.mean_num_distinct_values == 0
 
     @pytest.mark.parametrize("threshold", [2, -1, np.nan])
-    def test_bad_relative_prune_threshold(self, threshold):
+    def test_bad_prune_thresholds(self, threshold):
         ts = single_tree_ts()
-        m = ts.num_sites
+        am = make_matcher(ts)
+        h = np.zeros(ts.num_sites, dtype=np.int8)
+        norm = np.ones(ts.num_sites)
+        for name in ["prune_threshold", "relative_prune_threshold"]:
+            with pytest.raises(ValueError, match="pruning"):
+                am.viterbi(h, 0.01, 0.01, **{name: threshold})
+            with pytest.raises(ValueError, match="pruning"):
+                am.viterbi_matrix(h, 0.01, 0.01, **{name: threshold})
         with pytest.raises(ValueError, match="pruning"):
-            tsls.Hmm(
-                ts,
-                np.zeros(m),
-                np.zeros(m),
-                alleles=ALLELES,
-                relative_prune_threshold=threshold,
-            )
+            am.forward_matrix(h, 0.01, 0.01, relative_prune_threshold=threshold)
+        with pytest.raises(ValueError, match="pruning"):
+            am.backward_matrix(h, 0.01, 0.01, norm, relative_prune_threshold=threshold)
+        # The Hmm can still be used
+        am.viterbi(h, 0.01, 0.01)
+
+    def test_prune_threshold_is_viterbi_only(self):
+        ts = single_tree_ts()
+        am = make_matcher(ts)
+        h = np.zeros(ts.num_sites, dtype=np.int8)
+        with pytest.raises(TypeError, match="prune_threshold"):
+            am.forward_matrix(h, 0.01, 0.01, prune_threshold=0.1)
+        with pytest.raises(TypeError, match="prune_threshold"):
+            am.backward_matrix(h, 0.01, 0.01, np.ones(ts.num_sites), prune_threshold=0.1)
 
     def test_pruning_removed(self):
         ts = single_tree_ts()
-        m = ts.num_sites
         with pytest.raises(TypeError, match="pruning"):
-            tsls.Hmm(ts, np.zeros(m), np.zeros(m), pruning=("top_n", 1))
+            tsls.Hmm(ts, pruning=("top_n", 1))
 
     def test_zero_relative_prune_threshold_keeps_sparse(self):
         ts = wright_fisher_ts(0, num_trees_hint=0)
         m = ts.num_sites
         h = np.zeros(m, dtype=np.int8)
-        am = tsls.Hmm(
-            ts,
-            np.full(m, 0.02),
-            np.full(m, 0.01),
-            alleles=ALLELES,
-            relative_prune_threshold=0,
-        )
-        am.find_path(h, 0, m)
-        assert am.num_sparse_sites > 0
+        am = tsls.Hmm(ts, alleles=ALLELES)
+        match = am.viterbi(h, 0.02, 0.01, relative_prune_threshold=0)
+        assert match.num_sparse_sites > 0
 
 
 class TestViterbiMatrix:
@@ -787,41 +799,41 @@ class TestViterbiMatrix:
         ts = EXAMPLES[name]()
         A, present, continuous = dense.node_states(ts, ALLELES)
         rho, mu = model_rho(ts, 0.05, rate), 0.02
-        am, n = make_matcher(ts, rho, mu)
+        am = make_matcher(ts)
+        n = ts.num_nodes
         m = ts.num_sites
         rho_a = np.full(m, rho)
         mu_a = np.full(m, mu)
         for h in queries(ts, A, present):
-            path, matched, vm = am.viterbi_matrix(h)
+            match = am.viterbi_matrix(h, rho, mu)
+            vm = match.matrix
             V, c = dense.viterbi_matrix(
                 A, present, continuous, h, rho_a, mu_a, len(ALLELES), n
             )
             np.testing.assert_allclose(vm.normalisation_factor, c, rtol=1e-12)
             np.testing.assert_allclose(vm.decode(), V, rtol=1e-12, atol=1e-300)
-            # The same path as find_path processing every site in full, as
+            # The same path as viterbi processing every site in full, as
             # viterbi_matrix does
-            full = tsls.Hmm(ts, rho_a, mu_a, alleles=ALLELES, sparse=False)
-            expected, match = full.find_path(h, 0, m)
-            for x, y in zip(path, expected):
-                np.testing.assert_array_equal(x, y)
-            np.testing.assert_array_equal(matched, match)
+            full = tsls.Hmm(ts, alleles=ALLELES, sparse=False)
+            assert_matches_equal(match, full.viterbi(h, rho_a, mu_a))
 
     def test_traceback_lists(self):
         ts = two_tree_ts()
         A, present, _ = dense.node_states(ts, ALLELES)
-        am, _ = make_matcher(ts, 0.05, 0.02)
+        am = make_matcher(ts)
         for h in queries(ts, A, present):
-            _, _, vm = am.viterbi_matrix(h)
+            match = am.viterbi_matrix(h, 0.05, 0.02)
+            vm = match.matrix
             sizes = np.diff(vm.offsets)
-            assert np.mean(sizes) == pytest.approx(am.mean_traceback_size)
+            assert np.mean(sizes) == pytest.approx(match.mean_traceback_size)
             assert len(vm.flags) == len(vm.nodes)
             assert set(np.unique(vm.flags)) <= {0, 1}
 
     def test_start_end(self):
         ts = two_tree_ts()
         A, _, _ = dense.node_states(ts, ALLELES)
-        am, _ = make_matcher(ts, 0.05, 0.02)
-        _, _, vm = am.viterbi_matrix(A[:, 0], 1, ts.num_sites - 1)
+        am = make_matcher(ts)
+        vm = am.viterbi_matrix(A[:, 0], 0.05, 0.02, 1, ts.num_sites - 1).matrix
         sizes = np.diff(vm.offsets)
         assert sizes[0] == 0
         assert sizes[-1] == 0
@@ -829,20 +841,20 @@ class TestViterbiMatrix:
 
     def test_forward_has_no_flags(self):
         ts = single_tree_ts()
-        am, _ = make_matcher(ts, 0.05, 0.02)
-        fm = am.forward_matrix(np.zeros(ts.num_sites, dtype=np.int8))
+        am = make_matcher(ts)
+        fm = am.forward_matrix(np.zeros(ts.num_sites, dtype=np.int8), 0.05, 0.02)
         assert fm.flags is None
 
     @pytest.mark.parametrize("algorithm", ["viterbi", "forward"])
     def test_dump_load(self, tmp_path, algorithm):
         ts = two_tree_ts()
         A, _, _ = dense.node_states(ts, ALLELES)
-        am, _ = make_matcher(ts, 0.05, 0.02)
+        am = make_matcher(ts)
         h = A[:, 1]
         if algorithm == "viterbi":
-            _, _, cm = am.viterbi_matrix(h)
+            cm = am.viterbi_matrix(h, 0.05, 0.02).matrix
         else:
-            cm = am.forward_matrix(h)
+            cm = am.forward_matrix(h, 0.05, 0.02)
         path = tmp_path / "matrix.npz"
         cm.dump(path)
         loaded = tsls.load_compressed_matrix(path, ts)
@@ -939,17 +951,9 @@ class TestSparse:
     in full.
     """
 
-    def matchers(self, ts, rho, mu, likelihood_threshold=None, prune_threshold=None):
-        kwargs = dict(
-            alleles=ALLELES,
-            likelihood_threshold=likelihood_threshold,
-            prune_threshold=prune_threshold,
-            extended_checks=True,
-        )
-        return (
-            tsls.Hmm(ts, rho, mu, **kwargs),
-            tsls.Hmm(ts, rho, mu, sparse=False, **kwargs),
-        )
+    def matchers(self, ts):
+        kwargs = dict(alleles=ALLELES, extended_checks=True)
+        return tsls.Hmm(ts, **kwargs), tsls.Hmm(ts, sparse=False, **kwargs)
 
     @pytest.mark.parametrize("seed", range(6))
     @pytest.mark.parametrize("num_trees_hint", [0, 2, 10])
@@ -962,21 +966,25 @@ class TestSparse:
         rho = model_rho(ts, np.full(m, 0.02), rate)
         mu = np.full(m, 0.01)
         n = ts.num_nodes
-        sparse, full = self.matchers(ts, rho, mu, likelihood_threshold)
+        sparse, full = self.matchers(ts)
         num_sparse_sites = 0
         for h in noisy_queries(ts, A, present, seed):
             values = []
+            matches = []
             for am in [sparse, full]:
-                (left, right, parent), match = am.find_path(h, 0, m)
-                path = path_by_site(ts, left, right, parent)
-                np.testing.assert_array_equal(match, A[np.arange(m), path])
+                match = am.viterbi(h, rho, mu, likelihood_threshold=likelihood_threshold)
+                path = path_by_site(ts, match.left, match.right, match.parent)
+                np.testing.assert_array_equal(
+                    match.matched_haplotype, A[np.arange(m), path]
+                )
                 values.append(
                     dense.path_log_likelihood(
                         A, present, continuous, h, rho, mu, len(ALLELES), n, path
                     )
                 )
-            num_sparse_sites += sparse.num_sparse_sites
-            assert full.num_sparse_sites == 0
+                matches.append(match)
+            num_sparse_sites += matches[0].num_sparse_sites
+            assert matches[1].num_sparse_sites == 0
             assert values[0] == pytest.approx(values[1], rel=1e-9)
             if likelihood_threshold is None:
                 optimum = dense.viterbi_log_likelihood(
@@ -993,13 +1001,15 @@ class TestSparse:
         m = ts.num_sites
         rho = model_rho(ts, np.full(m, 0.02), "odds")
         mu = np.full(m, 0.01)
-        sparse, full = self.matchers(ts, rho, mu)
+        sparse, full = self.matchers(ts)
         for h in noisy_queries(ts, A, present, seed)[:2]:
             for start, end in [(0, 30), (10, 50), (25, 60), (59, 60)]:
                 values = []
                 for am in [sparse, full]:
-                    (left, right, parent), match = am.find_path(h, start, end)
-                    path = path_by_site(ts, left, right, parent, start, end)
+                    match = am.viterbi(h, rho, mu, start, end)
+                    path = path_by_site(
+                        ts, match.left, match.right, match.parent, start, end
+                    )
                     window = (A[start:end], present[start:end])
                     cont = continuous[start:end].copy()
                     cont[0] = present[start]
@@ -1031,16 +1041,16 @@ class TestSparse:
         m = ts.num_sites
         rho = np.full(m, 0.02)
         mu = np.full(m, 0.01)
-        am = tsls.Hmm(ts, rho, mu, alleles=ALLELES, extended_checks=True)
+        am = tsls.Hmm(ts, alleles=ALLELES, extended_checks=True)
         num_sparse_sites = 0
         for h in noisy_queries(ts, A, present, 3):
-            (left, right, parent), match = am.find_path(h, 0, m)
-            path = path_by_site(ts, left, right, parent)
-            np.testing.assert_array_equal(match, A[np.arange(m), path])
+            match = am.viterbi(h, rho, mu)
+            path = path_by_site(ts, match.left, match.right, match.parent)
+            np.testing.assert_array_equal(match.matched_haplotype, A[np.arange(m), path])
             args = (A, present, continuous, h, rho, mu, len(ALLELES), ts.num_nodes)
             value = dense.path_log_likelihood(*args, path)
             assert value == pytest.approx(dense.viterbi_log_likelihood(*args), rel=1e-9)
-            num_sparse_sites += am.num_sparse_sites
+            num_sparse_sites += match.num_sparse_sites
         assert num_sparse_sites > 0
 
     def test_sites_without_mutations(self):
@@ -1058,12 +1068,14 @@ class TestSparse:
             for start, end in [(0, m), (m // 2, m), (m // 2 + 3, m - 2)]:
                 # A new HMM, so the first tree numbered is one of these
                 am = tsls.Hmm(
-                    ts, rho, mu, alleles=ALLELES, extended_checks=True, index_min_sites=1
+                    ts, alleles=ALLELES, extended_checks=True, index_min_sites=1
                 )
-                (left, right, parent), match = am.find_path(h, start, end)
-                path = path_by_site(ts, left, right, parent, start, end)
+                match = am.viterbi(h, rho, mu, start, end)
+                path = path_by_site(
+                    ts, match.left, match.right, match.parent, start, end
+                )
                 np.testing.assert_array_equal(
-                    match[start:end], A[np.arange(start, end), path]
+                    match.matched_haplotype[start:end], A[np.arange(start, end), path]
                 )
 
     def test_rates_change(self):
@@ -1073,12 +1085,12 @@ class TestSparse:
         m = ts.num_sites
         rho = np.repeat([0.01, 0.05, 0.02], [20, 20, m - 40])
         mu = np.repeat([0.01, 0.02], [30, m - 30])
-        sparse, full = self.matchers(ts, rho, mu)
+        sparse, full = self.matchers(ts)
         for h in noisy_queries(ts, A, present, 1):
             values = []
             for am in [sparse, full]:
-                (left, right, parent), match = am.find_path(h, 0, m)
-                path = path_by_site(ts, left, right, parent)
+                match = am.viterbi(h, rho, mu)
+                path = path_by_site(ts, match.left, match.right, match.parent)
                 values.append(
                     dense.path_log_likelihood(
                         A,
@@ -1103,24 +1115,18 @@ class TestSparse:
         ts = wright_fisher_ts(0, num_trees_hint=0)
         m = ts.num_sites
         h = np.zeros(m, dtype=np.int8)
-        am = tsls.Hmm(ts, np.full(m, 0.02), np.full(m, 0.01), alleles=ALLELES)
-        am.viterbi_matrix(h)
-        assert am.num_sparse_sites == 0
+        am = tsls.Hmm(ts, alleles=ALLELES)
+        match = am.viterbi_matrix(h, 0.02, 0.01)
+        assert match.num_sparse_sites == 0
 
     def test_relative_pruning_is_sparse(self):
         # In Viterbi, relative pruning is a prune threshold
         ts = wright_fisher_ts(0, num_trees_hint=0)
         m = ts.num_sites
         h = np.zeros(m, dtype=np.int8)
-        am = tsls.Hmm(
-            ts,
-            np.full(m, 0.02),
-            np.full(m, 0.01),
-            alleles=ALLELES,
-            relative_prune_threshold=1e-3,
-        )
-        am.find_path(h, 0, m)
-        assert am.num_sparse_sites > 0
+        am = tsls.Hmm(ts, alleles=ALLELES)
+        match = am.viterbi(h, 0.02, 0.01, relative_prune_threshold=1e-3)
+        assert match.num_sparse_sites > 0
 
     @pytest.mark.parametrize("seed", range(4))
     @pytest.mark.parametrize("num_trees_hint", [0, 3])
@@ -1132,18 +1138,16 @@ class TestSparse:
         m = ts.num_sites
         rho = np.full(m, 0.05)
         mu = np.full(m, 0.01)
-        am = tsls.Hmm(
-            ts, rho, mu, alleles=ALLELES, extended_checks=True, index_min_sites=1
-        )
+        am = tsls.Hmm(ts, alleles=ALLELES, extended_checks=True, index_min_sites=1)
         num_sparse_sites = 0
         for h in noisy_queries(ts, A, present, seed):
-            (left, right, parent), match = am.find_path(h, 0, m)
-            path = path_by_site(ts, left, right, parent)
-            np.testing.assert_array_equal(match, A[np.arange(m), path])
+            match = am.viterbi(h, rho, mu)
+            path = path_by_site(ts, match.left, match.right, match.parent)
+            np.testing.assert_array_equal(match.matched_haplotype, A[np.arange(m), path])
             args = (A, present, continuous, h, rho, mu, len(ALLELES), ts.num_nodes)
             value = dense.path_log_likelihood(*args, path)
             assert value == pytest.approx(dense.viterbi_log_likelihood(*args), rel=1e-9)
-            num_sparse_sites += am.num_sparse_sites
+            num_sparse_sites += match.num_sparse_sites
         assert num_sparse_sites > 0
 
 
@@ -1168,17 +1172,17 @@ class TestPerSiteRates:
         A, present, continuous = dense.node_states(ts, ALLELES)
         m = ts.num_sites
         rho, mu = self.rates(ts, seed)
-        am = tsls.Hmm(ts, rho, mu, alleles=ALLELES, extended_checks=True, sparse=sparse)
+        am = tsls.Hmm(ts, alleles=ALLELES, extended_checks=True, sparse=sparse)
         num_sparse_sites = 0
         for h in noisy_queries(ts, A, present, seed):
-            (left, right, parent), match = am.find_path(h, 0, m)
-            path = path_by_site(ts, left, right, parent)
-            np.testing.assert_array_equal(match, A[np.arange(m), path])
+            match = am.viterbi(h, rho, mu)
+            path = path_by_site(ts, match.left, match.right, match.parent)
+            np.testing.assert_array_equal(match.matched_haplotype, A[np.arange(m), path])
             args = (A, present, continuous, h, rho, mu, len(ALLELES), ts.num_nodes)
             value = dense.path_log_likelihood(*args, path)
             optimum = dense.viterbi_log_likelihood(*args)
             assert value == pytest.approx(optimum, rel=1e-9)
-            num_sparse_sites += am.num_sparse_sites
+            num_sparse_sites += match.num_sparse_sites
         # Sparse sites don't depend on the rates being the same at every site
         if sparse and num_trees_hint == 0:
             assert num_sparse_sites > 0
@@ -1189,9 +1193,9 @@ class TestPerSiteRates:
         ts = EXAMPLES[name]()
         A, present, continuous = dense.node_states(ts, ALLELES)
         rho, mu = self.rates(ts, seed)
-        am = tsls.Hmm(ts, rho, mu, alleles=ALLELES, extended_checks=True)
+        am = tsls.Hmm(ts, alleles=ALLELES, extended_checks=True)
         for h in queries(ts, A, present):
-            _, _, vm = am.viterbi_matrix(h)
+            vm = am.viterbi_matrix(h, rho, mu).matrix
             V, c = dense.viterbi_matrix(
                 A, present, continuous, h, rho, mu, len(ALLELES), ts.num_nodes
             )
@@ -1207,11 +1211,11 @@ class TestPerSiteRates:
         m = ts.num_sites
         rho_a = np.full(m, rho)
         mu_a = np.full(m, 0.05)
-        am = tsls.Hmm(ts, rho_a, mu_a, alleles=ALLELES, extended_checks=True)
+        am = tsls.Hmm(ts, alleles=ALLELES, extended_checks=True)
         for h in queries(ts, A, present):
-            (left, right, parent), match = am.find_path(h, 0, m)
-            path = path_by_site(ts, left, right, parent)
-            np.testing.assert_array_equal(match, A[np.arange(m), path])
+            match = am.viterbi(h, rho_a, mu_a)
+            path = path_by_site(ts, match.left, match.right, match.parent)
+            np.testing.assert_array_equal(match.matched_haplotype, A[np.arange(m), path])
             args = (A, present, continuous, h, rho_a, mu_a, len(ALLELES), ts.num_nodes)
             value = dense.path_log_likelihood(*args, path)
             assert value == pytest.approx(dense.viterbi_log_likelihood(*args), rel=1e-9)
@@ -1221,36 +1225,28 @@ class TestNodeStatistics:
     def test_forward_backward_updated_match_stored(self):
         ts = wright_fisher_ts(0, num_trees_hint=3)
         A, present, _ = dense.node_states(ts, ALLELES)
-        m = ts.num_sites
-        am = tsls.Hmm(ts, np.full(m, 0.02), np.full(m, 0.01), alleles=ALLELES)
+        am = tsls.Hmm(ts, alleles=ALLELES)
         for h in noisy_queries(ts, A, present, 0):
-            fm = am.forward_matrix(h)
+            fm = am.forward_matrix(h, 0.02, 0.01)
             # Each site's values are stored before they are coalesced
             assert am.mean_num_updated == pytest.approx(np.mean(np.diff(fm.offsets)))
             assert 0 < am.mean_num_values <= am.max_num_values
             assert am.max_num_values <= np.max(np.diff(fm.offsets))
-            bm = am.backward_matrix(h, fm.normalisation_factor)
+            bm = am.backward_matrix(h, 0.02, 0.01, fm.normalisation_factor)
             assert am.mean_num_updated == pytest.approx(np.mean(np.diff(bm.offsets)))
 
     def test_viterbi_sparse_updates_fewer(self):
         ts = wright_fisher_ts(1, num_trees_hint=0)
         A, present, _ = dense.node_states(ts, ALLELES)
-        m = ts.num_sites
         for h in noisy_queries(ts, A, present, 1):
             stats = {}
             for sparse in [True, False]:
-                am = tsls.Hmm(
-                    ts,
-                    np.full(m, 0.02),
-                    np.full(m, 0.01),
-                    alleles=ALLELES,
-                    sparse=sparse,
-                )
-                am.find_path(h, 0, m)
+                am = tsls.Hmm(ts, alleles=ALLELES, sparse=sparse)
+                match = am.viterbi(h, 0.02, 0.01)
                 stats[sparse] = (
-                    am.mean_num_updated,
-                    am.mean_num_values,
-                    am.num_sparse_sites,
+                    match.mean_num_updated,
+                    match.mean_num_values,
+                    match.num_sparse_sites,
                 )
             if stats[True][2] > 0:
                 assert stats[True][0] < stats[False][0]
@@ -1259,11 +1255,11 @@ class TestNodeStatistics:
     def test_window_counts_sites(self):
         ts = wright_fisher_ts(2, num_trees_hint=2)
         m = ts.num_sites
-        am = tsls.Hmm(ts, np.full(m, 0.02), np.full(m, 0.01), alleles=ALLELES)
+        am = tsls.Hmm(ts, alleles=ALLELES)
         assert am.mean_num_values == 0
         h = np.zeros(m, dtype=np.int8)
-        am.find_path(h, 10, 20)
-        assert am.max_num_values >= am.mean_num_values > 0
+        match = am.viterbi(h, 0.02, 0.01, 10, 20)
+        assert match.max_num_values >= match.mean_num_values > 0
 
 
 # The following tests are adapted from tskit's haplotype matching tests
@@ -1282,10 +1278,10 @@ def check_against_dense(ts, h, rho, mu, *, rtol=1e-12):
     n = ts.num_nodes
     rho_a = np.full(m, rho)
     mu_a = np.full(m, mu)
-    am, _ = make_matcher(ts, rho, mu)
-    (left, right, parent), match = am.find_path(h, 0, m)
-    path = path_by_site(ts, left, right, parent)
-    np.testing.assert_array_equal(match, A[np.arange(m), path])
+    am = make_matcher(ts)
+    match = am.viterbi(h, rho, mu)
+    path = path_by_site(ts, match.left, match.right, match.parent)
+    np.testing.assert_array_equal(match.matched_haplotype, A[np.arange(m), path])
     value = dense.path_log_likelihood(
         A, present, continuous, h, rho_a, mu_a, len(ALLELES), n, path
     )
@@ -1294,11 +1290,11 @@ def check_against_dense(ts, h, rho, mu, *, rtol=1e-12):
     )
     assert value == pytest.approx(optimum, rel=1e-9)
 
-    fm = am.forward_matrix(h)
+    fm = am.forward_matrix(h, rho, mu)
     F, c = dense.forward(A, present, continuous, h, rho_a, mu_a, len(ALLELES), n)
     np.testing.assert_allclose(fm.normalisation_factor, c, rtol=rtol)
     np.testing.assert_allclose(fm.decode(), F, rtol=rtol, atol=1e-300)
-    bm = am.backward_matrix(h, fm.normalisation_factor)
+    bm = am.backward_matrix(h, rho, mu, fm.normalisation_factor)
     B = dense.backward(A, present, continuous, h, rho_a, mu_a, len(ALLELES), n, c)
     np.testing.assert_allclose(bm.decode(), B, rtol=rtol, atol=1e-300)
     np.testing.assert_allclose(np.sum(F * B, axis=1), 1)
@@ -1419,9 +1415,9 @@ class TestMirroring:
                     (ts, h, np.sum(present[0])),
                     (mts, h[::-1].copy(), np.sum(present[-1])),
                 ]:
-                    am, _ = make_matcher(x, rho, mu)
-                    fm = am.forward_matrix(hx)
-                    bm = am.backward_matrix(hx, fm.normalisation_factor)
+                    am = make_matcher(x)
+                    fm = am.forward_matrix(hx, rho, mu)
+                    bm = am.backward_matrix(hx, rho, mu, fm.normalisation_factor)
                     initial = np.log(1 - rho + rho * P / n)
                     log_likelihoods.append(fm.log_likelihood - initial)
                     posteriors.append(fm.decode() * bm.decode())
@@ -1447,9 +1443,9 @@ class TestMirroring:
                     (ts, h, (A, present, continuous)),
                     (mts, h[::-1].copy(), (mA, mpresent, mcontinuous)),
                 ]:
-                    am, _ = make_matcher(x, rho, mu)
-                    (left, right, parent), match = am.find_path(hx, 0, m)
-                    path = path_by_site(x, left, right, parent)
+                    am = make_matcher(x)
+                    match = am.viterbi(hx, rho, mu)
+                    path = path_by_site(x, match.left, match.right, match.parent)
                     values.append(
                         dense.path_log_likelihood(
                             *states, hx, rho_a, mu_a, len(ALLELES), n, path
@@ -1512,7 +1508,7 @@ def test_comb_many_values(n):
         h = A[:, u].copy()
         h[rng.integers(0, ts.num_sites)] = 2
         check_against_dense(ts, h, 0.05, 0.01, rtol=1e-10)
-    fm = make_matcher(ts, 0.05, 0.01)[0].forward_matrix(A[:, 0])
+    fm = make_matcher(ts).forward_matrix(A[:, 0], 0.05, 0.01)
     # The forward values aren't all compressed into a few nodes
     assert np.max(np.diff(fm.offsets)) > 4
 
@@ -1593,17 +1589,17 @@ class TestPerSiteAlleles:
             H.append((rng.random(m) * num_alleles).astype(np.int8))
         for h in H:
             h = np.asarray(h, dtype=np.int8)
-            am = tsls.Hmm(tts, rho_a, mu_a, extended_checks=True)
-            (left, right, parent), match = am.find_path(h, 0, m)
-            path = path_by_site(ts, left, right, parent)
-            np.testing.assert_array_equal(match, A[np.arange(m), path])
+            am = tsls.Hmm(tts, extended_checks=True)
+            match = am.viterbi(h, rho_a, mu_a)
+            path = path_by_site(ts, match.left, match.right, match.parent)
+            np.testing.assert_array_equal(match.matched_haplotype, A[np.arange(m), path])
             args = (A, present, continuous, h, rho_a, mu_a, num_alleles, n)
             value = dense.path_log_likelihood(*args, path)
             assert value == pytest.approx(dense.viterbi_log_likelihood(*args), rel=1e-9)
-            fm = am.forward_matrix(h)
+            fm = am.forward_matrix(h, rho_a, mu_a)
             F, c = dense.forward(*args)
             np.testing.assert_allclose(fm.decode(), F, rtol=1e-12, atol=1e-300)
-            bm = am.backward_matrix(h, fm.normalisation_factor)
+            bm = am.backward_matrix(h, rho_a, mu_a, fm.normalisation_factor)
             B = dense.backward(*args, c)
             np.testing.assert_allclose(bm.decode(), B, rtol=1e-12, atol=1e-300)
 
@@ -1618,7 +1614,7 @@ class TestPerSiteAlleles:
         for alleles in [lists, padded(lists), padded(lists).astype(str)]:
             tts = tsls.TreeSequence(ts, alleles=alleles)
             np.testing.assert_array_equal(tts.num_alleles, [len(r) for r in lists])
-            fm = tsls.Hmm(tts, np.full(m, 0.01), np.full(m, 0.01)).forward_matrix(h)
+            fm = tsls.Hmm(tts).forward_matrix(h, 0.01, 0.01)
             results.append(fm.log_likelihood)
         assert results[0] == results[1] == results[2]
 
@@ -1636,11 +1632,11 @@ class TestPerSiteAlleles:
         add_mutations(tables, [(1, "A", [(0, "C")]), (2, "A", [])])
         ts = finalise(tables)
         tts = tsls.TreeSequence(ts, alleles=[["A", "C", "G"], ["A", "T"]])
-        am = tsls.Hmm(tts, np.full(2, 1e-3), np.full(2, 1e-3))
-        (_, _, parent), match = am.find_path(np.array([2, 1], dtype=np.int8), 0, 2)
-        assert list(match) == [0, 0]
+        am = tsls.Hmm(tts)
+        match = am.viterbi(np.array([2, 1], dtype=np.int8), 1e-3, 1e-3)
+        assert list(match.matched_haplotype) == [0, 0]
         with pytest.raises(ValueError, match="Haplotype allele"):
-            am.find_path(np.array([3, 1], dtype=np.int8), 0, 2)
+            am.viterbi(np.array([3, 1], dtype=np.int8), 1e-3, 1e-3)
 
     def test_num_alleles_sets_mismatch_odds(self):
         # The forward likelihood of a haplotype that mismatches everything
@@ -1652,8 +1648,8 @@ class TestPerSiteAlleles:
         h = np.array([2], dtype=np.int8)
         lls = []
         for alleles in [[["A", "C", "G"]], [["A", "C", "G", "T", "-"]]]:
-            am = tsls.Hmm(ts, np.full(1, 0.1), np.full(1, mu), alleles=alleles)
-            lls.append(am.forward_matrix(h).log_likelihood)
+            am = tsls.Hmm(ts, alleles=alleles)
+            lls.append(am.forward_matrix(h, 0.1, mu).log_likelihood)
         # Every node (all of which are in the tree) mismatches, so the
         # likelihood is that of a mismatch.
         assert lls[0] == pytest.approx(np.log(mu))
@@ -1662,8 +1658,8 @@ class TestPerSiteAlleles:
         h = np.array([0], dtype=np.int8)
         lls = []
         for alleles in [[["A", "C", "G"]], [["A", "C", "G", "T", "-"]]]:
-            am = tsls.Hmm(ts, np.full(1, 0.1), np.full(1, mu), alleles=alleles)
-            lls.append(am.forward_matrix(h).log_likelihood)
+            am = tsls.Hmm(ts, alleles=alleles)
+            lls.append(am.forward_matrix(h, 0.1, mu).log_likelihood)
         assert lls[0] > lls[1]
 
     @pytest.mark.parametrize(
@@ -1694,29 +1690,158 @@ class TestPerSiteAlleles:
 def test_match_outside_window_is_missing():
     ts = two_tree_ts()
     m = ts.num_sites
-    am = tsls.Hmm(ts, np.full(m, 0.01), np.full(m, 0.01), alleles=ALLELES)
-    _, match = am.find_path(np.zeros(m, dtype=np.int8), 2, 4)
-    assert np.all(match[:2] == tsls.MISSING_DATA)
-    assert np.all(match[4:] == tsls.MISSING_DATA)
-    assert np.all(match[2:4] >= 0)
-    _, matched, _ = am.viterbi_matrix(np.zeros(m, dtype=np.int8), 1, 3)
+    am = tsls.Hmm(ts, alleles=ALLELES)
+    h = np.zeros(m, dtype=np.int8)
+    match = am.viterbi(h, 0.01, 0.01, 2, 4)
+    assert np.all(match.matched_haplotype[:2] == tsls.MISSING_DATA)
+    assert np.all(match.matched_haplotype[4:] == tsls.MISSING_DATA)
+    assert np.all(match.matched_haplotype[2:4] >= 0)
+    matched = am.viterbi_matrix(h, 0.01, 0.01, 1, 3).matched_haplotype
     assert np.all(matched[:1] == tsls.MISSING_DATA)
     assert np.all(matched[3:] == tsls.MISSING_DATA)
 
 
-def test_find_path_defaults():
-    # By default find_path matches every site, as viterbi_matrix does.
+def test_viterbi_defaults():
+    # By default viterbi matches every site, as viterbi_matrix does.
     ts = two_tree_ts()
     m = ts.num_sites
-    am = tsls.Hmm(ts, np.full(m, 0.01), np.full(m, 0.01), alleles=ALLELES)
+    am = tsls.Hmm(ts, alleles=ALLELES)
     h = np.zeros(m, dtype=np.int8)
-    path, matched = am.find_path(h)
-    for other in [am.find_path(h, 0, m), am.viterbi_matrix(h)[:2]]:
-        for x, y in zip(path, other[0]):
-            np.testing.assert_array_equal(x, y)
-        np.testing.assert_array_equal(matched, other[1])
-    assert matched.dtype == np.int8
-    assert np.all(matched != tsls.MISSING_DATA)
+    match = am.viterbi(h, 0.01, 0.01)
+    assert (match.start, match.end) == (0, m)
+    for other in [
+        am.viterbi(h, 0.01, 0.01, 0, m),
+        am.viterbi(h, 0.01, 0.01, start=0, end=m),
+        am.viterbi_matrix(h, 0.01, 0.01),
+    ]:
+        assert_matches_equal(match, other)
+        assert (other.start, other.end) == (0, m)
+    assert np.all(match.matched_haplotype != tsls.MISSING_DATA)
+
+
+def test_viterbi_match():
+    ts = two_tree_ts()
+    m = ts.num_sites
+    A, _, _ = dense.node_states(ts, ALLELES)
+    am = tsls.Hmm(ts, alleles=ALLELES)
+    # Copy node 4 (only in the left tree) then node 7 (only in the right)
+    h = np.concatenate([A[:3, 4], A[3:, 7]])
+    match = am.viterbi(h, 1e-2, 1e-3)
+    assert isinstance(match, tsls.ViterbiMatch)
+    assert len(match.left) == len(match.right) == len(match.parent) == 2
+    assert match.left.dtype == np.float64
+    assert match.right.dtype == np.float64
+    assert match.parent.dtype == np.int32
+    assert match.matched_haplotype.dtype == np.int8
+    assert match.matched_haplotype.shape == (m,)
+    assert (match.start, match.end) == (0, m)
+    assert match.matrix is None
+
+    match = am.viterbi_matrix(h, 1e-2, 1e-3, 1, m - 1)
+    assert isinstance(match, tsls.ViterbiMatch)
+    assert (match.start, match.end) == (1, m - 1)
+    assert isinstance(match.matrix, tsls.CompressedMatrix)
+    assert match.matrix.num_sites == m
+    assert match.matrix.flags is not None
+    assert_matches_equal(match, am.viterbi(h, 1e-2, 1e-3, 1, m - 1))
+
+
+STATISTICS = [
+    "mean_traceback_size",
+    "mean_num_values",
+    "max_num_values",
+    "mean_num_updated",
+    "mean_delta_size",
+    "num_sparse_sites",
+    "mean_num_distinct_values",
+]
+
+
+@pytest.mark.parametrize("count_distinct", [False, True])
+def test_viterbi_match_statistics(count_distinct):
+    ts = wright_fisher_ts(1, num_trees_hint=0)
+    A, present, _ = dense.node_states(ts, ALLELES)
+    m = ts.num_sites
+    am = tsls.Hmm(ts, alleles=ALLELES, count_distinct=count_distinct)
+    h1, h2 = noisy_queries(ts, A, present, 1)[:2]
+
+    match1 = am.viterbi(h1, 0.02, 0.01)
+    stats1 = {name: getattr(match1, name) for name in STATISTICS}
+    # The statistics are those of the Hmm after the run
+    assert stats1 == {name: getattr(am, name) for name in STATISTICS}
+    assert match1.mean_traceback_size > 0
+    assert match1.max_num_values >= match1.mean_num_values > 0
+    assert match1.mean_num_updated > 0
+    assert match1.mean_delta_size > 0
+    assert (match1.mean_num_distinct_values > 0) == count_distinct
+    # Counting the distinct values processes every site in full
+    assert (match1.num_sparse_sites > 0) == (not count_distinct)
+
+    # A match keeps its statistics when the Hmm is run again
+    match2 = am.viterbi_matrix(h2, 0.3, 0.05, 10, m - 10)
+    stats2 = {name: getattr(match2, name) for name in STATISTICS}
+    assert stats2 == {name: getattr(am, name) for name in STATISTICS}
+    assert stats2 != stats1
+    assert match2.num_sparse_sites == 0
+    assert {name: getattr(match1, name) for name in STATISTICS} == stats1
+    am.forward_matrix(h1, 0.02, 0.01)
+    assert {name: getattr(match2, name) for name in STATISTICS} == stats2
+
+
+def rate_parameters(m):
+    """
+    Return a list of (recombination, mismatch, thresholds) parameters for m
+    sites, with scalar and per-site rates, and each threshold given and
+    then left out.
+    """
+    rng = np.random.default_rng(7)
+    return [
+        (0.02, 0.01, {}),
+        (10 ** rng.uniform(-4, -0.5, size=m), 0.05, {}),
+        (0.2, 10 ** rng.uniform(-3, -1, size=m), {"likelihood_threshold": 1e-3}),
+        (0.02, 0.01, {}),
+        (0.05, 0.02, {"prune_threshold": 0.2}),
+        (0.05, 0.02, {}),
+        (0.05, 0.02, {"relative_prune_threshold": 0.5}),
+        (0.05, 0.02, {"likelihood_threshold": 1e-6, "prune_threshold": 1e-2}),
+        (0.5, 0.2, {}),
+    ]
+
+
+@pytest.mark.parametrize("name", list(EXAMPLES))
+@pytest.mark.parametrize("sparse", [True, False])
+def test_parameters_change(name, sparse):
+    # The results of a run depend only on its parameters, and not on those of
+    # the runs before it: one Hmm gives the same results as a new Hmm for
+    # every run.
+    ts = EXAMPLES[name]()
+    tts = tsls.TreeSequence(ts, alleles=ALLELES)
+    A, present, _ = dense.node_states(ts, ALLELES)
+    m = ts.num_sites
+    kwargs = dict(sparse=sparse, extended_checks=True)
+    am = tsls.Hmm(tts, **kwargs)
+    H = queries(ts, A, present)
+    for j, (rho, mu, thresholds) in enumerate(rate_parameters(m)):
+        h = H[j % len(H)]
+        matrix_thresholds = {
+            key: value for key, value in thresholds.items() if key != "prune_threshold"
+        }
+        results = []
+        for hmm in [am, tsls.Hmm(tts, **kwargs)]:
+            match = hmm.viterbi(h, rho, mu, **thresholds)
+            vm = hmm.viterbi_matrix(h, rho, mu, **thresholds)
+            fm = hmm.forward_matrix(h, rho, mu, **matrix_thresholds)
+            bm = hmm.backward_matrix(
+                h, rho, mu, fm.normalisation_factor, **matrix_thresholds
+            )
+            results.append((match, vm, fm, bm))
+        (match1, vm1, fm1, bm1), (match2, vm2, fm2, bm2) = results
+        assert_matches_equal(match1, match2)
+        assert_matches_equal(vm1, vm2)
+        assert match1.mean_traceback_size == match2.mean_traceback_size
+        for x, y in [(vm1.matrix, vm2.matrix), (fm1, fm2), (bm1, bm2)]:
+            for attr in ["normalisation_factor", "offsets", "nodes", "values"]:
+                np.testing.assert_array_equal(getattr(x, attr), getattr(y, attr))
 
 
 @pytest.mark.parametrize("name", list(EXAMPLES))
@@ -1725,30 +1850,32 @@ def test_scalar_rates(name):
     ts = EXAMPLES[name]()
     m = ts.num_sites
     A, present, _ = dense.node_states(ts, ALLELES)
-    arrays = tsls.Hmm(ts, np.full(m, 0.02), np.full(m, 0.01), alleles=ALLELES)
-    for rho, mu in [(0.02, 0.01), (np.full(m, 0.02), 0.01), (0.02, np.full(m, 0.01))]:
-        scalars = tsls.Hmm(ts, rho, mu, alleles=ALLELES)
+    am = tsls.Hmm(ts, alleles=ALLELES)
+    rho_a = np.full(m, 0.02)
+    mu_a = np.full(m, 0.01)
+    for rho, mu in [(0.02, 0.01), (rho_a, 0.01), (0.02, mu_a)]:
         for h in queries(ts, A, present):
-            path1, matched1 = arrays.find_path(h)
-            path2, matched2 = scalars.find_path(h)
-            for x, y in zip(path1, path2):
-                np.testing.assert_array_equal(x, y)
-            np.testing.assert_array_equal(matched1, matched2)
-            assert (
-                scalars.forward_matrix(h).log_likelihood
-                == arrays.forward_matrix(h).log_likelihood
+            assert_matches_equal(am.viterbi(h, rho_a, mu_a), am.viterbi(h, rho, mu))
+            assert_matches_equal(
+                am.viterbi_matrix(h, rho_a, mu_a), am.viterbi_matrix(h, rho, mu)
             )
+            fm1 = am.forward_matrix(h, rho_a, mu_a)
+            fm2 = am.forward_matrix(h, rho, mu)
+            assert fm1.log_likelihood == fm2.log_likelihood
+            bm1 = am.backward_matrix(h, rho_a, mu_a, fm1.normalisation_factor)
+            bm2 = am.backward_matrix(h, rho, mu, fm2.normalisation_factor)
+            np.testing.assert_array_equal(bm1.values, bm2.values)
 
 
 def test_missing_data_value():
     assert tsls.MISSING_DATA == -1
     ts = two_tree_ts()
     m = ts.num_sites
-    am = tsls.Hmm(ts, 0.01, 0.01, alleles=ALLELES)
+    am = tsls.Hmm(ts, alleles=ALLELES)
     h = np.full(m, tsls.MISSING_DATA, dtype=np.int8)
     # A haplotype of missing data matches everything.
-    assert am.forward_matrix(h).log_likelihood <= 0
-    am.find_path(h)
+    assert am.forward_matrix(h, 0.01, 0.01).log_likelihood <= 0
+    am.viterbi(h, 0.01, 0.01)
 
 
 def test_exception_names():
@@ -1761,9 +1888,18 @@ def test_exception_names():
 def test_removed_arguments():
     ts = two_tree_ts()
     with pytest.raises(TypeError, match="weight_by_n"):
-        tsls.Hmm(ts, 0.01, 0.01, weight_by_n=False)
-    am = tsls.Hmm(ts, 0.01, 0.01)
-    h = np.zeros(ts.num_sites, dtype=np.int8)
-    # find_path no longer takes an array to write the match into.
+        tsls.Hmm(ts, weight_by_n=False)
+    # The rates and thresholds are arguments of each run.
     with pytest.raises(TypeError):
-        am.find_path(h, 0, ts.num_sites, np.zeros(ts.num_sites, dtype=np.int8))
+        tsls.Hmm(ts, 0.01, 0.01)
+    for name in ["recombination", "mismatch", "likelihood_threshold", "prune_threshold"]:
+        with pytest.raises(TypeError, match=name):
+            tsls.Hmm(ts, **{name: 0.01})
+    am = tsls.Hmm(ts)
+    h = np.zeros(ts.num_sites, dtype=np.int8)
+    # find_path is now viterbi, which has no array to write the match into.
+    assert not hasattr(am, "find_path")
+    with pytest.raises(TypeError):
+        am.viterbi(h, 0.01, 0.01, 0, ts.num_sites, np.zeros(ts.num_sites, dtype=np.int8))
+    with pytest.raises(TypeError):
+        am.viterbi(h)

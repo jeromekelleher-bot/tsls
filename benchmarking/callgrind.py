@@ -3,7 +3,7 @@ Count the instructions tsls executes on the tsinfer workloads.
 
 ``run`` matches the first queries of a workload. ``measure`` runs ``run``
 under callgrind for each workload, with collection limited to tsls's
-find_path call, so that the counts are deterministic and leave out setup
+Viterbi call, so that the counts are deterministic and leave out setup
 (loading the data and building the HMM). Setup also runs uninstrumented,
 which makes it many times faster. It prints a markdown table of total
 instructions (Ir) for each workload, and, if a baseline directory of
@@ -27,7 +27,7 @@ import run as run_module
 
 # The C function that runs one Viterbi match. Collection is switched on
 # only inside it.
-FIND_PATH_FUNCTION = "tsls_hmm_find_path"
+VITERBI_FUNCTION = "tsls_hmm_viterbi"
 
 # (workload, number of queries, number of sites). Each was about 2G
 # instructions in tsinfer-hmm. For the sample, the reference is cut at the
@@ -126,7 +126,7 @@ def callgrind(data_dir, workload, num_queries, num_sites, out_file):
         "--tool=callgrind",
         "--instr-atstart=no",
         "--collect-atstart=no",
-        f"--toggle-collect={FIND_PATH_FUNCTION}",
+        f"--toggle-collect={VITERBI_FUNCTION}",
         f"--callgrind-out-file={out_file}",
         sys.executable,
         __file__,
@@ -169,7 +169,7 @@ def callgrind(data_dir, workload, num_queries, num_sites, out_file):
 @click.option("-j", "--jobs", type=int, default=3)
 def measure(data_dir, workload_names, out_dir, baseline_dir, jobs):
     """
-    Count the instructions in find_path for each workload. The callgrind
+    Count the instructions in Viterbi for each workload. The callgrind
     output files are kept for callgrind_annotate.
     """
     workloads = WORKLOADS

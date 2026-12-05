@@ -9,6 +9,7 @@ from .matching import (
     CompressedMatrix,
     Hmm,
     TreeSequence,
+    ViterbiMatch,
     load_compressed_matrix,
 )
 from .model import (
@@ -31,6 +32,7 @@ __all__ = [
     "LibraryError",
     "MatchImpossible",
     "TreeSequence",
+    "ViterbiMatch",
     "__version__",
     "load_compressed_matrix",
     "lossless_threshold",

@@ -30,14 +30,18 @@ implementations that were in tsinfer and [tskit](https://github.com/tskit-dev/ts
 
 `tsls.TreeSequence` holds a tskit tree sequence in the form the HMM uses,
 and can be shared between HMMs, including in different threads.
-`tsls.Hmm` runs the Viterbi algorithm (`find_path`, `viterbi_matrix`) and
+`tsls.Hmm` runs the Viterbi algorithm (`viterbi`, `viterbi_matrix`) and
 the forward and backward algorithms (`forward_matrix`, `backward_matrix`),
-which return compressed matrices. See the docstrings for details.
+which return compressed matrices. The parameters of the model are arguments
+of each run, so one `Hmm` can be used for any number of haplotypes and
+parameters. See the docstrings for details.
 
 ```python
-hmm = tsls.Hmm(ts, recombination=1e-3, mismatch=1e-4)
+hmm = tsls.Hmm(ts)
 # h has the index of an allele for each site, or tsls.MISSING_DATA
-(left, right, parent), matched = hmm.find_path(h)
+match = hmm.viterbi(h, recombination=1e-3, mismatch=1e-4)
+match.left, match.right, match.parent  # the path, one value for each segment
+match.matched_haplotype
 ```
 
 tsinfer and sc2ts trees have a vestigial root, node 0, whose only child is

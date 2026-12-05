@@ -58,25 +58,28 @@ print("The middle site is at position", ts.sites_position[middle])
 
 ## The Viterbi algorithm
 
-A {class}`tsls.Hmm` takes the tree sequence, and the recombination and
-mismatch probabilities at each site. Each can be one value for every site,
-or an array. {func}`tsls.recombination_probabilities` computes the
-recombination probabilities from a recombination rate, or from a genetic
-map.
+A {class}`tsls.Hmm` takes the tree sequence, and holds what is shared
+between the runs of the algorithms on it. The parameters of the model are
+arguments of each run: the recombination and mismatch probabilities at each
+site. Each can be one value for every site, or an array.
+{func}`tsls.recombination_probabilities` computes the recombination
+probabilities from a recombination rate, or from a genetic map.
 
 ```{code-cell}
+hmm = tsls.Hmm(ts, alleles=alleles)
 recombination = tsls.recombination_probabilities(1e-8, ts.sites_position)
-hmm = tsls.Hmm(ts, recombination, mismatch=1e-4, alleles=alleles)
+mismatch = 1e-4
 ```
 
-{meth}`tsls.Hmm.find_path` returns the most likely path and the haplotype
-that the path gives. The path is three arrays, with one value for each
-segment: the node `parent` is copied over `[left, right)`. The segments are
-in right-to-left order, so we reverse them here.
+{meth}`tsls.Hmm.viterbi` returns a {class}`tsls.ViterbiMatch`, which has the
+most likely path and the haplotype that the path gives. The path is three
+arrays, with one value for each segment: the node `parent` is copied over
+`[left, right)`. The segments are in right-to-left order, so we reverse them
+here.
 
 ```{code-cell}
-(left, right, parent), matched = hmm.find_path(h)
-for l, r, p in zip(left[::-1], right[::-1], parent[::-1]):
+match = hmm.viterbi(h, recombination, mismatch)
+for l, r, p in zip(match.left[::-1], match.right[::-1], match.parent[::-1]):
     print(f"[{l:6.0f}, {r:6.0f}) copies node {p}")
 ```
 
@@ -88,7 +91,7 @@ a segment is as likely as the sample.
 The matched haplotype differs from ours where the path mismatches:
 
 ```{code-cell}
-print("Mismatches at sites", np.where(matched != h)[0])
+print("Mismatches at sites", np.where(match.matched_haplotype != h)[0])
 ```
 
 ## The forward and backward algorithms
@@ -99,8 +102,8 @@ site and gives the others the value of their nearest ancestor that has one.
 The forward matrix also gives the log likelihood of the haplotype.
 
 ```{code-cell}
-F = hmm.forward_matrix(h)
-B = hmm.backward_matrix(h, F.normalisation_factor)
+F = hmm.forward_matrix(h, recombination, mismatch)
+B = hmm.backward_matrix(h, recombination, mismatch, F.normalisation_factor)
 print("Log likelihood:", F.log_likelihood)
 ```
 
@@ -122,6 +125,6 @@ the first site.
 ## Next steps
 
 - {ref}`sec_likelihood_model` defines the model, and shows how to choose
-  the `prune_threshold` of {class}`tsls.Hmm`, which makes the Viterbi
+  the `prune_threshold` of {meth}`tsls.Hmm.viterbi`, which makes the Viterbi
   algorithm much faster on large tree sequences.
 - {ref}`sec_python_api` documents every class and function.
