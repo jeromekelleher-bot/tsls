@@ -14,6 +14,7 @@ API = [
     "LibraryError",
     "MISSING_DATA",
     "MatchImpossible",
+    "MatchingManager",
     "THRESHOLD_TOLERANCE",
     "ViterbiMatch",
     "__version__",

@@ -396,6 +396,7 @@ double tsls_hmm_get_mean_traceback_size(tsls_hmm_t *self);
 double tsls_hmm_get_mean_delta_size(const tsls_hmm_t *self);
 double tsls_hmm_get_mean_num_distinct_values(tsls_hmm_t *self);
 size_t tsls_hmm_get_total_memory(tsls_hmm_t *self);
+int tsls_hmm_release_memory(tsls_hmm_t *self);
 
 #define tsls_safe_free(pointer)                                                         \
     do {                                                                                \
