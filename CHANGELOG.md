@@ -1,8 +1,8 @@
 # Changelog
 
-## [0.1.0] - 202X-XX-XX
+## [0.1.0a1] - 2026-XX-XX
 
-Initial release. tsls replaces the Li and Stephens HMM engines in tsinfer
+Initial alpha release. tsls replaces the Li and Stephens HMM engines in tsinfer
 and tskit.
 
 - Viterbi (`Hmm.find_path`, `Hmm.viterbi_matrix`), forward and backward
@@ -15,7 +15,7 @@ and tskit.
   value for every site, or an array with a value for each site.
 - One likelihood model, with functions for its odds and exact Viterbi
   prune thresholds (`switch_odds`, `recombination_probability`,
-  `mismatch_odds`, `path_threshold` etc.; see `docs/likelihood_model.md`).
+  `mismatch_odds`, `path_threshold` etc.; see the likelihood model page of the documentation).
 - Everything is in the `tsls` namespace.
 - `tsls.TreeSequence` takes one list of alleles for every site, or a list
   for each site (including a 2D array padded with empty strings), and gives
