@@ -58,6 +58,71 @@ def _site_alleles(alleles, num_sites):
     return flat, num_alleles
 
 
+def _hmm_tables(ts):
+    """
+    Return the dictionary encoding of the tables of the specified tree
+    sequence, with only what the HMM needs: the nodes, edges, sites and
+    mutations without their metadata, and the indexes. The columns are
+    views of the tree sequence's memory, so nothing is copied here.
+    """
+    tables = ts.tables
+    nodes = tables.nodes
+    edges = tables.edges
+    sites = tables.sites
+    mutations = tables.mutations
+    indexes = tables.indexes
+    no_bytes = np.array([], dtype=np.int8)
+    no_offset = np.zeros(1, dtype=np.uint64)
+    no_ids = np.array([], dtype=np.int32)
+    no_values = np.array([], dtype=np.float64)
+    return {
+        "sequence_length": ts.sequence_length,
+        # The individual and population of a node refer to tables that are
+        # left empty, so they are left out.
+        "nodes": {"flags": nodes.flags, "time": nodes.time},
+        "edges": {
+            "left": edges.left,
+            "right": edges.right,
+            "parent": edges.parent,
+            "child": edges.child,
+        },
+        "sites": {
+            "position": sites.position,
+            "ancestral_state": sites.ancestral_state,
+            "ancestral_state_offset": sites.ancestral_state_offset,
+        },
+        # tskit checks the mutation parents when it builds a tree sequence.
+        # The times are left out, so that they are all unknown.
+        "mutations": {
+            "site": mutations.site,
+            "node": mutations.node,
+            "parent": mutations.parent,
+            "derived_state": mutations.derived_state,
+            "derived_state_offset": mutations.derived_state_offset,
+        },
+        "indexes": {
+            "edge_insertion_order": indexes.edge_insertion_order,
+            "edge_removal_order": indexes.edge_removal_order,
+        },
+        "individuals": {"flags": np.array([], dtype=np.uint32)},
+        "migrations": {
+            "left": no_values,
+            "right": no_values,
+            "node": no_ids,
+            "source": no_ids,
+            "dest": no_ids,
+            "time": no_values,
+        },
+        "populations": {"metadata": no_bytes, "metadata_offset": no_offset},
+        "provenances": {
+            "timestamp": no_bytes,
+            "timestamp_offset": no_offset,
+            "record": no_bytes,
+            "record_offset": no_offset,
+        },
+    }
+
+
 class Index(_tsls.Index):
     """
     The read-only data that the HMM needs from a tskit tree sequence: a copy
@@ -101,16 +166,13 @@ class Index(_tsls.Index):
     """
 
     def __init__(self, ts, *, alleles=None):
-        tables = ts.dump_tables()
-        ll_tables = _tsls.LightweightTableCollection(tables.sequence_length)
-        ll_tables.fromdict(tables.asdict())
         flat_alleles = None
         num_alleles = None
         if alleles is not None:
             flat_alleles, num_alleles = _site_alleles(alleles, ts.num_sites)
         self.ts = ts
         self.alleles = alleles
-        super().__init__(ll_tables, alleles=flat_alleles, num_alleles=num_alleles)
+        super().__init__(_hmm_tables(ts), alleles=flat_alleles, num_alleles=num_alleles)
 
 
 class CompressedMatrix:
