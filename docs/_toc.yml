@@ -1,5 +1,13 @@
 format: jb-book
 root: index
-chapters:
-- file: likelihood_model
-- file: python-api
+parts:
+- caption: Using tsls
+  chapters:
+  - file: installation
+  - file: quickstart
+  - file: likelihood_model
+  - file: python-api
+- caption: Miscellaneous
+  chapters:
+  - file: development
+  - file: CHANGELOG

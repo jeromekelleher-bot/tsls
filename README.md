@@ -2,14 +2,9 @@
 
 tsls runs the Li and Stephens hidden Markov model on the nodes of a tskit
 tree sequence. It provides Viterbi, forward and backward algorithms for
-haplotype matching. The alpha API may change.
+haplotype matching.
 
-To install from a checkout with Python 3.12 or later and a C compiler:
-
-```sh
-git submodule update --init
-python -m pip install .
-```
+This is an early alpha release which we do not recommend for downstream use.
 
 [Documentation](https://tskit.dev/tsls/docs/stable/) ·
-[Development](CONTRIBUTING.md) · [MIT licence](LICENSE)
+[Development](docs/development.md) · [MIT licence](LICENSE)
