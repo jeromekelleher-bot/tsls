@@ -48,7 +48,7 @@ def main(genetic_map, mu, query_ids, missing, repeats, index_min_sites):
         r = np.full(m, 0.01)
     else:
         r = tsls.recombination_probabilities(genetic_map, positions)
-    reference = tsls.TreeSequence(ts)
+    reference = tsls.Index(ts)
     num_alleles = matcher.site_num_alleles(ts, None)
     mu_array = np.full(m, mu)
     for qid in [int(q) for q in query_ids.split(",")]:

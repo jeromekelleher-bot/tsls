@@ -184,7 +184,7 @@ def make_matcher(
     likelihood_threshold=None,
     relative_prune_threshold=None,
     count_distinct=False,
-    tree_sequence=None,
+    index=None,
 ):
     """
     Return a Matcher. With weight_by_n=False, rho is the recombination of
@@ -193,12 +193,12 @@ def make_matcher(
     the same switch odds. This gives the same Viterbi paths and posteriors
     (docs/likelihood_model.md); only the forward log likelihood differs.
     """
-    if tree_sequence is None:
-        tree_sequence = tsls.TreeSequence(ts, alleles=ALLELES)
+    if index is None:
+        index = tsls.Index(ts, alleles=ALLELES)
     if not weight_by_n:
         rho = n_weighted_rho(rho, ts.num_nodes)
     return Matcher(
-        tsls.Hmm(tree_sequence, count_distinct=count_distinct),
+        tsls.Hmm(index, count_distinct=count_distinct),
         rho,
         mu,
         likelihood_threshold=likelihood_threshold,

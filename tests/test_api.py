@@ -10,11 +10,11 @@ import tsls
 API = [
     "CompressedMatrix",
     "Hmm",
+    "Index",
     "LibraryError",
     "MISSING_DATA",
     "MatchImpossible",
     "THRESHOLD_TOLERANCE",
-    "TreeSequence",
     "ViterbiMatch",
     "__version__",
     "load_compressed_matrix",
