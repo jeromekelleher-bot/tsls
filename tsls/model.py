@@ -1,37 +1,10 @@
-"""
-The likelihood model, and the thresholds that follow from it. See
-docs/likelihood_model.md for the derivations.
-
-At site j the HMM recombines with probability r_j, and then copies a node
-chosen uniformly from all n nodes of the tree sequence (the path ends if
-that node isn't in the tree). Otherwise it stays on the same node. A node
-copies the haplotype with probability 1 - (A_j - 1) mu_j for each of the
-A_j alleles at the site, and mismatches with probability mu_j for each other
-allele.
-
-Viterbi only depends on two odds at each site, relative to staying on a
-node that matches:
-
-- the switch odds q_j = (r_j / n) / (1 - r_j + r_j / n), of switching to a
-  given node rather than staying;
-- the mismatch odds e_j = mu_j / (1 - (A_j - 1) mu_j), of mismatching rather
-  than matching.
-
-The Viterbi value of a node, normalised by the maximum, is the product of
-the odds along its best path divided by the largest such product at the
-site.
-
-Per-site recombination probabilities can be computed from a constant rate per
-unit of sequence length or a genetic map with recombination_probabilities,
-as tsinfer does for its recombination_rate parameter.
-"""
+"""Parameter conversions and Viterbi pruning thresholds."""
 
 import pathlib
 
 import numpy as np
 
-# The relative error allowed in the Viterbi values, which are renormalised
-# at every site, when comparing them with a threshold.
+# Relative reduction applied to computed pruning thresholds.
 THRESHOLD_TOLERANCE = 1e-9
 
 
@@ -55,14 +28,6 @@ def recombination_probability(switch_odds, num_nodes):
     Return the recombination probability r that gives the switch odds q,
     the inverse of :func:`tsls.switch_odds`: r = q n / (1 - q + q n), with
     n = num_nodes.
-
-    As q n grows r approaches 1, and the engine computes 1 - r with a
-    relative error of about 1e-16 / (1 - r).
-
-    This is how to specify a model by the cost of a recombination, as sc2ts
-    does: an engine that does not divide by n with recombination rho has the
-    same Viterbi paths and forward-backward posteriors as this model with
-    ``r = recombination_probability(rho, n)``.
 
     :param switch_odds: The switch odds, or an array of them. They must be
         between 0 and 1.
@@ -95,12 +60,6 @@ def mismatch_probability(mismatch_odds, num_alleles):
     Return the mismatch probability mu that gives the mismatch odds e with
     A = num_alleles alleles, the inverse of :func:`tsls.mismatch_odds`:
     mu = e / (1 + (A - 1) e).
-
-    This gives the same emission model with a different number of alleles.
-    For example, sc2ts matches with 4 alleles when deletions are treated as
-    missing data, but the tree sequence still has 5 (ACGT-): the mismatch
-    probability ``mismatch_probability(mismatch_odds(mu, 4), 5)`` with the
-    5 alleles gives the same Viterbi paths and posteriors as mu with 4.
 
     :param mismatch_odds: The mismatch odds, or an array of them. They must
         not be negative.
@@ -136,19 +95,11 @@ def path_threshold(
     tolerance=THRESHOLD_TOLERANCE,
 ):
     """
-    Return the largest Viterbi prune threshold that is guaranteed to find
-    an optimal path, whenever an optimal path has at most the specified
-    numbers of mismatches and switches.
-
-    A path's odds are the product of the odds of its mismatches and switches.
-    A node whose normalised value falls below t has odds less than t times
-    those of the best node at the site, and so does any path through it. The
-    threshold is the smallest product of the odds of num_mismatches
-    mismatches and num_switches switches at any sites (with constant rates,
-    e^k q^s), reduced by tolerance for rounding.
-
-    The returned path is optimal if its own odds are at least the threshold.
-    If they are not, the run should be repeated with a lower threshold.
+    Compute a Viterbi prune threshold for a mismatch and switch budget.
+    For constant rates this is the mismatch odds raised to num_mismatches
+    times the switch odds raised to num_switches, reduced by tolerance.
+    With site-specific rates the smallest odds are used for each budget.
+    See :ref:`sec_likelihood_model` for the conditions on this bound.
 
     :param int num_mismatches: The largest number of mismatches of an
         optimal path.
@@ -178,10 +129,9 @@ def path_threshold(
 
 def lossless_threshold(recombination, num_nodes, *, tolerance=THRESHOLD_TOLERANCE):
     """
-    Return the largest Viterbi prune threshold that changes no Viterbi
-    values at later sites: below the smallest switch odds q, a node loses to
-    recombination at the next site whatever its value. Reduced by tolerance
-    for rounding.
+    Return the smallest switch odds times (1 - tolerance). A node below
+    the next site's switch odds cannot improve on recombination at that
+    next step. Pruning can change the stored value at the current site.
 
     :param recombination: The recombination probability, or an array of
         them for each site.
@@ -202,8 +152,7 @@ def read_genetic_map(path, positions):
     chromosome, position (bp), rate (cM/Mb) and cumulative map position (cM).
     Only the position and map columns are used. Genetic positions are linearly
     interpolated between map entries, with an implicit entry of 0 cM at
-    position 0. Beyond the last entry the recombination rate is zero. This
-    follows :meth:`msprime.RateMap.read_hapmap`.
+    position 0. Beyond the last entry the recombination rate is zero.
 
     :param path: The path of the genetic map.
     :param positions: An array of physical positions.

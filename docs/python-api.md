@@ -2,32 +2,8 @@
 
 # Python API
 
-This page documents the Python API of `tsls`. Everything is in the `tsls`
-namespace.
-
 ```{eval-rst}
 .. currentmodule:: tsls
-```
-
-## Summary
-
-```{eval-rst}
-.. autosummary::
-
-    Index
-    Hmm
-    ViterbiMatch
-    MatchingManager
-    CompressedMatrix
-    load_compressed_matrix
-    recombination_probabilities
-    read_genetic_map
-    switch_odds
-    recombination_probability
-    mismatch_odds
-    mismatch_probability
-    path_threshold
-    lossless_threshold
 ```
 
 ## Matching
@@ -70,10 +46,7 @@ namespace.
 
 ## The likelihood model
 
-These functions convert between the probabilities that {class}`tsls.Hmm`
-takes and the odds that the Viterbi algorithm depends on, and give
-thresholds for pruning it. See {ref}`sec_likelihood_model` for the
-derivations.
+See {ref}`sec_likelihood_model` for the model and pruning assumptions.
 
 ```{eval-rst}
 .. autofunction:: tsls.switch_odds
@@ -91,8 +64,7 @@ derivations.
 .. py:data:: THRESHOLD_TOLERANCE
     :value: 1e-9
 
-    The relative error allowed in the Viterbi values, which are
-    renormalised at every site, when comparing them with a threshold.
+    Default relative reduction applied by the pruning threshold helpers.
 ```
 
 ## Exceptions

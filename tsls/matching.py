@@ -68,9 +68,8 @@ class Index(_tsls.Index):
 
     By default the alleles are numbered at each site as tskit does: the
     ancestral state is 0 and derived states are numbered from 1 in order of
-    their first appearance at the site. Every site has at least two alleles,
-    so that 1 can be matched at a site with no mutations (as in tsinfer, for
-    an ancestor's focal sites).
+    their first appearance at the site. This default gives every site at
+    least two allele indices.
 
     Otherwise, ``alleles`` gives the alleles, and every state is its index
     in the list of alleles of its site. It is either:
@@ -78,8 +77,7 @@ class Index(_tsls.Index):
     - one list of alleles (strings) for every site; or
     - a list of alleles for each site, as a sequence of sequences or a 2D
       array with one row for each site. Trailing empty strings in a row are
-      padding, so a ``(num_sites, max_alleles)`` array padded with ``""``
-      (as tsinfer's VCZ allele arrays are) can be used directly.
+      padding.
 
     The number of alleles at a site is then the length of its list, and a
     haplotype can have any of them at the site, whether or not they are in
@@ -124,9 +122,7 @@ class CompressedMatrix:
     list of (node, value) pairs, and the value of a node in the tree is the
     value of its nearest ancestor (including itself) in this list.
 
-    For Viterbi, the values are the normalised likelihoods stored in the
-    traceback at each site (before compression), and the normalisation
-    factor is the maximum likelihood before normalisation.
+    Viterbi values are scaled by the best score at each matched site.
 
     The attributes of a CompressedMatrix are:
 
@@ -138,7 +134,7 @@ class CompressedMatrix:
       and ``values``.
     - ``nodes``, ``values``: arrays of the node and the value of each pair.
     - ``flags``: for Viterbi, an array that is 1 for each pair whose node
-      has to recombine at the site. For forward and backward it is None.
+      uses the recombination transition at the site. For forward and backward it is None.
     - ``num_sites``: the number of sites.
     """
 
@@ -178,8 +174,8 @@ class CompressedMatrix:
     @property
     def log_likelihood(self):
         """
-        The log likelihood of the haplotype. This is only meaningful for
-        the matrix of the forward algorithm.
+        Sum of the logs of the site normalisation factors. For a forward
+        matrix, see :ref:`sec_likelihood_model` for its interpretation.
         """
         return float(np.sum(np.log(self.normalisation_factor)))
 
@@ -196,9 +192,10 @@ class CompressedMatrix:
 
     def decode(self, nodes=None):
         """
-        Return the values of nodes at every site as a dense array. This
-        takes memory and time proportional to the number of sites times the
-        number of nodes in the tree sequence.
+        Return the values of the selected nodes at every site as a dense array.
+
+        For a windowed Viterbi run, use :meth:`get_site` within the window.
+        Decoding requires stored values at every site with active nodes.
 
         :param nodes: The nodes. The default is every node.
         :return: An array with a row for each site and a column for each
@@ -242,7 +239,7 @@ def load_compressed_matrix(path, ts):
     :param tskit.TreeSequence ts: The tree sequence the matrix was computed
         on.
     :return: The :class:`tsls.CompressedMatrix`.
-    :raises ValueError: If the file is for a different tree sequence.
+    :raises ValueError: If node count or site positions differ.
     """
     with np.load(path) as data:
         if int(data["num_nodes"]) != ts.num_nodes or not np.array_equal(
@@ -295,15 +292,6 @@ class ViterbiMatch:
       Otherwise None.
     - ``mean_traceback_size``: the number of nodes with a value of their
       own at a site, averaged over all the sites of the tree sequence.
-
-    The following attributes are diagnostics for tuning the engine, and may
-    change: ``mean_num_values`` and ``max_num_values`` (the mean and
-    maximum number of nodes with their own value after each site),
-    ``mean_num_updated`` (the mean number of node values computed per
-    site), ``mean_delta_size`` (the mean number of traceback entries per
-    site), ``num_sparse_sites`` (the number of sites processed sparsely)
-    and ``mean_num_distinct_values`` (see ``count_distinct`` in
-    :class:`tsls.Hmm`).
     """
 
     def __init__(
@@ -363,51 +351,22 @@ class Hmm(_tsls.Hmm):
     The Li and Stephens HMM for matching haplotypes against a tree sequence,
     with the Viterbi, forward and backward algorithms.
 
-    The states of the HMM at a site are the nodes in the tree there: the
-    nodes with a parent or at least one child. Isolated nodes cannot be
-    copied. At each site the path recombines with the site's recombination
-    probability, and then copies a node chosen uniformly from all the nodes
-    of the tree sequence. See :ref:`sec_likelihood_model` for the model, and
-    :func:`tsls.switch_odds` and :func:`tsls.mismatch_odds` for the odds
-    that Viterbi depends on. To specify a recombination by its cost in
-    mismatches, as sc2ts does, use :func:`tsls.recombination_probability`.
+    Each run takes an int8 haplotype array with one entry per site. Each
+    entry is an allele index or :data:`tsls.MISSING_DATA`. Recombination and
+    mismatch can each be a scalar or an array with one entry per site. Mismatch
+    gives the probability of each particular alternative allele.
 
-    An Hmm holds what is shared between the runs of the algorithms on a
-    tree sequence. The parameters of the model are arguments of each run,
-    so one Hmm can be used for any number of haplotypes with any
-    parameters:
+    Thresholds apply to one run. After normalisation, ``likelihood_threshold``
+    floors small values (default: the smallest positive normal float64).
+    In Viterbi, ``prune_threshold`` sets values below this fraction of the
+    best to the floor. The experimental ``relative_prune_threshold`` applies
+    the same cutoff relative to the site maximum in all three algorithms.
+    Both pruning thresholds default to zero. See :ref:`sec_likelihood_model`
+    for the effect on results.
 
-    - ``h``: the haplotype, an array with one ``int8`` value for each site:
-      the index of an allele at the site, as described in
-      :class:`tsls.Index`, or :data:`tsls.MISSING_DATA`.
-    - ``recombination``: the recombination probability at each site: an
-      array with one value for each site, or one value for all of them.
-    - ``mismatch``: the mismatch probability at each site: an array with
-      one value for each site, or one value for all of them.
-    - ``likelihood_threshold``: after normalisation at each site, values
-      below this are set to it. It is there to avoid underflow, and should
-      be well below the switch odds. The default is the smallest positive
-      normal float.
-    - ``prune_threshold``: in Viterbi, nodes whose values (normalised by
-      the maximum at each site) are below this are dropped, and can only be
-      reached again by recombination. Any path whose odds relative to the
-      best are at least the threshold is kept: :func:`tsls.path_threshold`
-      gives the threshold that finds the optimal path if it has at most a
-      given number of mismatches. The default is 0, which drops nothing.
-    - ``relative_prune_threshold``: *Experimental.* Set the values of nodes
-      less than this fraction of the maximum to ``likelihood_threshold``,
-      in Viterbi, forward and backward. This is approximate in forward and
-      backward (a fraction of at most the switch odds was accurate on the
-      sc2ts and tsinfer benchmarks). In Viterbi it is the same as
-      ``prune_threshold``. The default is 0, which turns it off.
-
-    A threshold that is not specified takes its default, whatever it was in
-    the runs before.
-
-    An Hmm holds the working memory of its last run, so it must not be used
-    by two threads at the same time. A :class:`tsls.MatchingManager` runs
-    matches in threads, with an Hmm for each. Otherwise, make one for each
-    thread from a shared :class:`tsls.Index`.
+    Reuse an Hmm across runs in one thread. For concurrent runs, share a
+    :class:`tsls.Index` and create one Hmm per thread, or use
+    :class:`tsls.MatchingManager`.
 
     :param ts: The tree sequence to match against: a
         :class:`tskit.TreeSequence`, or a :class:`tsls.Index` to share one
@@ -415,7 +374,7 @@ class Hmm(_tsls.Hmm):
     :param alleles: The alleles, as in :class:`tsls.Index`. This can only
         be given with a :class:`tskit.TreeSequence`.
     :param bool sparse: *For tuning and tests; may change.* If False,
-        Viterbi processes every site in full. See the notes below.
+        Viterbi processes every site in full.
     :param int index_min_sites: *For tuning and tests; may change.* Viterbi
         processes sites sparsely in trees with at least this many sites
         left. The default is 16.
@@ -436,22 +395,6 @@ class Hmm(_tsls.Hmm):
     - ``mean_traceback_size``: the number of nodes with a value of their
       own at a site in the last Viterbi run, averaged over all the sites of
       the tree sequence.
-
-    By default, Viterbi processes a site sparsely when the best node matches
-    there, touching only the nodes that mismatch (see "Deferred Viterbi
-    costs" in :ref:`sec_likelihood_model`). This finds a path with the same
-    likelihood as processing every site in full (``sparse=False``), but may
-    choose a different path among equally likely ones.
-
-    The following attributes describe the last run. They are diagnostics
-    for tuning the engine, and may change: ``mean_num_values`` and
-    ``max_num_values`` (the mean and maximum number of nodes with their own
-    value after each site), ``mean_num_updated`` (the mean number of node
-    values computed per site), ``mean_delta_size`` (the mean number of
-    traceback entries per site), ``num_sparse_sites`` (the number of sites
-    processed sparsely) and ``mean_num_distinct_values`` (see
-    ``count_distinct``). A :class:`tsls.ViterbiMatch` has the statistics of
-    its own Viterbi run.
     """
 
     def __init__(
@@ -521,7 +464,7 @@ class Hmm(_tsls.Hmm):
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
-        :param mismatch: The mismatch probability at each site.
+        :param mismatch: The probability of each alternative allele at each site.
         :param int start: The first site to match.
         :param int end: One past the last site to match. The default is the
             number of sites.
@@ -561,12 +504,11 @@ class Hmm(_tsls.Hmm):
     ):
         """
         Run the Viterbi algorithm as :meth:`viterbi` does, and also return
-        the values stored in the traceback. This processes every site in
-        full.
+        the values stored in the traceback.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
-        :param mismatch: The mismatch probability at each site.
+        :param mismatch: The probability of each alternative allele at each site.
         :param int start: The first site to match.
         :param int end: One past the last site to match. The default is the
             number of sites.
@@ -608,12 +550,11 @@ class Hmm(_tsls.Hmm):
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
-        :param mismatch: The mismatch probability at each site.
+        :param mismatch: The probability of each alternative allele at each site.
         :param float likelihood_threshold: See :class:`tsls.Hmm`.
         :param float relative_prune_threshold: See :class:`tsls.Hmm`.
         :return: The :class:`tsls.CompressedMatrix` of forward
-            probabilities, normalised at each site. Its
-            ``log_likelihood`` is the log likelihood of the haplotype.
+            values, scaled at each site.
         :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
         """
         arrays = super().forward_matrix(
@@ -639,13 +580,12 @@ class Hmm(_tsls.Hmm):
     ):
         """
         Run the backward algorithm on a haplotype, scaled by the
-        normalisation factors of its forward matrix. The product of the
-        forward and backward values at a site is then the posterior
-        probability of copying each node there.
+        normalisation factors of its forward matrix. Their elementwise product gives the
+        node posteriors when flooring and pruning do not affect the values.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
-        :param mismatch: The mismatch probability at each site.
+        :param mismatch: The probability of each alternative allele at each site.
         :param normalisation_factor: The ``normalisation_factor`` array of
             the :class:`tsls.CompressedMatrix` that :meth:`forward_matrix`
             returned for the haplotype, with the same parameters.

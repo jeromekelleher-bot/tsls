@@ -46,6 +46,7 @@ sphinx:
       myst_enable_extensions:
       - colon_fence
       - deflist
+      - dollarmath
       issues_github_path: tskit-dev/tsls
       intersphinx_mapping:
         python: ["https://docs.python.org/3/", null]
