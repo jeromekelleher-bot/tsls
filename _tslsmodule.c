@@ -61,9 +61,9 @@ handle_library_error(int err)
  */
 
 /* The read-only data the HMM needs from a tree sequence: a tsk_treeseq_t
- * built from a LightweightTableCollection, and its tsls_index_t for the
- * specified alleles. It can be shared between HMMs (including in different
- * threads). */
+ * built from the dictionary encoding of its tables, and its tsls_index_t
+ * for the specified alleles. It can be shared between HMMs (including in
+ * different threads). */
 
 static int
 Index_check_state(Index *self)
@@ -92,15 +92,20 @@ Index_dealloc(Index *self)
     Py_TYPE(self)->tp_free((PyObject *) self);
 }
 
-/* Initialise from a LightweightTableCollection and, optionally, the alleles
- * of each site: alleles is the concatenation of the sites' lists of alleles
- * (strings), and num_alleles the number of alleles in each site's list. */
+/* Initialise from the dictionary encoding of the tables and, optionally, the
+ * alleles of each site: alleles is the concatenation of the sites' lists of
+ * alleles (strings), and num_alleles the number of alleles in each site's
+ * list. The tables are read into a table collection that the tree sequence
+ * then owns, so they are copied once. The indexes are only built if the
+ * dictionary does not have them. */
 static int
 Index_init(Index *self, PyObject *args, PyObject *kwds)
 {
     int ret = -1;
     int err;
-    LightweightTableCollection *tables = NULL;
+    PyObject *tables_dict = NULL;
+    tsk_table_collection_t *tables = NULL;
+    tsk_flags_t options = TSK_TAKE_OWNERSHIP;
     PyObject *alleles = Py_None;
     PyObject *num_alleles = Py_None;
     PyObject *alleles_seq = NULL;
@@ -114,8 +119,8 @@ Index_init(Index *self, PyObject *args, PyObject *kwds)
 
     self->tree_sequence = NULL;
     self->index = NULL;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!|OO", kwlist,
-            &LightweightTableCollectionType, &tables, &alleles, &num_alleles)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!|OO", kwlist, &PyDict_Type,
+            &tables_dict, &alleles, &num_alleles)) {
         goto out;
     }
     if ((alleles == Py_None) != (num_alleles == Py_None)) {
@@ -123,16 +128,31 @@ Index_init(Index *self, PyObject *args, PyObject *kwds)
             PyExc_ValueError, "alleles and num_alleles must be specified together");
         goto out;
     }
-    if (LightweightTableCollection_check_state(tables) != 0) {
+    /* The tree sequence frees the tables, so they are allocated with malloc */
+    tables = malloc(sizeof(*tables));
+    if (tables == NULL) {
+        PyErr_NoMemory();
         goto out;
+    }
+    err = tsk_table_collection_init(tables, 0);
+    if (err != 0) {
+        handle_tskit_error(err);
+        goto out;
+    }
+    if (parse_table_collection_dict(tables, tables_dict) != 0) {
+        goto out;
+    }
+    if (!tsk_table_collection_has_index(tables, 0)) {
+        options |= TSK_TS_INIT_BUILD_INDEXES;
     }
     self->tree_sequence = PyMem_Calloc(1, sizeof(*self->tree_sequence));
     if (self->tree_sequence == NULL) {
         PyErr_NoMemory();
         goto out;
     }
-    err = tsk_treeseq_init(
-        self->tree_sequence, tables->tables, TSK_TS_INIT_BUILD_INDEXES);
+    err = tsk_treeseq_init(self->tree_sequence, tables, options);
+    /* The tree sequence owns the tables, whether or not this failed */
+    tables = NULL;
     if (err != 0) {
         handle_tskit_error(err);
         goto out;
@@ -190,6 +210,10 @@ Index_init(Index *self, PyObject *args, PyObject *kwds)
     }
     ret = 0;
 out:
+    if (tables != NULL) {
+        tsk_table_collection_free(tables);
+        free(tables);
+    }
     PyMem_Free(alleles_data);
     Py_XDECREF(alleles_seq);
     Py_XDECREF(num_alleles_array);
