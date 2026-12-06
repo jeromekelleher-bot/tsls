@@ -1,6 +1,6 @@
 """
 Tests for tsls.MatchingManager, which runs matches in worker threads with
-an Hmm for each worker.
+an Hmm for each match that is running.
 """
 
 import sys
@@ -73,6 +73,33 @@ def worker_threads():
     ]
 
 
+def two_tree_manager(num_threads):
+    index = tsls.Index(two_tree_ts(), alleles=ALLELES)
+    return tsls.MatchingManager(index, num_threads=num_threads)
+
+
+def max_pending(num_threads):
+    """
+    Return the largest number of items that a run takes from the work
+    ahead of the results that have been consumed.
+    """
+    return max(2 * num_threads, 1)
+
+
+def check_works(manager):
+    """
+    Check that the runs before left no match running, and that the manager
+    runs matches.
+    """
+    assert manager._num_running == 0
+    assert len(manager._idle) == len(manager._hmms)
+    work = viterbi_work(manager.index.ts)
+    matches = run_all(manager, run_viterbi, work)
+    hmm = tsls.Hmm(manager.index)
+    for item, match in zip(work, matches):
+        assert_matches_equal(match, run_viterbi(hmm, item)[1])
+
+
 @pytest.mark.parametrize("num_threads", NUM_THREADS)
 class TestResults:
     @pytest.mark.parametrize("name", list(EXAMPLES))
@@ -80,8 +107,8 @@ class TestResults:
         ts = EXAMPLES[name]()
         index = tsls.Index(ts, alleles=ALLELES)
         work = viterbi_work(ts)
-        manager = tsls.MatchingManager(index, num_threads=num_threads)
-        matches = run_all(manager, run_viterbi, work)
+        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
+            matches = run_all(manager, run_viterbi, work)
         for item, match in zip(work, matches):
             _, expected = run_viterbi(tsls.Hmm(index), item)
             assert_matches_equal(match, expected)
@@ -98,43 +125,30 @@ class TestResults:
             bm = hmm.backward_matrix(h, rho, mu, fm.normalisation_factor)
             return key, (fm, bm)
 
-        manager = tsls.MatchingManager(index, num_threads=num_threads)
-        results = run_all(manager, run_match, work)
+        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
+            results = run_all(manager, run_match, work)
         for item, matrices in zip(work, results):
             _, expected = run_match(tsls.Hmm(index), item)
             for x, y in zip(matrices, expected):
                 for attr in ["normalisation_factor", "offsets", "nodes", "values"]:
                     np.testing.assert_array_equal(getattr(x, attr), getattr(y, attr))
 
-    def test_alleles(self, num_threads):
-        # The manager makes the tsls.Index from a tskit tree sequence
-        # and the alleles, as tsls.Hmm does.
-        ts = two_tree_ts()
-        work = viterbi_work(ts)
-        manager = tsls.MatchingManager(ts, alleles=ALLELES, num_threads=num_threads)
-        assert manager.ts is ts
-        assert isinstance(manager.index, tsls.Index)
-        assert manager.index.alleles is ALLELES
-        matches = run_all(manager, run_viterbi, work)
-        hmm = tsls.Hmm(ts, alleles=ALLELES)
-        for item, match in zip(work, matches):
-            assert_matches_equal(match, run_viterbi(hmm, item)[1])
-
     def test_function_returns_none(self, num_threads):
-        ts = single_tree_ts()
-        manager = tsls.MatchingManager(ts, num_threads=num_threads)
-        assert list(manager.run(lambda hmm, item: None, range(10))) == [None] * 10
+        index = tsls.Index(single_tree_ts())
+        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
+            results = list(manager.run(lambda hmm, item: None, range(10)))
+        assert results == [None] * 10
 
 
+@pytest.mark.parametrize("num_threads", NUM_THREADS)
 class TestHmms:
-    @pytest.mark.parametrize("num_threads", NUM_THREADS)
-    def test_hmm_for_each_worker(self, num_threads):
+    def test_hmm_for_each_thread(self, num_threads):
         ts = two_tree_ts()
         index = tsls.Index(ts, alleles=ALLELES)
         work = viterbi_work(ts)
         num_workers = max(num_threads, 1)
-        # The first matches wait until every worker is running one, so that
-        # every worker is used.
+        # The first matches wait until every thread is running one, so that
+        # as many Hmms as there are threads are needed.
         barrier = threading.Barrier(num_workers)
 
         def run_match(hmm, item):
@@ -144,35 +158,35 @@ class TestHmms:
             assert hmm.index is index
             return item[0], hmm
 
-        manager = tsls.MatchingManager(index, num_threads=num_threads)
-        assert manager.num_threads == num_threads
-        assert manager.total_memory == 0
-        hmms = run_all(manager, run_match, work)
-        used = {id(hmm): hmm for hmm in hmms}
-        assert len(used) == num_workers
-        assert manager.total_memory == sum(hmm.total_memory for hmm in used.values())
-        assert manager.total_memory > 0
+        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
+            assert manager.index is index
+            assert manager.num_threads == num_threads
+            assert manager.total_memory == 0
+            hmms = run_all(manager, run_match, work)
+            used = {id(hmm): hmm for hmm in hmms}
+            assert len(used) == num_workers
+            total_memory = sum(hmm.total_memory for hmm in used.values())
+            assert manager.total_memory == total_memory
+            assert manager.total_memory > 0
 
-        # The Hmms are kept for the next run.
-        barrier.reset()
-        hmms = run_all(manager, run_match, work)
-        assert {id(hmm) for hmm in hmms} == set(used)
+            # The Hmms are kept for the next run.
+            barrier.reset()
+            hmms = run_all(manager, run_match, work)
+            assert {id(hmm) for hmm in hmms} == set(used)
 
-    @pytest.mark.parametrize("num_threads", NUM_THREADS)
     def test_threads(self, num_threads):
-        ts = two_tree_ts()
-        manager = tsls.MatchingManager(ts, num_threads=num_threads)
-        threads = set(
-            manager.run(lambda hmm, item: threading.current_thread(), range(20))
-        )
-        if num_threads == 0:
-            assert threads == {threading.current_thread()}
-        else:
-            assert 1 <= len(threads) <= num_threads
-            assert threading.current_thread() not in threads
-        assert worker_threads() == []
+        def run_match(hmm, item):
+            return threading.current_thread()
 
-    @pytest.mark.parametrize("num_threads", NUM_THREADS)
+        with two_tree_manager(num_threads) as manager:
+            threads = set(manager.run(run_match, range(20)))
+            if num_threads == 0:
+                assert threads == {threading.current_thread()}
+                assert worker_threads() == []
+            else:
+                assert threads <= set(worker_threads())
+                assert 1 <= len(worker_threads()) <= num_threads
+
     def test_match_impossible(self, num_threads):
         # A run that fails leaves the Hmm ready for the next match.
         ts = single_tree_ts()
@@ -185,8 +199,8 @@ class TestHmms:
                 hmm.viterbi(impossible, 0, 0)
             return run_viterbi(hmm, item)
 
-        manager = tsls.MatchingManager(index, num_threads=num_threads)
-        matches = run_all(manager, run_match, work)
+        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
+            matches = run_all(manager, run_match, work)
         hmm = tsls.Hmm(index)
         for item, match in zip(work, matches):
             assert_matches_equal(match, run_viterbi(hmm, item)[1])
@@ -194,124 +208,163 @@ class TestHmms:
 
 @pytest.mark.parametrize("num_threads", NUM_THREADS)
 class TestRun:
-    def check_works(self, manager):
-        """
-        Check that the manager runs matches, and has no threads left from
-        the runs before.
-        """
-        assert worker_threads() == []
-        work = viterbi_work(manager.ts)
-        matches = run_all(manager, run_viterbi, work)
-        hmm = tsls.Hmm(manager.index)
-        for item, match in zip(work, matches):
-            assert_matches_equal(match, run_viterbi(hmm, item)[1])
-        assert worker_threads() == []
-
-    def manager(self, num_threads):
-        return tsls.MatchingManager(
-            two_tree_ts(), alleles=ALLELES, num_threads=num_threads
-        )
-
     def test_empty_work(self, num_threads):
-        manager = self.manager(num_threads)
-        assert list(manager.run(run_viterbi, [])) == []
-        assert manager.total_memory == 0
-        self.check_works(manager)
+        with two_tree_manager(num_threads) as manager:
+            assert list(manager.run(run_viterbi, [])) == []
+            assert manager.total_memory == 0
+            check_works(manager)
 
     def test_work_is_consumed_lazily(self, num_threads):
-        manager = self.manager(num_threads)
-        num_taken = 0
+        taken = []
 
-        def work():
-            nonlocal num_taken
-            for item in viterbi_work(manager.ts, repeats=1000):
-                num_taken += 1
+        def work(ts):
+            for item in viterbi_work(ts, repeats=1000):
+                taken.append(threading.current_thread())
                 yield item
 
-        results = manager.run(run_viterbi, work())
-        assert num_taken == 0
-        next(results)
-        if num_threads == 0:
-            assert num_taken == 1
-        results.close()
-        # The workers stop after the match they are running.
-        assert 1 <= num_taken < len(viterbi_work(manager.ts, repeats=1000))
-        self.check_works(manager)
+        with two_tree_manager(num_threads) as manager:
+            results = manager.run(run_viterbi, work(manager.index.ts))
+            assert len(taken) == 0
+            next(results)
+            assert len(taken) == max_pending(num_threads)
+            next(results)
+            assert len(taken) == max_pending(num_threads) + 1
+            results.close()
+            assert len(taken) == max_pending(num_threads) + 1
+            # The work is read in the calling thread.
+            assert set(taken) == {threading.current_thread()}
+            check_works(manager)
 
     def test_function_exception(self, num_threads):
-        manager = self.manager(num_threads)
-        work = viterbi_work(manager.ts, repeats=1000)
-        num_run = 0
+        started = []
 
         def run_match(hmm, item):
-            nonlocal num_run
-            num_run += 1
+            started.append(item[0])
             if item[0] == 5:
                 raise KeyError("item 5")
             return run_viterbi(hmm, item)
 
-        results = []
-        with pytest.raises(KeyError, match="item 5"):
-            for result in manager.run(run_match, work):
-                results.append(result)
-        # The matches before the exception are returned, and the workers
-        # stop after the match they are running.
-        assert len(results) <= num_run < len(work)
-        if num_threads == 0:
-            assert [key for key, _ in results] == [0, 1, 2, 3, 4]
-        self.check_works(manager)
+        with two_tree_manager(num_threads) as manager:
+            work = viterbi_work(manager.index.ts, repeats=1000)
+            results = []
+            with pytest.raises(KeyError, match="item 5"):
+                for result in manager.run(run_match, work):
+                    results.append(result)
+            # The matches before the exception are returned, and no more
+            # are started after it.
+            assert len(results) < len(started)
+            assert len(started) <= len(results) + max_pending(num_threads)
+            if num_threads == 0:
+                assert [key for key, _ in results] == [0, 1, 2, 3, 4]
+            check_works(manager)
 
     def test_work_exception(self, num_threads):
-        manager = self.manager(num_threads)
-
-        def work():
-            yield from viterbi_work(manager.ts)[:3]
+        def work(ts):
+            yield from viterbi_work(ts)[:3]
             raise KeyError("no more work")
 
-        results = []
-        with pytest.raises(KeyError, match="no more work"):
-            for result in manager.run(run_viterbi, work()):
-                results.append(result)
-        assert len(results) <= 3
-        if num_threads == 0:
-            assert [key for key, _ in results] == [0, 1, 2]
-        self.check_works(manager)
+        with two_tree_manager(num_threads) as manager:
+            results = []
+            with pytest.raises(KeyError, match="no more work"):
+                for result in manager.run(run_viterbi, work(manager.index.ts)):
+                    results.append(result)
+            assert len(results) <= 3
+            if num_threads == 0:
+                assert [key for key, _ in results] == [0, 1, 2]
+            check_works(manager)
 
     def test_work_not_iterable(self, num_threads):
-        manager = self.manager(num_threads)
-        with pytest.raises(TypeError, match="iterable"):
-            list(manager.run(run_viterbi, None))
-        self.check_works(manager)
+        with two_tree_manager(num_threads) as manager:
+            with pytest.raises(TypeError, match="iterable"):
+                list(manager.run(run_viterbi, None))
+            check_works(manager)
 
     def test_close_before_start(self, num_threads):
-        manager = self.manager(num_threads)
-        results = manager.run(run_viterbi, viterbi_work(manager.ts))
-        results.close()
-        assert manager.total_memory == 0
-        self.check_works(manager)
+        with two_tree_manager(num_threads) as manager:
+            results = manager.run(run_viterbi, viterbi_work(manager.index.ts))
+            results.close()
+            assert manager.total_memory == 0
+            check_works(manager)
 
-    def test_concurrent_runs(self, num_threads):
-        manager = self.manager(num_threads)
-        work = viterbi_work(manager.ts)
-        results = manager.run(run_viterbi, work)
-        first = next(results)
-        other = manager.run(run_viterbi, work)
-        with pytest.raises(RuntimeError, match="already in progress"):
-            next(other)
-        # The first run is not affected.
-        rest = list(results)
-        assert sorted(key for key, _ in [first, *rest]) == [item[0] for item in work]
-        self.check_works(manager)
+    def test_interleaved_runs(self, num_threads):
+        with two_tree_manager(num_threads) as manager:
+            work = viterbi_work(manager.index.ts)
+            results = manager.run(run_viterbi, work)
+            first = next(results)
+            # A run that starts and ends while the first is in progress.
+            matches = run_all(manager, run_viterbi, work)
+            hmm = tsls.Hmm(manager.index)
+            for item, match in zip(work, matches):
+                assert_matches_equal(match, run_viterbi(hmm, item)[1])
+            rest = list(results)
+            keys = sorted(key for key, _ in [first, *rest])
+            assert keys == [item[0] for item in work]
+            check_works(manager)
+
+
+@pytest.mark.parametrize("num_threads", NUM_THREADS)
+class TestClose:
+    def check_closed(self, manager):
+        assert worker_threads() == []
+        assert manager.total_memory == 0
+        with pytest.raises(RuntimeError, match="closed"):
+            list(manager.run(run_viterbi, viterbi_work(manager.index.ts)))
+
+    def test_context_manager(self, num_threads):
+        with two_tree_manager(num_threads) as manager:
+            check_works(manager)
+            assert manager.total_memory > 0
+            assert len(worker_threads()) >= min(num_threads, 1)
+        self.check_closed(manager)
+
+    def test_close(self, num_threads):
+        manager = two_tree_manager(num_threads)
+        check_works(manager)
+        manager.close()
+        self.check_closed(manager)
+        # Closing again does nothing.
+        manager.close()
+        self.check_closed(manager)
+
+    def test_close_unused(self, num_threads):
+        with two_tree_manager(num_threads) as manager:
+            pass
+        self.check_closed(manager)
+
+    def test_exception_in_block(self, num_threads):
+        # The manager is closed while a run is in progress. It waits for
+        # the matches that are running, and the others are not run.
+        started = []
+        ended = []
+
+        def run_match(hmm, item):
+            started.append(item[0])
+            result = run_viterbi(hmm, item)
+            ended.append(item[0])
+            return result
+
+        with pytest.raises(KeyError, match="in block"):
+            with two_tree_manager(num_threads) as manager:
+                work = viterbi_work(manager.index.ts, repeats=1000)
+                results = manager.run(run_match, work)
+                next(results)
+                raise KeyError("in block")
+        assert 1 <= len(started) <= max_pending(num_threads)
+        assert sorted(started) == sorted(ended)
+        self.check_closed(manager)
+        # The run can be closed afterwards.
+        results.close()
+        self.check_closed(manager)
 
 
 @pytest.fixture(scope="module")
 def large_example():
     """
-    A tree sequence and work for which the traceback of each match takes
-    more than the block of memory that an Hmm starts with. Returns the
-    (tree_sequence, work, expected, baseline, grown) tuple, where expected
-    is the list of matches, and baseline and grown are the total_memory of
-    an Hmm before and after the matches.
+    An index and work for which the traceback of each match takes more than
+    the block of memory that an Hmm starts with. Returns the (index, work,
+    expected, baseline, grown) tuple, where expected is the list of
+    matches, and baseline and grown are the total_memory of an Hmm before
+    and after the matches.
     """
     ts = msprime.sim_ancestry(
         250,
@@ -364,17 +417,16 @@ class TestMemoryLimit:
     @pytest.mark.parametrize("memory_limit", [None, 2**40])
     def test_memory_is_kept_under_limit(self, large_example, memory_limit):
         index, work, expected, _, grown = large_example
-        manager = tsls.MatchingManager(index, memory_limit=memory_limit)
-        assert manager.memory_limit == memory_limit
-        for _ in range(2):
-            check_matches(run_all(manager, run_viterbi, work), expected)
-            assert manager.total_memory == grown
+        with tsls.MatchingManager(index, memory_limit=memory_limit) as manager:
+            assert manager.memory_limit == memory_limit
+            for _ in range(2):
+                check_matches(run_all(manager, run_viterbi, work), expected)
+                assert manager.total_memory == grown
 
     @pytest.mark.parametrize("memory_limit", [0, 1, 4 * 2**20])
     def test_memory_is_released_over_limit(self, large_example, memory_limit):
         index, work, expected, baseline, grown = large_example
         assert memory_limit < grown
-        manager = tsls.MatchingManager(index, memory_limit=memory_limit)
         memory = []
 
         def run_match(hmm, item):
@@ -382,20 +434,21 @@ class TestMemoryLimit:
             memory.append(hmm.total_memory)
             return run_viterbi(hmm, item)
 
-        check_matches(run_all(manager, run_match, work), expected)
-        assert memory == [baseline] * len(work)
-        assert manager.total_memory == baseline
+        with tsls.MatchingManager(index, memory_limit=memory_limit) as manager:
+            check_matches(run_all(manager, run_match, work), expected)
+            assert memory == [baseline] * len(work)
+            assert manager.total_memory == baseline
 
     def test_limit_set_between_runs(self, large_example):
         # Memory kept by a run is released by the next match that starts
         # over the limit.
         index, work, expected, baseline, grown = large_example
-        manager = tsls.MatchingManager(index, memory_limit=2**40)
-        check_matches(run_all(manager, run_viterbi, work), expected)
-        assert manager.total_memory == grown
-        manager.memory_limit = 0
-        memory = list(manager.run(lambda hmm, item: hmm.total_memory, range(3)))
-        assert memory == [baseline] * 3
+        with tsls.MatchingManager(index, memory_limit=2**40) as manager:
+            check_matches(run_all(manager, run_viterbi, work), expected)
+            assert manager.total_memory == grown
+            manager.memory_limit = 0
+            memory = list(manager.run(lambda hmm, item: hmm.total_memory, range(3)))
+            assert memory == [baseline] * 3
 
     @pytest.mark.parametrize("memory_limit", [0, 1])
     def test_tiny_limit_runs_one_match_at_a_time(self, large_example, memory_limit):
@@ -416,15 +469,14 @@ class TestMemoryLimit:
                 with lock:
                     num_running -= 1
 
-        manager = tsls.MatchingManager(
+        with tsls.MatchingManager(
             index, num_threads=num_threads, memory_limit=memory_limit
-        )
-        matches = run_all(manager, run_match, repeated(work, 3))
-        check_matches(matches, expected * 3)
-        assert max_running == 1
-        hmms = [hmm for hmm in manager._hmms if hmm is not None]
-        assert 1 <= len(hmms) <= num_threads
-        assert manager.total_memory == baseline * len(hmms)
+        ) as manager:
+            matches = run_all(manager, run_match, repeated(work, 3))
+            check_matches(matches, expected * 3)
+            assert max_running == 1
+            assert 1 <= len(manager._hmms) <= num_threads
+            assert manager.total_memory == baseline * len(manager._hmms)
 
     @pytest.mark.parametrize("blocks", [1.5, 2.5, 6])
     def test_threads_end_within_limit(self, large_example, blocks):
@@ -434,45 +486,72 @@ class TestMemoryLimit:
         num_threads = 4
         memory_limit = int(blocks * grown)
         assert memory_limit > num_threads * baseline
-        manager = tsls.MatchingManager(
+        with tsls.MatchingManager(
             index, num_threads=num_threads, memory_limit=memory_limit
-        )
-        for _ in range(2):
-            matches = run_all(manager, run_viterbi, repeated(work, 3))
-            check_matches(matches, expected * 3)
-            assert manager.total_memory <= memory_limit
+        ) as manager:
+            for _ in range(2):
+                matches = run_all(manager, run_viterbi, repeated(work, 3))
+                check_matches(matches, expected * 3)
+                assert manager.total_memory <= memory_limit
 
     def test_exception_with_limit(self, large_example):
-        # Workers waiting for memory stop when another raises an exception.
+        # Matches waiting for memory are run when another raises an
+        # exception, and none is left waiting.
         index, work, expected, _, _ = large_example
-        manager = tsls.MatchingManager(index, num_threads=4, memory_limit=0)
 
         def run_match(hmm, item):
             if item[0] == 3:
                 raise KeyError("item 3")
             return run_viterbi(hmm, item)
 
-        with pytest.raises(KeyError, match="item 3"):
-            list(manager.run(run_match, repeated(work, 3)))
+        with tsls.MatchingManager(index, num_threads=4, memory_limit=0) as manager:
+            with pytest.raises(KeyError, match="item 3"):
+                list(manager.run(run_match, repeated(work, 3)))
+            assert manager._num_running == 0
+            check_matches(run_all(manager, run_viterbi, work), expected)
+
+    def test_close_with_limit(self, large_example):
+        # Closing the manager waits for the matches waiting for memory.
+        index, work, _, _, _ = large_example
+        num_threads = 4
+        started = []
+        ended = []
+
+        def run_match(hmm, item):
+            started.append(item[0])
+            result = run_viterbi(hmm, item)
+            ended.append(item[0])
+            return result
+
+        with tsls.MatchingManager(
+            index, num_threads=num_threads, memory_limit=0
+        ) as manager:
+            results = manager.run(run_match, repeated(work, 3))
+            next(results)
+        assert num_threads <= len(started) <= max_pending(num_threads)
+        assert sorted(started) == sorted(ended)
         assert worker_threads() == []
-        assert manager._num_running == 0
-        check_matches(run_all(manager, run_viterbi, work), expected)
+        assert manager.total_memory == 0
 
 
 class TestBadArguments:
+    def test_index(self):
+        # A tskit tree sequence is not accepted, as an Index would be made
+        # from it for each Hmm.
+        with pytest.raises(TypeError, match=r"tsls\.Index"):
+            tsls.MatchingManager(two_tree_ts())
+
     def test_num_threads(self):
+        index = tsls.Index(two_tree_ts())
         with pytest.raises(ValueError, match="num_threads"):
-            tsls.MatchingManager(two_tree_ts(), num_threads=-1)
+            tsls.MatchingManager(index, num_threads=-1)
 
     def test_memory_limit(self):
+        index = tsls.Index(two_tree_ts())
         with pytest.raises(ValueError, match="memory_limit"):
-            tsls.MatchingManager(two_tree_ts(), memory_limit=-1)
-
-    def test_alleles_with_index(self):
-        index = tsls.Index(two_tree_ts(), alleles=ALLELES)
-        with pytest.raises(ValueError, match="alleles"):
-            tsls.MatchingManager(index, alleles=ALLELES)
+            tsls.MatchingManager(index, memory_limit=-1)
 
     def test_keyword_only(self):
+        index = tsls.Index(two_tree_ts())
         with pytest.raises(TypeError):
-            tsls.MatchingManager(two_tree_ts(), ALLELES)
+            tsls.MatchingManager(index, 4)

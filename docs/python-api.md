@@ -41,7 +41,7 @@ namespace.
 .. autoclass:: tsls.ViterbiMatch
 
 .. autoclass:: tsls.MatchingManager
-    :members: run
+    :members: run, close
 
 .. py:data:: MISSING_DATA
     :value: -1
