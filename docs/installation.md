@@ -15,7 +15,7 @@ uv add tsls
 ```
 
 There are binary wheels for Linux, macOS and Windows. tsls needs Python
-3.11 or later, and depends on [numpy](https://numpy.org) and
+3.12 or later, and depends on [numpy](https://numpy.org) and
 [tskit](https://tskit.dev/tskit).
 
 ## Installing from source
