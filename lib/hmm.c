@@ -886,7 +886,7 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int flags)
         = TSK_MAX(4 * 1024 * 1024, (2 * N + 2) * sizeof(tsls_traceback_entry_t));
     /* If the traceback allocator is using more than 2GiB of RAM free it, so
      * that other threads can use the memory */
-    self->traceback_realloc_size = 2L * 1024L * 1024L * 1024L;
+    self->traceback_realloc_size = (size_t) 2 * 1024 * 1024 * 1024;
     if (tsls_blockalloc_init(&self->traceback_allocator, self->traceback_block_size)
         != 0) {
         ret = TSLS_ERR_NO_MEMORY;
