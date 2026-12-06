@@ -1,5 +1,3 @@
-(sec_development)=
-
 # Development
 
 All contributions, bug reports, documentation improvements and ideas are
@@ -41,9 +39,7 @@ ninja -C build
 uvx meson test -C build
 ```
 
-The tests run every case in the library apart from failures to allocate
-memory, and check the results against a dense implementation of the model.
-To see the coverage:
+To check C test coverage:
 
 ```bash
 uvx meson setup -Db_coverage=true build-cov lib

@@ -1,30 +1,50 @@
+---
+jupytext:
+  text_representation:
+    extension: .md
+    format_name: myst
+    format_version: 0.13
+kernelspec:
+  display_name: Python 3
+  language: python
+  name: python3
+---
+
 (sec_welcome)=
 
-# Welcome to tsls
+# Haplotype matching with tsls
 
-`tsls` runs the [Li and Stephens](https://doi.org/10.1093/genetics/165.4.2213)
-hidden Markov model on a [tskit](https://tskit.dev/tskit) tree sequence. It
-finds the most likely way to copy a haplotype from the nodes of a tree
-sequence (the Viterbi algorithm), and computes the probability of copying
-each node at each site (the forward and backward algorithms).
+tsls matches a haplotype against the nodes of a tskit tree sequence using
+the Li and Stephens hidden Markov model. Internal nodes and samples can
+both be copied wherever they have a parent or child.
 
-It is the HMM engine of [tsinfer](https://tskit.dev/software/tsinfer.html) and
-[sc2ts](https://tskit.dev/software/sc2ts.html), and replaces the separate
-implementations that were in tsinfer and tskit.
+Install from source with Python 3.12 or later and a C compiler:
 
-- The states of the HMM at a site are the nodes in the tree there, internal
-  nodes as well as samples.
-- It works on any tree sequence: multiple roots, multiple mutations at a
-  site, any number of alleles, and any coordinates.
-- There is one likelihood model, with exact thresholds for pruning the
-  Viterbi algorithm that are derived from it. See {ref}`sec_likelihood_model`.
-
-```{warning}
-tsls is in alpha. The API described here may change between releases, and
-the parts marked as experimental or for tuning are the most likely to.
+```sh
+git clone --recurse-submodules https://github.com/tskit-dev/tsls.git
+cd tsls
+python -m pip install .
 ```
 
-To get started, see {ref}`sec_installation` and {ref}`sec_quickstart`.
+This example creates a reference tree with a single A-to-G mutation.
+The query has one integer per site, indexing the supplied allele list.
+Use {data}`tsls.MISSING_DATA` for a missing allele.
 
-```{tableofcontents}
+```{code-cell}
+import numpy as np
+import tskit
+import tsls
+
+tables = tskit.Tree.generate_balanced(2).tree_sequence.dump_tables()
+site = tables.sites.add_row(0.5, ancestral_state="A")
+tables.mutations.add_row(site, node=0, derived_state="G")
+hmm = tsls.Hmm(tables.tree_sequence(), alleles=["A", "G"])
+h = np.array([1], dtype=np.int8)
+match = hmm.viterbi(h, recombination=0, mismatch=0.01)
+for left, right, parent in zip(match.left, match.right, match.parent):
+    print(f"Copy node {parent} over [{left}, {right})")
 ```
+
+Viterbi returns segments in right-to-left order. Here the query copies
+node 0 over the entire interval. For likelihoods and copying probabilities,
+see {ref}`sec_likelihood_model` and {ref}`sec_python_api`.
