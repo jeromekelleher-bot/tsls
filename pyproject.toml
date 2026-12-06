@@ -108,6 +108,10 @@ test-command = [
 archs = ["x86_64"]
 skip = ["*musllinux*"]
 
+# No 32 bit wheels: lib/hmm.c assumes a 64 bit target.
+[tool.cibuildwheel.windows]
+archs = ["AMD64"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
