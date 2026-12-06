@@ -44,18 +44,19 @@ match.left, match.right, match.parent  # the path, one value for each segment
 match.matched_haplotype
 ```
 
-`tsls.MatchingManager` runs matches in worker threads. Each worker keeps
-one `Hmm`, and `memory_limit` limits the traceback memory that they hold.
+`tsls.MatchingManager` runs matches against an `Index` in worker threads.
+It keeps an `Hmm` for each thread, and `memory_limit` limits the traceback
+memory that they hold.
 
 ```python
-manager = tsls.MatchingManager(ts, num_threads=8, memory_limit=16 * 2**30)
-
 def run_match(hmm, item):
     name, h = item
     return name, hmm.viterbi(h, recombination=1e-3, mismatch=1e-4)
 
-for name, match in manager.run(run_match, haplotypes):  # as matches finish
-    ...
+index = tsls.Index(ts)
+with tsls.MatchingManager(index, num_threads=8, memory_limit=16 * 2**30) as manager:
+    for name, match in manager.run(run_match, haplotypes):  # as matches finish
+        ...
 ```
 
 tsinfer and sc2ts trees have a vestigial root, node 0, whose only child is
