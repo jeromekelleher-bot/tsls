@@ -2,7 +2,7 @@
 name = "tsls-verification"
 version = "0.0.0"
 description = "Statistical validation of the tsls Li and Stephens HMM engine."
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "matplotlib",
     "msprime",

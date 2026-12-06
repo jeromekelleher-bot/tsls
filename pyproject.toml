@@ -19,7 +19,7 @@ authors = [
 ]
 description = "The Li and Stephens HMM on a tree sequence."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = "MIT"
 classifiers = [
     "Programming Language :: C",
@@ -95,7 +95,7 @@ packages = ["tsls"]
 include-package-data = true
 
 [tool.cibuildwheel]
-build = ["cp311-*", "cp312-*", "cp313-*", "cp314-*"]
+build = ["cp312-*", "cp313-*", "cp314-*", "cp315-*"]
 build-frontend = "build"
 build-verbosity = 1
 test-command = [
@@ -111,7 +111,7 @@ testpaths = ["tests"]
 pythonpath = ["tests"]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 extend-exclude = ["git-submodules"]
 line-length = 89
 indent-width = 4
