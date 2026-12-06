@@ -35,7 +35,7 @@ sphinx:
     config:
       html_theme: sphinx_book_theme
       html_theme_options:
-        announcement: "&#9888; tsls is in alpha: the API may change between releases."
+        announcement: "&#9888; This is an early alpha release which we do not recommend for downstream use."
         pygments_dark_style: monokai
         navigation_with_keys: false
         logo:

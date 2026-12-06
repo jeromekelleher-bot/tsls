@@ -47,7 +47,7 @@ dependencies = [
 
 [project.urls]
 Documentation = "https://tskit.dev/tsls/docs/stable"
-Changelog = "https://github.com/tskit-dev/tsls/blob/main/CHANGELOG.md"
+Changelog = "https://tskit.dev/tsls/docs/stable/CHANGELOG.html"
 "Source Code" = "https://github.com/tskit-dev/tsls/"
 "Bug Tracker" = "https://github.com/tskit-dev/tsls/issues"
 
