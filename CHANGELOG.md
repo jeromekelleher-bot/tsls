@@ -23,7 +23,7 @@ and tskit.
   prune thresholds (`switch_odds`, `recombination_probability`,
   `mismatch_odds`, `path_threshold` etc.; see the likelihood model page of the documentation).
 - Everything is in the `tsls` namespace.
-- `tsls.TreeSequence` takes one list of alleles for every site, or a list
+- `tsls.Index` takes one list of alleles for every site, or a list
   for each site (including a 2D array padded with empty strings), and gives
   the number of alleles at each site (`num_alleles`).
 - `tsls.mismatch_probability`, the inverse of `mismatch_odds`.

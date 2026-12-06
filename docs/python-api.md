@@ -14,7 +14,7 @@ namespace.
 ```{eval-rst}
 .. autosummary::
 
-    TreeSequence
+    Index
     Hmm
     ViterbiMatch
     CompressedMatrix
@@ -32,7 +32,7 @@ namespace.
 ## Matching
 
 ```{eval-rst}
-.. autoclass:: tsls.TreeSequence
+.. autoclass:: tsls.Index
 
 .. autoclass:: tsls.Hmm
     :members: viterbi, viterbi_matrix, forward_matrix, backward_matrix

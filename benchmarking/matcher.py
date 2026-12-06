@@ -157,7 +157,7 @@ class Matcher:
         self.mismatch = np.full(ts.num_sites, mu)
         tables = ts.dump_tables()
         tables.edges.keep_rows(tables.edges.parent != 0)
-        self.reference = tsls.TreeSequence(tables.tree_sequence(), alleles=alleles)
+        self.reference = tsls.Index(tables.tree_sequence(), alleles=alleles)
         self.prune_threshold = None
         if mismatch_threshold is not None:
             self.prune_threshold = tsls.path_threshold(

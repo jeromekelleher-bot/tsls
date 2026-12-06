@@ -15,7 +15,7 @@ The states at site j are the nodes in the local tree T_j: the nodes with a
 parent or at least one child. Let n be the number of nodes in the tree
 sequence, r_j the recombination probability and mu_j the mismatch
 probability at site j, and A_j the number of alleles at the site. If the
-alleles are given (`tsls.TreeSequence(ts, alleles=...)`), A_j is the length
+alleles are given (`tsls.Index(ts, alleles=...)`), A_j is the length
 of site j's list, whether or not the alleles are all in the tree sequence
 there. Otherwise A_j is the number of distinct states at the site in the
 tree sequence, and at least 2.

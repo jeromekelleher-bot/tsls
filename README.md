@@ -28,8 +28,8 @@ implementations that were in tsinfer and [tskit](https://github.com/tskit-dev/ts
 
 ## Usage
 
-`tsls.TreeSequence` holds a tskit tree sequence in the form the HMM uses,
-and can be shared between HMMs, including in different threads.
+`tsls.Index` holds the read-only data the HMM needs from a tskit tree
+sequence, and can be shared between HMMs, including in different threads.
 `tsls.Hmm` runs the Viterbi algorithm (`viterbi`, `viterbi_matrix`) and
 the forward and backward algorithms (`forward_matrix`, `backward_matrix`),
 which return compressed matrices. The parameters of the model are arguments

@@ -8,7 +8,7 @@ from ._version import __version__
 from .matching import (
     CompressedMatrix,
     Hmm,
-    TreeSequence,
+    Index,
     ViterbiMatch,
     load_compressed_matrix,
 )
@@ -29,9 +29,9 @@ __all__ = [
     "THRESHOLD_TOLERANCE",
     "CompressedMatrix",
     "Hmm",
+    "Index",
     "LibraryError",
     "MatchImpossible",
-    "TreeSequence",
     "ViterbiMatch",
     "__version__",
     "load_compressed_matrix",

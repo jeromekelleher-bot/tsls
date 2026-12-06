@@ -10,7 +10,7 @@ import _tsls
 def _site_alleles(alleles, num_sites):
     """
     Return the (alleles, num_alleles) tuple giving the specified alleles in
-    the form _tsls.TreeSequence takes them: the concatenation of each site's
+    the form _tsls.Index takes them: the concatenation of each site's
     list of alleles, and the number of alleles at each site. alleles is
     either one list of alleles for every site, or a list of alleles for each
     site, as a sequence of sequences or a 2D array, in which trailing empty
@@ -50,11 +50,13 @@ def _site_alleles(alleles, num_sites):
     return flat, num_alleles
 
 
-class TreeSequence(_tsls.TreeSequence):
+class Index(_tsls.Index):
     """
-    A tskit tree sequence in the form used by the HMM, with its alleles
-    encoded as integers. It can be shared between HMMs, including HMMs in
-    different threads, so that it is only built once.
+    The read-only data that the HMM needs from a tskit tree sequence: a copy
+    of the tree sequence in the form the HMM reads, with its alleles encoded
+    as integers. An Index does not change after it is built, so it can be
+    shared between HMMs, including HMMs in different threads, and is then
+    only built once.
 
     By default the alleles are numbered at each site as tskit does: the
     ancestral state is 0 and derived states are numbered from 1 in order of
@@ -81,7 +83,7 @@ class TreeSequence(_tsls.TreeSequence):
     :param alleles: The alleles, as described above. The default is to
         number the alleles at each site as tskit does.
 
-    The attributes of a TreeSequence are:
+    The attributes of an Index are:
 
     - ``ts``: the :class:`tskit.TreeSequence`.
     - ``alleles``: the ``alleles`` argument.
@@ -369,7 +371,7 @@ class Hmm(_tsls.Hmm):
 
     - ``h``: the haplotype, an array with one ``int8`` value for each site:
       the index of an allele at the site, as described in
-      :class:`tsls.TreeSequence`, or :data:`tsls.MISSING_DATA`.
+      :class:`tsls.Index`, or :data:`tsls.MISSING_DATA`.
     - ``recombination``: the recombination probability at each site: an
       array with one value for each site, or one value for all of them.
     - ``mismatch``: the mismatch probability at each site: an array with
@@ -396,13 +398,13 @@ class Hmm(_tsls.Hmm):
 
     An Hmm holds the working memory of its last run, so it must not be used
     by two threads at the same time. Make one for each thread, from a shared
-    :class:`tsls.TreeSequence`.
+    :class:`tsls.Index`.
 
     :param ts: The tree sequence to match against: a
-        :class:`tskit.TreeSequence`, or a :class:`tsls.TreeSequence` to
-        share one between HMMs.
-    :param alleles: The alleles, as in :class:`tsls.TreeSequence`. This can
-        only be given with a :class:`tskit.TreeSequence`.
+        :class:`tskit.TreeSequence`, or a :class:`tsls.Index` to share one
+        between HMMs.
+    :param alleles: The alleles, as in :class:`tsls.Index`. This can only
+        be given with a :class:`tskit.TreeSequence`.
     :param bool sparse: *For tuning and tests; may change.* If False,
         Viterbi processes every site in full. See the notes below.
     :param int index_min_sites: *For tuning and tests; may change.* Viterbi
@@ -417,7 +419,7 @@ class Hmm(_tsls.Hmm):
     The attributes of an Hmm are:
 
     - ``ts``: the :class:`tskit.TreeSequence`.
-    - ``tree_sequence``: the :class:`tsls.TreeSequence`.
+    - ``index``: the :class:`tsls.Index`.
     - ``total_memory``: the memory used by this Hmm, in bytes.
     - ``mean_traceback_size``: the number of nodes with a value of their
       own at a site in the last Viterbi run, averaged over all the sites of
@@ -450,10 +452,11 @@ class Hmm(_tsls.Hmm):
         count_distinct=False,
         extended_checks=False,
     ):
-        if not isinstance(ts, TreeSequence):
-            ts = TreeSequence(ts, alleles=alleles)
+        index = ts
+        if not isinstance(ts, Index):
+            index = Index(ts, alleles=alleles)
         elif alleles is not None:
-            raise ValueError("Specify alleles when making the tsls.TreeSequence")
+            raise ValueError("Specify alleles when making the tsls.Index")
         kwargs = {
             "extended_checks": extended_checks,
             "count_distinct": count_distinct,
@@ -461,9 +464,9 @@ class Hmm(_tsls.Hmm):
         }
         if index_min_sites is not None:
             kwargs["index_min_sites"] = index_min_sites
-        self.tree_sequence = ts
-        self.ts = ts.ts
-        super().__init__(ts, **kwargs)
+        self.index = index
+        self.ts = index.ts
+        super().__init__(index, **kwargs)
 
     def _viterbi_match(self, result, start, end):
         """

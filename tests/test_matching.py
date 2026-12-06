@@ -552,17 +552,17 @@ class TestInterface:
         with pytest.raises(ValueError, match="Haplotype allele"):
             am.viterbi(np.array([1, 2], dtype=np.int8), 1e-3, 1e-3)
 
-    def test_shared_tree_sequence(self):
+    def test_shared_index(self):
         ts = two_tree_ts()
-        tts = tsls.TreeSequence(ts, alleles=ALLELES)
-        assert tts.num_nodes == ts.num_nodes
-        assert tts.num_sites == ts.num_sites
+        index = tsls.Index(ts, alleles=ALLELES)
+        assert index.num_nodes == ts.num_nodes
+        assert index.num_sites == ts.num_sites
         m = ts.num_sites
-        with pytest.raises(ValueError, match="making the tsls.TreeSequence"):
-            tsls.Hmm(tts, alleles=ALLELES)
-        am1 = tsls.Hmm(tts)
+        with pytest.raises(ValueError, match="making the tsls.Index"):
+            tsls.Hmm(index, alleles=ALLELES)
+        am1 = tsls.Hmm(index)
         am2 = tsls.Hmm(ts, alleles=ALLELES)
-        assert am1.tree_sequence is tts
+        assert am1.index is index
         assert am1.ts is ts
         h = np.zeros(m, dtype=np.int8)
         assert_matches_equal(am1.viterbi(h, 0.01, 0.01), am2.viterbi(h, 0.01, 0.01))
@@ -1576,8 +1576,8 @@ class TestPerSiteAlleles:
         lists = random_site_alleles(ts, seed)
         num_alleles = np.array([len(row) for row in lists])
         A, present, continuous = dense.node_states(ts, lists)
-        tts = tsls.TreeSequence(ts, alleles=lists)
-        np.testing.assert_array_equal(tts.num_alleles, num_alleles)
+        index = tsls.Index(ts, alleles=lists)
+        np.testing.assert_array_equal(index.num_alleles, num_alleles)
         m = ts.num_sites
         n = ts.num_nodes
         rho_a = np.full(m, rho)
@@ -1589,7 +1589,7 @@ class TestPerSiteAlleles:
             H.append((rng.random(m) * num_alleles).astype(np.int8))
         for h in H:
             h = np.asarray(h, dtype=np.int8)
-            am = tsls.Hmm(tts, extended_checks=True)
+            am = tsls.Hmm(index, extended_checks=True)
             match = am.viterbi(h, rho_a, mu_a)
             path = path_by_site(ts, match.left, match.right, match.parent)
             np.testing.assert_array_equal(match.matched_haplotype, A[np.arange(m), path])
@@ -1612,17 +1612,17 @@ class TestPerSiteAlleles:
         h = np.zeros(m, dtype=np.int8)
         results = []
         for alleles in [lists, padded(lists), padded(lists).astype(str)]:
-            tts = tsls.TreeSequence(ts, alleles=alleles)
-            np.testing.assert_array_equal(tts.num_alleles, [len(r) for r in lists])
-            fm = tsls.Hmm(tts).forward_matrix(h, 0.01, 0.01)
+            index = tsls.Index(ts, alleles=alleles)
+            np.testing.assert_array_equal(index.num_alleles, [len(r) for r in lists])
+            fm = tsls.Hmm(index).forward_matrix(h, 0.01, 0.01)
             results.append(fm.log_likelihood)
         assert results[0] == results[1] == results[2]
 
     def test_global_and_default_num_alleles(self):
         ts = single_tree_ts()
-        assert list(tsls.TreeSequence(ts, alleles=ALLELES).num_alleles) == [5] * 4
+        assert list(tsls.Index(ts, alleles=ALLELES).num_alleles) == [5] * 4
         # Numbered from the tree sequence: the number of distinct states
-        assert list(tsls.TreeSequence(ts).num_alleles) == [2, 2, 4, 4]
+        assert list(tsls.Index(ts).num_alleles) == [2, 2, 4, 4]
 
     def test_unseen_allele_is_mismatch(self):
         # A haplotype allele that is in a site's list but not in the tree
@@ -1631,8 +1631,8 @@ class TestPerSiteAlleles:
         tables = tskit.Tree.generate_balanced(2, span=4).tree_sequence.dump_tables()
         add_mutations(tables, [(1, "A", [(0, "C")]), (2, "A", [])])
         ts = finalise(tables)
-        tts = tsls.TreeSequence(ts, alleles=[["A", "C", "G"], ["A", "T"]])
-        am = tsls.Hmm(tts)
+        index = tsls.Index(ts, alleles=[["A", "C", "G"], ["A", "T"]])
+        am = tsls.Hmm(index)
         match = am.viterbi(np.array([2, 1], dtype=np.int8), 1e-3, 1e-3)
         assert list(match.matched_haplotype) == [0, 0]
         with pytest.raises(ValueError, match="Haplotype allele"):
@@ -1678,13 +1678,13 @@ class TestPerSiteAlleles:
     def test_errors(self, alleles, match):
         ts = single_tree_ts()
         with pytest.raises(ValueError, match=match):
-            tsls.TreeSequence(ts, alleles=alleles)
+            tsls.Index(ts, alleles=alleles)
 
     def test_too_many_alleles(self):
         ts = single_tree_ts()
         alleles = [[f"x{k}" for k in range(127)] + ["G", "T"]] * ts.num_sites
         with pytest.raises(ValueError, match="Too many"):
-            tsls.TreeSequence(ts, alleles=alleles)
+            tsls.Index(ts, alleles=alleles)
 
 
 def test_match_outside_window_is_missing():
@@ -1815,11 +1815,11 @@ def test_parameters_change(name, sparse):
     # the runs before it: one Hmm gives the same results as a new Hmm for
     # every run.
     ts = EXAMPLES[name]()
-    tts = tsls.TreeSequence(ts, alleles=ALLELES)
+    index = tsls.Index(ts, alleles=ALLELES)
     A, present, _ = dense.node_states(ts, ALLELES)
     m = ts.num_sites
     kwargs = dict(sparse=sparse, extended_checks=True)
-    am = tsls.Hmm(tts, **kwargs)
+    am = tsls.Hmm(index, **kwargs)
     H = queries(ts, A, present)
     for j, (rho, mu, thresholds) in enumerate(rate_parameters(m)):
         h = H[j % len(H)]
@@ -1827,7 +1827,7 @@ def test_parameters_change(name, sparse):
             key: value for key, value in thresholds.items() if key != "prune_threshold"
         }
         results = []
-        for hmm in [am, tsls.Hmm(tts, **kwargs)]:
+        for hmm in [am, tsls.Hmm(index, **kwargs)]:
             match = hmm.viterbi(h, rho, mu, **thresholds)
             vm = hmm.viterbi_matrix(h, rho, mu, **thresholds)
             fm = hmm.forward_matrix(h, rho, mu, **matrix_thresholds)

@@ -42,7 +42,7 @@ class Case:
             self.alleles = json.load(f)["alleles"]
         with np.load(case_dir / "case.npz") as data:
             self.data = dict(data)
-        self.reference = tsls.TreeSequence(self.ts, alleles=self.alleles)
+        self.reference = tsls.Index(self.ts, alleles=self.alleles)
 
     @property
     def num_queries(self):

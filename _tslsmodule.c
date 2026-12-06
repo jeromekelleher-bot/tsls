@@ -26,12 +26,12 @@ typedef struct {
     PyObject_HEAD
     tsk_treeseq_t *tree_sequence;
     tsls_index_t *index;
-} TreeSequence;
+} Index;
 
 typedef struct {
     PyObject_HEAD
     tsls_hmm_t *hmm;
-    TreeSequence *tree_sequence;
+    Index *index;
 } Hmm;
 
 static void
@@ -56,27 +56,28 @@ handle_library_error(int err)
 }
 
 /*===================================================================
- * TreeSequence
+ * Index
  *===================================================================
  */
 
-/* A minimal tree sequence type, built from a LightweightTableCollection,
- * with the index the HMM needs (for the specified alleles), which can be
- * shared between HMMs (including in different threads). */
+/* The read-only data the HMM needs from a tree sequence: a tsk_treeseq_t
+ * built from a LightweightTableCollection, and its tsls_index_t for the
+ * specified alleles. It can be shared between HMMs (including in different
+ * threads). */
 
 static int
-TreeSequence_check_state(TreeSequence *self)
+Index_check_state(Index *self)
 {
     int ret = 0;
     if (self->tree_sequence == NULL || self->index == NULL) {
-        PyErr_SetString(PyExc_SystemError, "TreeSequence not initialised");
+        PyErr_SetString(PyExc_SystemError, "Index not initialised");
         ret = -1;
     }
     return ret;
 }
 
 static void
-TreeSequence_dealloc(TreeSequence *self)
+Index_dealloc(Index *self)
 {
     if (self->index != NULL) {
         tsls_index_free(self->index);
@@ -95,7 +96,7 @@ TreeSequence_dealloc(TreeSequence *self)
  * of each site: alleles is the concatenation of the sites' lists of alleles
  * (strings), and num_alleles the number of alleles in each site's list. */
 static int
-TreeSequence_init(TreeSequence *self, PyObject *args, PyObject *kwds)
+Index_init(Index *self, PyObject *args, PyObject *kwds)
 {
     int ret = -1;
     int err;
@@ -196,9 +197,9 @@ out:
 }
 
 static PyObject *
-TreeSequence_get_num_nodes(TreeSequence *self, void *closure)
+Index_get_num_nodes(Index *self, void *closure)
 {
-    if (TreeSequence_check_state(self) != 0) {
+    if (Index_check_state(self) != 0) {
         return NULL;
     }
     return Py_BuildValue(
@@ -206,9 +207,9 @@ TreeSequence_get_num_nodes(TreeSequence *self, void *closure)
 }
 
 static PyObject *
-TreeSequence_get_num_sites(TreeSequence *self, void *closure)
+Index_get_num_sites(Index *self, void *closure)
 {
-    if (TreeSequence_check_state(self) != 0) {
+    if (Index_check_state(self) != 0) {
         return NULL;
     }
     return Py_BuildValue(
@@ -216,14 +217,14 @@ TreeSequence_get_num_sites(TreeSequence *self, void *closure)
 }
 
 static PyObject *
-TreeSequence_get_num_alleles(TreeSequence *self, void *closure)
+Index_get_num_alleles(Index *self, void *closure)
 {
     PyArrayObject *array = NULL;
     npy_intp dims[1];
     int64_t *data;
     tsk_size_t j;
 
-    if (TreeSequence_check_state(self) != 0) {
+    if (Index_check_state(self) != 0) {
         goto out;
     }
     dims[0] = (npy_intp) self->index->num_sites;
@@ -239,24 +240,24 @@ out:
     return (PyObject *) array;
 }
 
-static PyGetSetDef TreeSequence_getsetters[] = {
-    { "num_nodes", (getter) TreeSequence_get_num_nodes, NULL, "The number of nodes" },
-    { "num_sites", (getter) TreeSequence_get_num_sites, NULL, "The number of sites" },
-    { "num_alleles", (getter) TreeSequence_get_num_alleles, NULL,
+static PyGetSetDef Index_getsetters[] = {
+    { "num_nodes", (getter) Index_get_num_nodes, NULL, "The number of nodes" },
+    { "num_sites", (getter) Index_get_num_sites, NULL, "The number of sites" },
+    { "num_alleles", (getter) Index_get_num_alleles, NULL,
         "The number of alleles at each site" },
     { NULL } /* Sentinel */
 };
 
-static PyTypeObject TreeSequenceType = {
+static PyTypeObject IndexType = {
     // clang-format off
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "_tsls.TreeSequence",
-    .tp_basicsize = sizeof(TreeSequence),
-    .tp_dealloc = (destructor) TreeSequence_dealloc,
+    .tp_name = "_tsls.Index",
+    .tp_basicsize = sizeof(Index),
+    .tp_dealloc = (destructor) Index_dealloc,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "TreeSequence objects",
-    .tp_getset = TreeSequence_getsetters,
-    .tp_init = (initproc) TreeSequence_init,
+    .tp_doc = "Index objects",
+    .tp_getset = Index_getsetters,
+    .tp_init = (initproc) Index_init,
     .tp_new = PyType_GenericNew,
     // clang-format on
 };
@@ -285,7 +286,7 @@ Hmm_dealloc(Hmm *self)
         PyMem_Free(self->hmm);
         self->hmm = NULL;
     }
-    Py_XDECREF(self->tree_sequence);
+    Py_XDECREF(self->index);
     Py_TYPE(self)->tp_free((PyObject *) self);
 }
 
@@ -298,21 +299,20 @@ Hmm_init(Hmm *self, PyObject *args, PyObject *kwds)
     int count_distinct = 0;
     int sparse = 1;
     int index_min_sites = 16;
-    static char *kwlist[] = { "tree_sequence", "extended_checks", "count_distinct",
-        "sparse", "index_min_sites", NULL };
-    TreeSequence *tree_sequence = NULL;
+    static char *kwlist[] = { "index", "extended_checks", "count_distinct", "sparse",
+        "index_min_sites", NULL };
+    Index *index = NULL;
     int flags = 0;
 
     self->hmm = NULL;
-    self->tree_sequence = NULL;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!|iiii", kwlist, &TreeSequenceType,
-            &tree_sequence, &extended_checks, &count_distinct, &sparse,
-            &index_min_sites)) {
+    self->index = NULL;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!|iiii", kwlist, &IndexType, &index,
+            &extended_checks, &count_distinct, &sparse, &index_min_sites)) {
         goto out;
     }
-    self->tree_sequence = tree_sequence;
-    Py_INCREF(self->tree_sequence);
-    if (TreeSequence_check_state(self->tree_sequence) != 0) {
+    self->index = index;
+    Py_INCREF(self->index);
+    if (Index_check_state(self->index) != 0) {
         goto out;
     }
 
@@ -330,7 +330,7 @@ Hmm_init(Hmm *self, PyObject *args, PyObject *kwds)
     if (!sparse) {
         flags |= TSLS_DISABLE_SPARSE;
     }
-    err = tsls_hmm_alloc(self->hmm, self->tree_sequence->index, flags);
+    err = tsls_hmm_alloc(self->hmm, self->index->index, flags);
     if (err != 0) {
         handle_library_error(err);
         goto out;
@@ -943,13 +943,13 @@ init_tsls(void)
 
     register_lwt_class(module);
 
-    /* TreeSequence type */
-    TreeSequenceType.tp_new = PyType_GenericNew;
-    if (PyType_Ready(&TreeSequenceType) < 0) {
+    /* Index type */
+    IndexType.tp_new = PyType_GenericNew;
+    if (PyType_Ready(&IndexType) < 0) {
         INITERROR;
     }
-    Py_INCREF(&TreeSequenceType);
-    PyModule_AddObject(module, "TreeSequence", (PyObject *) &TreeSequenceType);
+    Py_INCREF(&IndexType);
+    PyModule_AddObject(module, "Index", (PyObject *) &IndexType);
 
     /* Hmm type */
     HmmType.tp_new = PyType_GenericNew;
