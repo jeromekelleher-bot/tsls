@@ -34,12 +34,13 @@ uv run pytest -n 4
 through `_tsls`, without the classes in `tsls`. It runs every line of the
 module apart from failures to allocate memory or to set up the module, and
 the handling of a library error that is not one of those the library
-returns. To see the coverage:
+returns. The "Python-C tests" job reports the coverage to Codecov with the
+`c-python` flag. To see it:
 
 ```bash
-CFLAGS="--coverage -O0" uv run python setup.py build_ext --inplace --force
+CFLAGS=--coverage uv run python setup.py build_ext --inplace --force
 uv run pytest tests/test_python_c.py
-uvx gcovr -r . --object-directory build -f _tslsmodule.c
+uvx gcovr -f _tslsmodule.c
 ```
 
 Then rebuild the extension without the coverage, as above.

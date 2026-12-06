@@ -2449,6 +2449,7 @@ dev = [
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
     { name = "ruff" },
+    { name = "setuptools" },
     { name = "sphinx-book-theme" },
     { name = "sphinx-issues" },
     { name = "twine" },
@@ -2476,6 +2477,7 @@ test = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
+    { name = "setuptools" },
 ]
 wheels = [
     { name = "cibuildwheel" },
@@ -2497,6 +2499,7 @@ dev = [
     { name = "pytest-cov" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "ruff", specifier = "==0.15.1" },
+    { name = "setuptools" },
     { name = "sphinx-book-theme" },
     { name = "sphinx-issues" },
     { name = "twine" },
@@ -2524,6 +2527,7 @@ test = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
+    { name = "setuptools" },
 ]
 wheels = [{ name = "cibuildwheel" }]
 

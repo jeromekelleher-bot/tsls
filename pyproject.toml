@@ -53,6 +53,8 @@ Changelog = "https://tskit.dev/tsls/docs/stable/CHANGELOG.html"
 
 [dependency-groups]
 test = [
+    # To build the C module with coverage, for the Python-C tests
+    "setuptools",
     "msprime",
     "pytest",
     "pytest-cov",
