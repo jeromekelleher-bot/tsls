@@ -1061,6 +1061,16 @@ class TestModule:
     Tests for the contents of the module.
     """
 
+    def test_contents(self):
+        names = {name for name in dir(_tsls) if not name.startswith("__")}
+        assert names == {
+            "Hmm",
+            "Index",
+            "LibraryError",
+            "MISSING_DATA",
+            "MatchImpossible",
+        }
+
     def test_missing_data(self):
         assert isinstance(_tsls.MISSING_DATA, int)
         assert _tsls.MISSING_DATA == -1

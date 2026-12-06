@@ -988,7 +988,11 @@ init_tsls(void)
     /* Initialise numpy */
     import_array();
 
-    register_lwt_class(module);
+    /* tskit_lwt_interface.h is included for its parsing of the dictionary
+     * encoding of the tables. Its LightweightTableCollection class is not
+     * part of this module: the reference stops the compiler from warning
+     * that the function which adds it is not used. */
+    (void) register_lwt_class;
 
     /* Index type */
     IndexType.tp_new = PyType_GenericNew;
