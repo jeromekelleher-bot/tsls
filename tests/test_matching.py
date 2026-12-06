@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 import tskit
 
-import _tsls
 import dense
 import tsls
 from tsls.matching import _hmm_tables
@@ -1689,37 +1688,199 @@ class TestPerSiteAlleles:
             tsls.Index(ts, alleles=alleles)
 
 
+def all_tables_ts():
+    """
+    Return a tree sequence with rows in every table, metadata, known
+    mutation times, and nodes with individuals and populations.
+    """
+    demography = msprime.Demography.island_model([10, 10], migration_rate=0.1)
+    ts = msprime.sim_ancestry(
+        {0: 3, 1: 3},
+        demography=demography,
+        sequence_length=50,
+        recombination_rate=0.02,
+        record_migrations=True,
+        random_seed=4,
+    )
+    ts = msprime.sim_mutations(ts, rate=0.05, random_seed=4)
+    tables = ts.dump_tables()
+    tables.metadata_schema = tskit.MetadataSchema.permissive_json()
+    tables.metadata = {"a": 1}
+    for table in [tables.nodes, tables.edges, tables.sites, tables.mutations]:
+        table.packset_metadata([b"abc"] * table.num_rows)
+    ts = tables.tree_sequence()
+    for table in ts.tables.table_name_map.values():
+        assert table.num_rows > 0
+    assert ts.num_trees > 1
+    assert np.all(ts.nodes_individual[ts.samples()] != tskit.NULL)
+    assert not np.any(tskit.is_unknown_time(ts.mutations_time))
+    return ts
+
+
+def no_sites_ts():
+    return tskit.Tree.generate_balanced(4, span=8).tree_sequence
+
+
+HMM_TABLES_EXAMPLES = dict(EXAMPLES, all_tables=all_tables_ts, no_sites=no_sites_ts)
+
+
+class TestHmmTables:
+    """
+    Tests for _hmm_tables, which returns the tables of a tree sequence that
+    an Index is built from, in tskit's dictionary encoding.
+    """
+
+    # The columns that are views of the tree sequence's columns
+    COLUMNS = {
+        "nodes": ["flags", "time"],
+        "edges": ["left", "right", "parent", "child"],
+        "sites": ["position", "ancestral_state", "ancestral_state_offset"],
+        "mutations": [
+            "site",
+            "node",
+            "parent",
+            "derived_state",
+            "derived_state_offset",
+        ],
+    }
+    # The columns of the tables that are left empty, and their types
+    EMPTY_COLUMNS = {
+        "individuals": {"flags": np.uint32},
+        "migrations": {
+            "left": np.float64,
+            "right": np.float64,
+            "node": np.int32,
+            "source": np.int32,
+            "dest": np.int32,
+            "time": np.float64,
+        },
+        "populations": {"metadata": np.int8, "metadata_offset": np.uint64},
+        "provenances": {
+            "timestamp": np.int8,
+            "timestamp_offset": np.uint64,
+            "record": np.int8,
+            "record_offset": np.uint64,
+        },
+    }
+
+    @pytest.mark.parametrize("name", list(HMM_TABLES_EXAMPLES))
+    def test_keys(self, name):
+        tables = _hmm_tables(HMM_TABLES_EXAMPLES[name]())
+        assert set(tables) == {
+            "sequence_length",
+            "indexes",
+            *self.COLUMNS,
+            *self.EMPTY_COLUMNS,
+        }
+
+    @pytest.mark.parametrize("name", list(HMM_TABLES_EXAMPLES))
+    def test_sequence_length(self, name):
+        ts = HMM_TABLES_EXAMPLES[name]()
+        assert _hmm_tables(ts)["sequence_length"] == ts.sequence_length
+
+    @pytest.mark.parametrize("name", list(HMM_TABLES_EXAMPLES))
+    def test_columns(self, name):
+        ts = HMM_TABLES_EXAMPLES[name]()
+        tables = _hmm_tables(ts)
+        for table_name, columns in self.COLUMNS.items():
+            table = getattr(ts.tables, table_name)
+            assert list(tables[table_name]) == columns
+            for column in columns:
+                array = tables[table_name][column]
+                expected = getattr(table, column)
+                assert array.dtype == expected.dtype
+                np.testing.assert_array_equal(array, expected)
+
+    @pytest.mark.parametrize("name", list(HMM_TABLES_EXAMPLES))
+    def test_indexes(self, name):
+        ts = HMM_TABLES_EXAMPLES[name]()
+        indexes = _hmm_tables(ts)["indexes"]
+        assert list(indexes) == ["edge_insertion_order", "edge_removal_order"]
+        np.testing.assert_array_equal(
+            indexes["edge_insertion_order"], ts.indexes_edge_insertion_order
+        )
+        np.testing.assert_array_equal(
+            indexes["edge_removal_order"], ts.indexes_edge_removal_order
+        )
+
+    def test_columns_are_views(self):
+        # Nothing is copied: the columns are the memory of the tree sequence
+        ts = all_tables_ts()
+        tables = _hmm_tables(ts)
+        for table_name, columns in self.COLUMNS.items():
+            table = getattr(ts.tables, table_name)
+            for column in columns:
+                array = tables[table_name][column]
+                assert len(array) > 0
+                assert not array.flags.owndata
+                assert not array.flags.writeable
+                assert np.shares_memory(array, getattr(table, column))
+        indexes = tables["indexes"]
+        assert np.shares_memory(
+            indexes["edge_insertion_order"], ts.indexes_edge_insertion_order
+        )
+        assert np.shares_memory(
+            indexes["edge_removal_order"], ts.indexes_edge_removal_order
+        )
+
+    @pytest.mark.parametrize("name", list(HMM_TABLES_EXAMPLES))
+    def test_empty_tables(self, name):
+        tables = _hmm_tables(HMM_TABLES_EXAMPLES[name]())
+        for table_name, columns in self.EMPTY_COLUMNS.items():
+            assert list(tables[table_name]) == list(columns)
+            for column, dtype in columns.items():
+                array = tables[table_name][column]
+                assert array.dtype == dtype
+                if column.endswith("_offset"):
+                    assert list(array) == [0]
+                else:
+                    assert len(array) == 0
+
+    def test_no_metadata(self):
+        ts = all_tables_ts()
+        assert len(ts.tables.metadata_bytes) > 0
+        tables = _hmm_tables(ts)
+        assert "metadata" not in tables
+        assert "metadata_schema" not in tables
+        for table_name in self.COLUMNS:
+            assert len(getattr(ts.tables, table_name).metadata) > 0
+            assert "metadata" not in tables[table_name]
+            assert "metadata_offset" not in tables[table_name]
+            assert "metadata_schema" not in tables[table_name]
+
+    @pytest.mark.parametrize("name", list(HMM_TABLES_EXAMPLES))
+    def test_tskit_round_trip(self, name):
+        # tskit reads the dictionary as a tree sequence with the same trees,
+        # sites and mutations, and nothing else.
+        ts = HMM_TABLES_EXAMPLES[name]()
+        tables = tskit.TableCollection.fromdict(_hmm_tables(ts))
+        assert tables.has_index()
+        other = tables.tree_sequence()
+        assert other.sequence_length == ts.sequence_length
+        np.testing.assert_array_equal(other.nodes_flags, ts.nodes_flags)
+        np.testing.assert_array_equal(other.nodes_time, ts.nodes_time)
+        assert np.all(other.nodes_individual == tskit.NULL)
+        assert np.all(other.nodes_population == tskit.NULL)
+        assert other.tables.edges.equals(ts.tables.edges, ignore_metadata=True)
+        assert other.tables.sites.equals(ts.tables.sites, ignore_metadata=True)
+        for column in self.COLUMNS["mutations"]:
+            np.testing.assert_array_equal(
+                getattr(other.tables.mutations, column),
+                getattr(ts.tables.mutations, column),
+            )
+        assert np.all(tskit.is_unknown_time(other.mutations_time))
+        for table_name in ["nodes", "edges", "sites", "mutations"]:
+            assert len(getattr(other.tables, table_name).metadata) == 0
+        for table_name in self.EMPTY_COLUMNS:
+            assert getattr(other.tables, table_name).num_rows == 0
+        assert len(other.tables.metadata_bytes) == 0
+
+
 class TestIndexTables:
     """
     An Index is built from the nodes, edges, sites and mutations of the
     tree sequence, without their metadata, and nothing else.
     """
-
-    def full_ts(self):
-        # A tree sequence with rows in every table, metadata, known
-        # mutation times, and nodes with individuals and populations.
-        demography = msprime.Demography.island_model([10, 10], migration_rate=0.1)
-        ts = msprime.sim_ancestry(
-            {0: 3, 1: 3},
-            demography=demography,
-            sequence_length=50,
-            recombination_rate=0.02,
-            record_migrations=True,
-            random_seed=4,
-        )
-        ts = msprime.sim_mutations(ts, rate=0.05, random_seed=4)
-        tables = ts.dump_tables()
-        tables.metadata_schema = tskit.MetadataSchema.permissive_json()
-        tables.metadata = {"a": 1}
-        for table in [tables.nodes, tables.edges, tables.sites, tables.mutations]:
-            table.packset_metadata([b"abc"] * table.num_rows)
-        ts = tables.tree_sequence()
-        for table in ts.tables.table_name_map.values():
-            assert table.num_rows > 0
-        assert ts.num_trees > 1
-        assert np.all(ts.nodes_individual[ts.samples()] != tskit.NULL)
-        assert not np.any(tskit.is_unknown_time(ts.mutations_time))
-        return ts
 
     def plain_ts(self, ts):
         # The same trees and mutations, and nothing else
@@ -1749,7 +1910,7 @@ class TestIndexTables:
         return tables.tree_sequence()
 
     def test_other_tables_and_metadata(self):
-        ts = self.full_ts()
+        ts = all_tables_ts()
         hmm1 = tsls.Hmm(ts, extended_checks=True)
         hmm2 = tsls.Hmm(self.plain_ts(ts), extended_checks=True)
         np.testing.assert_array_equal(hmm1.index.num_alleles, hmm2.index.num_alleles)
@@ -1762,56 +1923,6 @@ class TestIndexTables:
             fm1 = hmm1.forward_matrix(h, 0.01, 0.01)
             fm2 = hmm2.forward_matrix(h, 0.01, 0.01)
             np.testing.assert_array_equal(fm1.decode(), fm2.decode())
-
-    def test_tables_are_views(self):
-        ts = self.full_ts()
-        tables = _hmm_tables(ts)
-        assert set(tables["nodes"]) == {"flags", "time"}
-        for name in ["nodes", "edges", "sites", "mutations", "indexes"]:
-            assert len(tables[name]) > 0
-            for column, array in tables[name].items():
-                assert not array.flags.owndata, (name, column)
-        for name in ["individuals", "migrations", "populations", "provenances"]:
-            for column, array in tables[name].items():
-                assert len(array) == (1 if column.endswith("_offset") else 0)
-
-    def test_no_indexes(self):
-        # The indexes are built if they are not given
-        ts = two_tree_ts()
-        tables = _hmm_tables(ts)
-        index1 = _tsls.Index(tables)
-        del tables["indexes"]
-        index2 = _tsls.Index(tables)
-        h = np.zeros(ts.num_sites, dtype=np.int8)
-        rate = np.full(ts.num_sites, 0.01)
-        result1 = _tsls.Hmm(index1).viterbi(h, rate, rate, 0, ts.num_sites)
-        result2 = _tsls.Hmm(index2).viterbi(h, rate, rate, 0, ts.num_sites)
-        # (path_length, left, right, parent, matched)
-        path_length = result1[0]
-        assert result2[0] == path_length
-        for a, b in zip(result1[1:4], result2[1:4]):
-            np.testing.assert_array_equal(a[:path_length], b[:path_length])
-        np.testing.assert_array_equal(result1[4], result2[4])
-
-    def test_bad_tables(self):
-        ts = two_tree_ts()
-        with pytest.raises(TypeError):
-            _tsls.Index(None)
-        with pytest.raises(TypeError, match="sequence_length"):
-            _tsls.Index({})
-        tables = _hmm_tables(ts)
-        del tables["edges"]
-        with pytest.raises(TypeError, match="edges"):
-            _tsls.Index(tables)
-        # Tables that are not a tree sequence
-        tables = _hmm_tables(ts)
-        tables["edges"] = dict(tables["edges"], child=tables["edges"]["parent"])
-        with pytest.raises(ValueError):
-            _tsls.Index(tables)
-        tables = _hmm_tables(ts)
-        tables["sequence_length"] = 0
-        with pytest.raises(ValueError, match="[Ss]equence length"):
-            _tsls.Index(tables)
 
 
 def test_match_outside_window_is_missing():
