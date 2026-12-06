@@ -1,0 +1,28 @@
+# The Python-C tests report every file that the extension module is built
+# from, which includes the tskit C library.
+ignore:
+  - "lib/tests/"
+  - "git-submodules/**/*"
+
+codecov:
+  require_ci_to_pass: false
+
+comment:
+  layout: "header, diff, flags, components"  # show component info in the PR comment
+
+component_management:
+  individual_components:
+    - component_id: python_code
+      name: Python API
+      paths:
+        - tsls/*.py
+
+    - component_id: python_c_code
+      name: Python C interface
+      paths:
+        - _tslsmodule.c
+
+    - component_id: c_code
+      name: C library
+      paths:
+        - lib

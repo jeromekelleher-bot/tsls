@@ -8,7 +8,7 @@ prune verification
 prune lib/subprojects
 prune lib/tests
 exclude lib/meson.build
-exclude .clang-format .gitignore .gitmodules prek.toml uv.lock
+exclude .clang-format .gitignore .gitmodules codecov.yml prek.toml uv.lock
 
 include README.md
 include CHANGELOG.md
