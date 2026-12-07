@@ -84,7 +84,7 @@ def viterbi(index, h):
     Return the (left, right, parent, matched) tuple for the Viterbi path
     of the haplotype in a new Hmm for the index.
     """
-    m = index.num_sites
+    m = len(index.num_alleles)
     rate = np.full(m, 0.01)
     result = _tsls.Hmm(index).viterbi(np.array(h, dtype=np.int8), rate, rate, 0, m)
     path_length, left, right, parent, matched = result[:5]
@@ -92,8 +92,6 @@ def viterbi(index, h):
 
 
 def assert_indexes_equal(index1, index2):
-    assert index1.num_nodes == index2.num_nodes
-    assert index1.num_sites == index2.num_sites
     np.testing.assert_array_equal(index1.num_alleles, index2.num_alleles)
     for h in [[0, 0, 0], [1, 1, 0], [0, 2, 0], [0, 0, 1]]:
         for a, b in zip(viterbi(index1, h), viterbi(index2, h)):
@@ -108,8 +106,6 @@ class TestIndex:
     def test_properties(self):
         ts = example_ts()
         index = _tsls.Index(tables_dict(ts))
-        assert index.num_nodes == ts.num_nodes
-        assert index.num_sites == ts.num_sites
         num_alleles = index.num_alleles
         assert num_alleles.dtype == np.int64
         assert list(num_alleles) == [2, 3, 2]
@@ -247,14 +243,10 @@ class TestIndex:
         with pytest.raises(ValueError):
             index.__init__(tables)
         with pytest.raises(SystemError, match="not initialised"):
-            _ = index.num_nodes
+            _ = index.num_alleles
 
     def test_uninitialised(self):
         index = _tsls.Index.__new__(_tsls.Index)
-        with pytest.raises(SystemError, match="not initialised"):
-            _ = index.num_nodes
-        with pytest.raises(SystemError, match="not initialised"):
-            _ = index.num_sites
         with pytest.raises(SystemError, match="not initialised"):
             _ = index.num_alleles
         with pytest.raises(SystemError, match="not initialised"):
@@ -1111,7 +1103,7 @@ class TestModule:
         ts = example_ts()
         index = Index(ts)
         assert index.ts is ts
-        assert index.num_sites == NUM_SITES
+        assert len(index.num_alleles) == NUM_SITES
         hmm = Hmm(index)
         assert hmm.index is index
         result = hmm.viterbi(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)

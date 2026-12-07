@@ -221,26 +221,6 @@ out:
 }
 
 static PyObject *
-Index_get_num_nodes(Index *self, void *closure)
-{
-    if (Index_check_state(self) != 0) {
-        return NULL;
-    }
-    return Py_BuildValue(
-        "n", (Py_ssize_t) tsk_treeseq_get_num_nodes(self->tree_sequence));
-}
-
-static PyObject *
-Index_get_num_sites(Index *self, void *closure)
-{
-    if (Index_check_state(self) != 0) {
-        return NULL;
-    }
-    return Py_BuildValue(
-        "n", (Py_ssize_t) tsk_treeseq_get_num_sites(self->tree_sequence));
-}
-
-static PyObject *
 Index_get_num_alleles(Index *self, void *closure)
 {
     PyArrayObject *array = NULL;
@@ -265,8 +245,6 @@ out:
 }
 
 static PyGetSetDef Index_getsetters[] = {
-    { "num_nodes", (getter) Index_get_num_nodes, NULL, "The number of nodes" },
-    { "num_sites", (getter) Index_get_num_sites, NULL, "The number of sites" },
     { "num_alleles", (getter) Index_get_num_alleles, NULL,
         "The number of alleles at each site" },
     { NULL } /* Sentinel */
