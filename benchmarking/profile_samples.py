@@ -60,7 +60,7 @@ def main(genetic_map, mu, query_ids, missing, repeats, index_min_sites):
             kwargs = {}
             if index_min_sites is not None:
                 kwargs["index_min_sites"] = index_min_sites
-            hmm = tsls.Hmm(reference, **kwargs)
+            hmm = tsls.Hmm._with_options(reference, **kwargs)
             before = time.perf_counter()
             match = hmm.viterbi(h, r, mu_array, start, end)
             seconds = time.perf_counter() - before
