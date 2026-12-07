@@ -61,7 +61,8 @@ Relative to continuous copying, a transition requiring recombination has
 weight $q_j=(r_j/n)/(1-r_j+r_j/n)$. Relative to a match with $m_j>0$, a
 mismatch has weight $e_j=\mu_j/m_j$. {func}`tsls.path_threshold` uses
 these ratios to choose a prune threshold for a given budget of mismatches
-and switches. Count a return after a gap as a switch.
+and switches. Count a return after a gap as a switch. {ref}`sec_pruning`
+works through an example.
 
 When all ratios are at most one, a path's product of ratios can only
 decrease as it extends. The product of the $k$ smallest mismatch ratios
