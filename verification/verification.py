@@ -198,7 +198,7 @@ def make_matcher(
     if not weight_by_n:
         rho = n_weighted_rho(rho, ts.num_nodes)
     return Matcher(
-        tsls.Hmm(index, count_distinct=count_distinct),
+        tsls.Hmm._with_options(index, count_distinct=count_distinct),
         rho,
         mu,
         likelihood_threshold=likelihood_threshold,

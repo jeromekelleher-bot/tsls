@@ -396,7 +396,7 @@ class TestHmmWithRecombinationRate:
 
     def viterbi(self, recombination, mismatch):
         ts, _, _ = self.reference_ts()
-        hmm = tsls.Hmm(ts)
+        hmm = tsls.Hmm(tsls.Index(ts))
         h = np.array([1, 1, 1], dtype=np.int8)
         match = hmm.viterbi(h, recombination, mismatch)
         return match.left[::-1], match.parent[::-1], match.matched_haplotype
@@ -429,7 +429,7 @@ class TestHmmWithRecombinationRate:
         tables = ts.dump_tables()
         tables.mutations.add_row(site=1, node=b, derived_state="T")
         tables.sort()
-        hmm = tsls.Hmm(tables.tree_sequence())
+        hmm = tsls.Hmm(tsls.Index(tables.tree_sequence()))
         h = np.array([1, 1, 1], dtype=np.int8)
         match = hmm.viterbi(h, r, 1e-20)
         assert list(match.parent[::-1]) == [a, b]

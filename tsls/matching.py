@@ -453,64 +453,63 @@ class Hmm(_tsls.Hmm):
     Both pruning thresholds default to zero. See :ref:`sec_likelihood_model`
     for the effect on results.
 
-    Reuse an Hmm across runs in one thread. For concurrent runs, share a
+    Reuse an Hmm across runs in one thread. For concurrent runs, share the
     :class:`tsls.Index` and create one Hmm per thread, or use
     :class:`tsls.MatchingManager`.
 
-    :param ts: The tree sequence to match against: a
-        :class:`tskit.TreeSequence`, or a :class:`tsls.Index` to share one
-        between HMMs.
-    :param alleles: The alleles, as in :class:`tsls.Index`. This can only
-        be given with a :class:`tskit.TreeSequence`.
-    :param bool sparse: *For tuning and tests; may change.* If False,
-        Viterbi processes every site in full.
-    :param int index_min_sites: *For tuning and tests; may change.* Viterbi
-        processes sites sparsely in trees with at least this many sites
-        left. The default is 16.
-    :param bool count_distinct: *For tuning and tests; may change.* Record
-        the mean number of distinct values per site in Viterbi, in
-        ``mean_num_distinct_values``.
-    :param bool extended_checks: *For tests.* Check the internal state as
-        the algorithms run, which is slow.
+    :param tsls.Index index: The index of the tree sequence to match
+        against.
 
     The attributes of an Hmm are:
 
-    - ``ts``: the :class:`tskit.TreeSequence`.
     - ``index``: the :class:`tsls.Index`.
     - ``total_memory``: the memory held for the Viterbi traceback, in bytes.
       This grows to what the largest run needed, and is kept for the runs
       after it. The rest of the working memory is not counted: it is in
       proportion to the number of nodes, and does not change.
-    - ``mean_traceback_size``: the number of nodes with a value of their
-      own at a site in the last Viterbi run, averaged over all the sites of
-      the tree sequence.
     """
 
-    def __init__(
-        self,
-        ts,
+    def __init__(self, index):
+        self._setup(index)
+
+    def _setup(self, index, **options):
+        if not isinstance(index, Index):
+            raise TypeError("index must be a tsls.Index")
+        self.index = index
+        super().__init__(index, **options)
+
+    @classmethod
+    def _with_options(
+        cls,
+        index,
         *,
-        alleles=None,
         sparse=True,
         index_min_sites=None,
         count_distinct=False,
         extended_checks=False,
     ):
-        index = ts
-        if not isinstance(ts, Index):
-            index = Index(ts, alleles=alleles)
-        elif alleles is not None:
-            raise ValueError("Specify alleles when making the tsls.Index")
-        kwargs = {
+        """
+        Return an Hmm for the index with the specified options, which are
+        for the tests and benchmarks of tsls and can change at any time:
+
+        - sparse: if False, Viterbi processes every site in full.
+        - index_min_sites: Viterbi processes sites sparsely in trees with
+          at least this many sites left. The default is 16.
+        - count_distinct: record the mean number of distinct values per
+          site in Viterbi, in mean_num_distinct_values.
+        - extended_checks: check the internal state as the algorithms run,
+          which is slow.
+        """
+        options = {
             "extended_checks": extended_checks,
             "count_distinct": count_distinct,
             "sparse": sparse,
         }
         if index_min_sites is not None:
-            kwargs["index_min_sites"] = index_min_sites
-        self.index = index
-        self.ts = index.ts
-        super().__init__(index, **kwargs)
+            options["index_min_sites"] = index_min_sites
+        hmm = cls.__new__(cls)
+        hmm._setup(index, **options)
+        return hmm
 
     def _viterbi_match(self, result, start, end):
         """
@@ -520,7 +519,7 @@ class Hmm(_tsls.Hmm):
         path_len, left, right, parent, matched = result[:5]
         matrix = None
         if len(result) > 5:
-            matrix = CompressedMatrix(self.ts, *result[5])
+            matrix = CompressedMatrix(self.index.ts, *result[5])
         statistics = {name: getattr(self, name) for name in _VITERBI_STATISTICS}
         return ViterbiMatch(
             left[:path_len],
@@ -564,11 +563,11 @@ class Hmm(_tsls.Hmm):
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
         """
         if end is None:
-            end = self.ts.num_sites
+            end = self.index.ts.num_sites
         result = super().viterbi(
             h,
-            _site_rate(recombination, self.ts.num_sites),
-            _site_rate(mismatch, self.ts.num_sites),
+            _site_rate(recombination, self.index.ts.num_sites),
+            _site_rate(mismatch, self.index.ts.num_sites),
             start,
             end,
             **_thresholds(
@@ -610,11 +609,11 @@ class Hmm(_tsls.Hmm):
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
         """
         if end is None:
-            end = self.ts.num_sites
+            end = self.index.ts.num_sites
         result = super().viterbi_matrix(
             h,
-            _site_rate(recombination, self.ts.num_sites),
-            _site_rate(mismatch, self.ts.num_sites),
+            _site_rate(recombination, self.index.ts.num_sites),
+            _site_rate(mismatch, self.index.ts.num_sites),
             start,
             end,
             **_thresholds(
@@ -648,14 +647,14 @@ class Hmm(_tsls.Hmm):
         """
         arrays = super().forward_matrix(
             h,
-            _site_rate(recombination, self.ts.num_sites),
-            _site_rate(mismatch, self.ts.num_sites),
+            _site_rate(recombination, self.index.ts.num_sites),
+            _site_rate(mismatch, self.index.ts.num_sites),
             **_thresholds(
                 likelihood_threshold=likelihood_threshold,
                 relative_prune_threshold=relative_prune_threshold,
             ),
         )
-        return CompressedMatrix(self.ts, *arrays)
+        return CompressedMatrix(self.index.ts, *arrays)
 
     def backward_matrix(
         self,
@@ -685,15 +684,15 @@ class Hmm(_tsls.Hmm):
         """
         arrays = super().backward_matrix(
             h,
-            _site_rate(recombination, self.ts.num_sites),
-            _site_rate(mismatch, self.ts.num_sites),
+            _site_rate(recombination, self.index.ts.num_sites),
+            _site_rate(mismatch, self.index.ts.num_sites),
             normalisation_factor,
             **_thresholds(
                 likelihood_threshold=likelihood_threshold,
                 relative_prune_threshold=relative_prune_threshold,
             ),
         )
-        return CompressedMatrix(self.ts, *arrays)
+        return CompressedMatrix(self.index.ts, *arrays)
 
 
 class MatchingManager:

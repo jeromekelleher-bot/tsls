@@ -165,7 +165,7 @@ class Matcher:
             )
 
     def make_hmm(self, **kwargs):
-        return tsls.Hmm(self.reference, **kwargs)
+        return tsls.Hmm._with_options(self.reference, **kwargs)
 
     def viterbi(self, hmm, h, start=0, end=None):
         """

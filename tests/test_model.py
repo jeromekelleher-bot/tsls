@@ -108,7 +108,7 @@ class TestConversions:
         A, present, _ = dense.node_states(ts, ALLELES)
         results = []
         for alleles, mu in [(ALLELES[:4], mu4), (ALLELES, mu5)]:
-            hmm = tsls.Hmm(ts, alleles=alleles)
+            hmm = tsls.Hmm(tsls.Index(ts, alleles=alleles))
             paths = []
             posteriors = []
             for h in queries(ts, A, present):
@@ -197,7 +197,9 @@ class TestModelEquivalence:
         q_a = np.full(m, q)
         mu = np.full(m, 0.02)
         r = tsls.recombination_probability(q_a, ts.num_nodes)
-        am = tsls.Hmm(ts, alleles=ALLELES, extended_checks=True)
+        am = tsls.Hmm._with_options(
+            tsls.Index(ts, alleles=ALLELES), extended_checks=True
+        )
         for h in queries(ts, A, present):
             match = am.viterbi(h, r, mu)
             path = path_by_site(ts, match.left, match.right, match.parent)
@@ -227,7 +229,9 @@ def test_viterbi_values_are_odds(name, rho, mu):
 
 class TestPruneThreshold:
     def run(self, ts, h, rho, mu, threshold, sparse=True):
-        am = tsls.Hmm(ts, alleles=ALLELES, extended_checks=True, sparse=sparse)
+        am = tsls.Hmm._with_options(
+            tsls.Index(ts, alleles=ALLELES), extended_checks=True, sparse=sparse
+        )
         match = am.viterbi(h, rho, mu, prune_threshold=threshold)
         path = path_by_site(ts, match.left, match.right, match.parent)
         return path, match.matched_haplotype, match
@@ -328,7 +332,7 @@ class TestPruneThreshold:
         mu = np.full(m, 0.01)
         for h in noisy_queries(ts, A, present, 0):
             path1, match1, _ = self.run(ts, h, rho, mu, 0)
-            am = tsls.Hmm(ts, alleles=ALLELES)
+            am = tsls.Hmm(tsls.Index(ts, alleles=ALLELES))
             match2 = am.viterbi(h, rho, mu)
             path2 = path_by_site(ts, match2.left, match2.right, match2.parent)
             np.testing.assert_array_equal(path1, path2)
@@ -337,7 +341,7 @@ class TestPruneThreshold:
     @pytest.mark.parametrize("threshold", [-0.1, 1.1, np.nan])
     def test_bad_threshold(self, threshold):
         ts = EXAMPLES["single_tree"]()
-        am = tsls.Hmm(ts, alleles=ALLELES)
+        am = tsls.Hmm(tsls.Index(ts, alleles=ALLELES))
         h = np.zeros(ts.num_sites, dtype=np.int8)
         with pytest.raises(ValueError, match="prune threshold"):
             am.viterbi(h, 0.01, 0.01, prune_threshold=threshold)
