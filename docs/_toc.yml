@@ -5,6 +5,7 @@ parts:
   chapters:
   - file: installation
   - file: tutorial
+  - file: pruning
   - file: likelihood_model
   - file: python-api
 - caption: Miscellaneous
