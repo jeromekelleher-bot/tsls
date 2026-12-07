@@ -29,9 +29,7 @@
 
 ```{eval-rst}
 .. autoclass:: tsls.CompressedMatrix
-    :members: log_likelihood, get_site, decode, dump
-
-.. autofunction:: tsls.load_compressed_matrix
+    :members: log_likelihood, get_site, decode
 ```
 
 ## Recombination probabilities

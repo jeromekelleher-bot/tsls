@@ -235,27 +235,6 @@ class CompressedMatrix:
         self.values = values
         self.flags = flags
 
-    def dump(self, path):
-        """
-        Save the matrix to a ``.npz`` file, which
-        :func:`tsls.load_compressed_matrix` loads given the same tree
-        sequence. The contents of the file are experimental, and files may
-        not be readable by later versions of tsls.
-
-        :param path: The path of the file.
-        """
-        arrays = {
-            "normalisation_factor": self.normalisation_factor,
-            "offsets": self.offsets,
-            "nodes": self.nodes,
-            "values": self.values,
-            "sites_position": self.ts.sites_position,
-            "num_nodes": np.array(self.ts.num_nodes),
-        }
-        if self.flags is not None:
-            arrays["flags"] = self.flags
-        np.savez_compressed(path, **arrays)
-
     @property
     def num_sites(self):
         return len(self.normalisation_factor)
@@ -318,31 +297,6 @@ class CompressedMatrix:
                     unset = unset[np.isnan(value[unset])]
                 D[site.id] = np.where(in_tree[nodes], value[nodes], 0)
         return D
-
-
-def load_compressed_matrix(path, ts):
-    """
-    Load a matrix that :meth:`tsls.CompressedMatrix.dump` saved.
-
-    :param path: The path of the file.
-    :param tskit.TreeSequence ts: The tree sequence the matrix was computed
-        on.
-    :return: The :class:`tsls.CompressedMatrix`.
-    :raises ValueError: If node count or site positions differ.
-    """
-    with np.load(path) as data:
-        if int(data["num_nodes"]) != ts.num_nodes or not np.array_equal(
-            data["sites_position"], ts.sites_position
-        ):
-            raise ValueError("Compressed matrix does not match the tree sequence")
-        return CompressedMatrix(
-            ts,
-            data["normalisation_factor"],
-            data["offsets"],
-            data["nodes"],
-            data["values"],
-            data["flags"] if "flags" in data else None,
-        )
 
 
 # The statistics of a Viterbi run that a ViterbiMatch copies from its Hmm.

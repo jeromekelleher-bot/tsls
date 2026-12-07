@@ -891,29 +891,6 @@ class TestViterbiMatrix:
         fm = am.forward_matrix(np.zeros(ts.num_sites, dtype=np.int8), 0.05, 0.02)
         assert fm.flags is None
 
-    @pytest.mark.parametrize("algorithm", ["viterbi", "forward"])
-    def test_dump_load(self, tmp_path, algorithm):
-        ts = two_tree_ts()
-        A, _, _ = dense.node_states(ts, ALLELES)
-        am = make_matcher(ts)
-        h = A[:, 1]
-        if algorithm == "viterbi":
-            cm = am.viterbi_matrix(h, 0.05, 0.02).matrix
-        else:
-            cm = am.forward_matrix(h, 0.05, 0.02)
-        path = tmp_path / "matrix.npz"
-        cm.dump(path)
-        loaded = tsls.load_compressed_matrix(path, ts)
-        for attr in ["normalisation_factor", "offsets", "nodes", "values"]:
-            np.testing.assert_array_equal(getattr(cm, attr), getattr(loaded, attr))
-        if algorithm == "viterbi":
-            np.testing.assert_array_equal(cm.flags, loaded.flags)
-        else:
-            assert loaded.flags is None
-        np.testing.assert_array_equal(cm.decode(), loaded.decode())
-        with pytest.raises(ValueError, match="does not match"):
-            tsls.load_compressed_matrix(path, single_tree_ts())
-
 
 def wright_fisher_ts(seed, *, num_trees_hint, population_size=15, generations=25):
     """
