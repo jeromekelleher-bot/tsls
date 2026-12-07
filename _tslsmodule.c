@@ -298,18 +298,14 @@ Hmm_init(Hmm *self, PyObject *args, PyObject *kwds)
     int ret = -1;
     int err;
     int extended_checks = 0;
-    int count_distinct = 0;
-    int sparse = 1;
-    int index_min_sites = 16;
-    static char *kwlist[] = { "index", "extended_checks", "count_distinct", "sparse",
-        "index_min_sites", NULL };
+    static char *kwlist[] = { "index", "extended_checks", NULL };
     Index *index = NULL;
     int flags = 0;
 
     self->hmm = NULL;
     self->index = NULL;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!|iiii", kwlist, &IndexType, &index,
-            &extended_checks, &count_distinct, &sparse, &index_min_sites)) {
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwds, "O!|i", kwlist, &IndexType, &index, &extended_checks)) {
         goto out;
     }
     self->index = index;
@@ -326,18 +322,7 @@ Hmm_init(Hmm *self, PyObject *args, PyObject *kwds)
     if (extended_checks) {
         flags |= TSLS_EXTENDED_CHECKS;
     }
-    if (count_distinct) {
-        flags |= TSLS_COUNT_DISTINCT;
-    }
-    if (!sparse) {
-        flags |= TSLS_DISABLE_SPARSE;
-    }
     err = tsls_hmm_alloc(self->hmm, self->index->index, flags);
-    if (err != 0) {
-        handle_library_error(err);
-        goto out;
-    }
-    err = tsls_hmm_set_index_min_sites(self->hmm, index_min_sites);
     if (err != 0) {
         handle_library_error(err);
         goto out;
@@ -472,8 +457,7 @@ out:
  * j are nodes[offsets[j]: offsets[j + 1]] and similarly for values. */
 static PyObject *
 Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *recombination,
-    PyObject *mismatch, PyObject *forward_norm, double likelihood_threshold,
-    double relative_prune_threshold)
+    PyObject *mismatch, PyObject *forward_norm)
 {
     int err;
     PyObject *ret = NULL;
@@ -512,9 +496,8 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *recombinatio
     }
     params.recombination_rate = PyArray_DATA(recombination_array);
     params.mismatch_rate = PyArray_DATA(mismatch_array);
-    params.likelihood_threshold = likelihood_threshold;
+    params.likelihood_threshold = DBL_MIN;
     params.prune_threshold = 0;
-    params.relative_prune_threshold = relative_prune_threshold;
     err = tsls_compressed_matrix_alloc(
         &cm, num_sites, 2 * (self->hmm->num_nodes + 1) * sizeof(double));
     cm_allocated = true;
@@ -552,7 +535,8 @@ out:
 
 /* Run the Viterbi algorithm, returning (path_length, left, right, parent,
  * matched_haplotype), followed, if with_matrix, by the compressed matrix of
- * normalised Viterbi values with flags. */
+ * normalised Viterbi values with flags. Storing the values processes every
+ * site in full, so only a run without them takes index_min_sites. */
 static PyObject *
 Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
 {
@@ -560,7 +544,9 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     PyObject *ret = NULL;
     PyObject *matrix = NULL;
     static char *kwlist[] = { "haplotype", "recombination", "mismatch", "start", "end",
-        "likelihood_threshold", "prune_threshold", "relative_prune_threshold", NULL };
+        "prune_threshold", "index_min_sites", NULL };
+    static char *matrix_kwlist[] = { "haplotype", "recombination", "mismatch", "start",
+        "end", "prune_threshold", NULL };
     PyObject *haplotype = NULL;
     PyObject *recombination = NULL;
     PyObject *mismatch = NULL;
@@ -576,6 +562,7 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     bool cm_allocated = false;
     size_t num_edges;
     int start, end;
+    int index_min_sites = TSLS_DEFAULT_INDEX_MIN_SITES;
     npy_intp dims[1];
     size_t num_sites;
 
@@ -584,11 +571,24 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     }
     params.likelihood_threshold = DBL_MIN;
     params.prune_threshold = 0;
-    params.relative_prune_threshold = 0;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|ddd", kwlist, &haplotype,
-            &recombination, &mismatch, &start, &end, &params.likelihood_threshold,
-            &params.prune_threshold, &params.relative_prune_threshold)) {
-        goto out;
+    if (with_matrix) {
+        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|d", matrix_kwlist,
+                &haplotype, &recombination, &mismatch, &start, &end,
+                &params.prune_threshold)) {
+            goto out;
+        }
+    } else {
+        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|di", kwlist, &haplotype,
+                &recombination, &mismatch, &start, &end, &params.prune_threshold,
+                &index_min_sites)) {
+            goto out;
+        }
+        /* Set for every run, so that it never carries over from the last */
+        err = tsls_hmm_set_index_min_sites(self->hmm, index_min_sites);
+        if (err != 0) {
+            handle_library_error(err);
+            goto out;
+        }
     }
     num_sites = self->hmm->num_sites;
     haplotype_array = Hmm_parse_haplotype(self, haplotype);
@@ -684,24 +684,19 @@ static PyObject *
 Hmm_forward_matrix(Hmm *self, PyObject *args, PyObject *kwds)
 {
     PyObject *ret = NULL;
-    static char *kwlist[] = { "haplotype", "recombination", "mismatch",
-        "likelihood_threshold", "relative_prune_threshold", NULL };
+    static char *kwlist[] = { "haplotype", "recombination", "mismatch", NULL };
     PyObject *haplotype = NULL;
     PyObject *recombination = NULL;
     PyObject *mismatch = NULL;
-    double likelihood_threshold = DBL_MIN;
-    double relative_prune_threshold = 0;
 
     if (Hmm_check_state(self) != 0) {
         goto out;
     }
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOO|dd", kwlist, &haplotype,
-            &recombination, &mismatch, &likelihood_threshold,
-            &relative_prune_threshold)) {
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwds, "OOO", kwlist, &haplotype, &recombination, &mismatch)) {
         goto out;
     }
-    ret = Hmm_run_compressed_matrix(self, haplotype, recombination, mismatch, NULL,
-        likelihood_threshold, relative_prune_threshold);
+    ret = Hmm_run_compressed_matrix(self, haplotype, recombination, mismatch, NULL);
 out:
     return ret;
 }
@@ -711,25 +706,21 @@ Hmm_backward_matrix(Hmm *self, PyObject *args, PyObject *kwds)
 {
     PyObject *ret = NULL;
     static char *kwlist[]
-        = { "haplotype", "recombination", "mismatch", "normalisation_factor",
-              "likelihood_threshold", "relative_prune_threshold", NULL };
+        = { "haplotype", "recombination", "mismatch", "normalisation_factor", NULL };
     PyObject *haplotype = NULL;
     PyObject *recombination = NULL;
     PyObject *mismatch = NULL;
     PyObject *forward_norm = NULL;
-    double likelihood_threshold = DBL_MIN;
-    double relative_prune_threshold = 0;
 
     if (Hmm_check_state(self) != 0) {
         goto out;
     }
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOO|dd", kwlist, &haplotype,
-            &recombination, &mismatch, &forward_norm, &likelihood_threshold,
-            &relative_prune_threshold)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOO", kwlist, &haplotype,
+            &recombination, &mismatch, &forward_norm)) {
         goto out;
     }
-    ret = Hmm_run_compressed_matrix(self, haplotype, recombination, mismatch,
-        forward_norm, likelihood_threshold, relative_prune_threshold);
+    ret = Hmm_run_compressed_matrix(
+        self, haplotype, recombination, mismatch, forward_norm);
 out:
     return ret;
 }
@@ -834,19 +825,6 @@ out:
 }
 
 static PyObject *
-Hmm_get_mean_num_distinct_values(Hmm *self, void *closure)
-{
-    PyObject *ret = NULL;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-    ret = Py_BuildValue("d", tsls_hmm_get_mean_num_distinct_values(self->hmm));
-out:
-    return ret;
-}
-
-static PyObject *
 Hmm_get_total_memory(Hmm *self, void *closure)
 {
     PyObject *ret = NULL;
@@ -882,9 +860,6 @@ static PyGetSetDef Hmm_getsetters[] = {
         "Viterbi run" },
     { "num_sparse_sites", (getter) Hmm_get_num_sparse_sites, NULL,
         "The number of sites processed sparsely in the last Viterbi run." },
-    { "mean_num_distinct_values", (getter) Hmm_get_mean_num_distinct_values, NULL,
-        "The mean number of distinct likelihood values per site in the last "
-        "Viterbi run (if count_distinct is set)." },
     { "total_memory", (getter) Hmm_get_total_memory, NULL,
         "The total amount of memory used by this HMM." },
     { NULL } /* Sentinel */

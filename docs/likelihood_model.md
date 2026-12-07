@@ -51,9 +51,12 @@ of its per-site normalisation factors. For a fully observed haplotype,
 this is the log probability of observing the haplotype **and** surviving
 through the last site. Backward uses the factors from the same forward
 run. The elementwise product of the decoded matrices gives the copying
-probabilities conditional on the observations and survival. These
-identities describe the recursions before numerical flooring or pruning,
-which can change the results.
+probabilities conditional on the observations and survival.
+
+After the values at a site are normalised, a value below the smallest
+positive normal double is set to it, so that no value underflows to zero.
+These identities describe the recursions before this flooring, which only
+changes values that small.
 
 ## Viterbi pruning
 

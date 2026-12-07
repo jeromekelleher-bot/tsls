@@ -395,7 +395,6 @@ STATISTICS = [
     "mean_num_updated",
     "mean_delta_size",
     "num_sparse_sites",
-    "mean_num_distinct_values",
     "total_memory",
 ]
 
@@ -451,39 +450,23 @@ class TestHmm:
         result = hmm.viterbi(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
         assert list(result[3][: result[0]]) == [1]
 
-    def test_unknown_keyword(self):
-        with pytest.raises(TypeError):
-            _tsls.Hmm(example_index(), num_threads=1)
-
     @pytest.mark.parametrize(
-        "name", ["extended_checks", "count_distinct", "sparse", "index_min_sites"]
+        "name", ["num_threads", "sparse", "count_distinct", "index_min_sites"]
     )
-    def test_bad_option_type(self, name):
+    def test_unknown_keyword(self, name):
+        with pytest.raises(TypeError):
+            _tsls.Hmm(example_index(), **{name: 1})
+
+    def test_bad_extended_checks_type(self):
         for bad_value in ["x", None, 1.5, []]:
             with pytest.raises(TypeError):
-                _tsls.Hmm(example_index(), **{name: bad_value})
+                _tsls.Hmm(example_index(), extended_checks=bad_value)
 
-    @pytest.mark.parametrize("index_min_sites", [0, -1, -(2**31)])
-    def test_bad_index_min_sites(self, index_min_sites):
-        with pytest.raises(ValueError, match="Bad parameter value"):
-            _tsls.Hmm(example_index(), index_min_sites=index_min_sites)
-
-    @pytest.mark.parametrize(
-        "options",
-        [
-            {"extended_checks": 1},
-            {"count_distinct": 1},
-            {"sparse": 0},
-            {"index_min_sites": 1},
-            {"index_min_sites": 2**31 - 1},
-            {"extended_checks": 1, "count_distinct": 1, "sparse": 0},
-            {"extended_checks": True, "count_distinct": False, "sparse": True},
-        ],
-    )
-    def test_options(self, options):
-        # The options make no difference to the paths in this example
+    @pytest.mark.parametrize("extended_checks", [0, 1, False, True])
+    def test_extended_checks(self, extended_checks):
+        # The checks make no difference to the paths
         index = example_index()
-        hmm = _tsls.Hmm(index, **options)
+        hmm = _tsls.Hmm(index, extended_checks=extended_checks)
         for node, h in NODE_HAPLOTYPES.items():
             path_length, left, right, parent, matched = hmm.viterbi(
                 haplotype(h), RATE, RATE, 0, NUM_SITES
@@ -609,18 +592,70 @@ class TestHmm:
     def test_viterbi_keywords(self, method):
         hmm = _tsls.Hmm(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
-        result = getattr(hmm, method)(
+        kwargs = dict(
             haplotype=h,
             recombination=RATE,
             mismatch=RATE,
             start=0,
             end=NUM_SITES,
-            likelihood_threshold=1e-200,
             prune_threshold=0.5,
-            relative_prune_threshold=0.5,
         )
+        if method == "viterbi":
+            kwargs["index_min_sites"] = 1
+        result = getattr(hmm, method)(**kwargs)
         assert list(result[3][: result[0]]) == [0]
         assert list(result[4]) == NODE_HAPLOTYPES[0]
+
+    def test_viterbi_matrix_no_index_min_sites(self):
+        # Storing the values processes every site in full
+        hmm = _tsls.Hmm(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        with pytest.raises(TypeError, match="index_min_sites"):
+            hmm.viterbi_matrix(h, RATE, RATE, 0, NUM_SITES, index_min_sites=1)
+        with pytest.raises(TypeError):
+            hmm.viterbi_matrix(h, RATE, RATE, 0, NUM_SITES, 0.5, 1)
+        result = hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, 0.5, 1)
+        assert list(result[3][: result[0]]) == [0]
+
+    @pytest.mark.parametrize("index_min_sites", [0, -1, -(2**31)])
+    def test_viterbi_bad_index_min_sites(self, index_min_sites):
+        hmm = _tsls.Hmm(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        with pytest.raises(ValueError, match="Bad parameter value"):
+            hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, index_min_sites=index_min_sites)
+        # The Hmm can still be used
+        result = hmm.viterbi(h, RATE, RATE, 0, NUM_SITES)
+        assert list(result[3][: result[0]]) == [0]
+
+    def test_viterbi_bad_index_min_sites_type(self):
+        hmm = _tsls.Hmm(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        for bad_value in ["x", None, 1.5, []]:
+            with pytest.raises(TypeError):
+                hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, index_min_sites=bad_value)
+        with pytest.raises(OverflowError):
+            hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, index_min_sites=2**31)
+
+    def test_viterbi_index_min_sites(self):
+        # A tree is numbered, and its sites can then be processed sparsely,
+        # if it has at least index_min_sites sites. The default is 16,
+        # whatever the run before used.
+        hmm = _tsls.Hmm(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        for index_min_sites, sparse in [
+            (1, True),
+            (None, False),
+            (NUM_SITES, True),
+            (NUM_SITES + 1, False),
+            (1, True),
+            (2**31 - 1, False),
+        ]:
+            kwargs = {}
+            if index_min_sites is not None:
+                kwargs["index_min_sites"] = index_min_sites
+            result = hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, **kwargs)
+            assert list(result[3][: result[0]]) == [0]
+            assert (hmm.num_sparse_sites > 0) == sparse
 
     @pytest.mark.parametrize("method", VITERBI_METHODS)
     def test_viterbi_missing_arguments(self, method):
@@ -664,33 +699,39 @@ class TestHmm:
             getattr(hmm, method)(h, RATE, RATE, 0, 2**31)
 
     @pytest.mark.parametrize("method", VITERBI_METHODS)
-    @pytest.mark.parametrize("name", ["prune_threshold", "relative_prune_threshold"])
-    def test_viterbi_bad_prune_threshold(self, method, name):
+    def test_viterbi_bad_prune_threshold(self, method):
         hmm = _tsls.Hmm(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
         for bad_value in [-0.1, 1.1, np.nan, np.inf, -np.inf]:
             with pytest.raises(ValueError, match="pruning"):
-                getattr(hmm, method)(h, RATE, RATE, 0, NUM_SITES, **{name: bad_value})
+                getattr(hmm, method)(
+                    h, RATE, RATE, 0, NUM_SITES, prune_threshold=bad_value
+                )
         for bad_value in [None, "0.5", [0.5]]:
             with pytest.raises(TypeError):
-                getattr(hmm, method)(h, RATE, RATE, 0, NUM_SITES, **{name: bad_value})
+                getattr(hmm, method)(
+                    h, RATE, RATE, 0, NUM_SITES, prune_threshold=bad_value
+                )
 
     @pytest.mark.parametrize("method", VITERBI_METHODS)
-    @pytest.mark.parametrize("name", ["prune_threshold", "relative_prune_threshold"])
-    def test_viterbi_prune_threshold_limits(self, method, name):
+    def test_viterbi_prune_threshold_limits(self, method):
         hmm = _tsls.Hmm(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
         for value in [0, 1]:
-            result = getattr(hmm, method)(h, RATE, RATE, 0, NUM_SITES, **{name: value})
+            result = getattr(hmm, method)(
+                h, RATE, RATE, 0, NUM_SITES, prune_threshold=value
+            )
             assert list(result[3][: result[0]]) == [0]
 
     @pytest.mark.parametrize("method", METHODS)
-    def test_bad_likelihood_threshold_type(self, method):
+    @pytest.mark.parametrize(
+        "name", ["likelihood_threshold", "relative_prune_threshold"]
+    )
+    def test_no_other_thresholds(self, method, name):
         hmm = _tsls.Hmm(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
-        for bad_value in [None, "0.5", [0.5]]:
-            with pytest.raises(TypeError):
-                run_method(hmm, method, h, likelihood_threshold=bad_value)
+        with pytest.raises(TypeError):
+            run_method(hmm, method, h, **{name: 0.5})
 
     @pytest.mark.parametrize("method", METHODS)
     @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
@@ -902,8 +943,6 @@ class TestHmm:
             haplotype=h,
             recombination=RATE,
             mismatch=RATE,
-            likelihood_threshold=1e-200,
-            relative_prune_threshold=0.5,
         )
         assert_compressed_matrix(result, with_flags=False)
 
@@ -915,8 +954,6 @@ class TestHmm:
             recombination=RATE,
             mismatch=RATE,
             normalisation_factor=np.ones(NUM_SITES),
-            likelihood_threshold=1e-200,
-            relative_prune_threshold=0.5,
         )
         assert_compressed_matrix(result, with_flags=False)
 
@@ -936,8 +973,8 @@ class TestHmm:
 
     @pytest.mark.parametrize("method", MATRIX_METHODS)
     def test_matrix_unknown_arguments(self, method):
-        # The matrices are for all the sites, and Viterbi's prune threshold
-        # is not an argument
+        # The matrices are for all the sites, and the options of Viterbi
+        # are not arguments
         hmm = _tsls.Hmm(example_index())
         h = haplotype(NODE_HAPLOTYPES[1])
         with pytest.raises(TypeError):
@@ -946,17 +983,18 @@ class TestHmm:
             run_method(hmm, method, h, end=NUM_SITES)
         with pytest.raises(TypeError):
             run_method(hmm, method, h, prune_threshold=0.5)
+        with pytest.raises(TypeError):
+            run_method(hmm, method, h, index_min_sites=1)
 
     @pytest.mark.parametrize("method", MATRIX_METHODS)
-    def test_matrix_bad_relative_prune_threshold(self, method):
+    def test_matrix_too_many_arguments(self, method):
         hmm = _tsls.Hmm(example_index())
         h = haplotype(NODE_HAPLOTYPES[1])
-        for bad_value in [-0.1, 1.1, np.nan, np.inf]:
-            with pytest.raises(ValueError, match="pruning"):
-                run_method(hmm, method, h, relative_prune_threshold=bad_value)
-        for bad_value in [None, "0.5", [0.5]]:
-            with pytest.raises(TypeError):
-                run_method(hmm, method, h, relative_prune_threshold=bad_value)
+        args = [h, RATE, RATE]
+        if method == "backward_matrix":
+            args.append(np.ones(NUM_SITES))
+        with pytest.raises(TypeError):
+            getattr(hmm, method)(*args, 0.5)
 
     @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
     def test_backward_matrix_normalisation_factor_size(self, size):
@@ -983,14 +1021,13 @@ class TestHmm:
                 hmm.backward_matrix(h, RATE, RATE, norm)
 
     def test_statistics(self):
-        hmm = _tsls.Hmm(example_index(), count_distinct=True)
+        hmm = _tsls.Hmm(example_index())
         hmm.viterbi(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
         for name in [
             "mean_traceback_size",
             "mean_num_values",
             "mean_num_updated",
             "mean_delta_size",
-            "mean_num_distinct_values",
         ]:
             value = getattr(hmm, name)
             assert isinstance(value, float), name
@@ -1000,16 +1037,6 @@ class TestHmm:
         assert hmm.mean_num_values <= hmm.max_num_values <= NUM_NODES
         assert 0 <= hmm.num_sparse_sites <= NUM_SITES
         assert hmm.total_memory > 0
-
-    def test_statistics_options(self):
-        h = haplotype(NODE_HAPLOTYPES[1])
-        hmm = _tsls.Hmm(example_index())
-        hmm.viterbi(h, RATE, RATE, 0, NUM_SITES)
-        # The distinct values are only counted with count_distinct
-        assert hmm.mean_num_distinct_values == 0
-        hmm = _tsls.Hmm(example_index(), sparse=False)
-        hmm.viterbi(h, RATE, RATE, 0, NUM_SITES)
-        assert hmm.num_sparse_sites == 0
 
     @pytest.mark.parametrize("name", STATISTICS)
     def test_statistics_read_only(self, name):

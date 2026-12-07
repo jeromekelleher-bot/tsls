@@ -75,7 +75,7 @@ def emission(A_site, h_site, mu, num_alleles):
     return np.where(match, 1 - (num_alleles - 1) * mu, mu)
 
 
-def forward(A, present, continuous, h, rho, mu, num_alleles, n, threshold=0):
+def forward(A, present, continuous, h, rho, mu, num_alleles, n):
     """
     Return the (F, c) tuple of normalised forward probabilities and
     normalisation factors. We start from the uniform distribution over the
@@ -93,12 +93,12 @@ def forward(A, present, continuous, h, rho, mu, num_alleles, n, threshold=0):
         )
         f = np.where(present[j], f, 0)
         c[j] = np.sum(f)
-        f = np.where(present[j], np.maximum(f / c[j], threshold), 0)
+        f = np.where(present[j], f / c[j], 0)
         F[j] = f
     return F, c
 
 
-def backward(A, present, continuous, h, rho, mu, num_alleles, n, c, threshold=0):
+def backward(A, present, continuous, h, rho, mu, num_alleles, n, c):
     """
     Return the backward probabilities, scaled by the forward normalisation
     factors c.
@@ -111,7 +111,7 @@ def backward(A, present, continuous, h, rho, mu, num_alleles, n, c, threshold=0)
         if j < m - 1:
             b = np.where(continuous[j + 1], b, 0)
             b = ((1 - rho[j + 1]) * b + rho[j + 1] * total / n) / c[j + 1]
-            b = np.where(present[j], np.maximum(b, threshold), 0)
+            b = np.where(present[j], b, 0)
         B[j] = b
         b = np.where(
             present[j],

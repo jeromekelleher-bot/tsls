@@ -57,12 +57,10 @@ See {ref}`sec_likelihood_model` for the model and pruning assumptions.
 
 .. autofunction:: tsls.path_threshold
 
-.. autofunction:: tsls.lossless_threshold
-
 .. py:data:: THRESHOLD_TOLERANCE
     :value: 1e-9
 
-    Default relative reduction applied by the pruning threshold helpers.
+    The default relative reduction that :func:`tsls.path_threshold` applies.
 ```
 
 ## Exceptions

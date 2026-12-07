@@ -72,10 +72,6 @@ about one recombination, with `weight_by_n=False`).
 
 ## Numerics and approximations (`Numerics`)
 
-- **`test_likelihood_threshold`** shows what the likelihood threshold costs
-  and gains: the loss in Viterbi path likelihood, the distance of the
-  posteriors from the exact ones, traceback size, time and threading
-  accuracy.
 - **`test_posterior_normalisation`** shows Σ_u F·B, which should be 1 at
   every site, and the forward log-likelihood per site, along sequences
   with up to about 10⁴ sites.

@@ -14,7 +14,6 @@ from .matching import (
 )
 from .model import (
     THRESHOLD_TOLERANCE,
-    lossless_threshold,
     mismatch_odds,
     mismatch_probability,
     path_threshold,
@@ -35,7 +34,6 @@ __all__ = [
     "MatchingManager",
     "ViterbiMatch",
     "__version__",
-    "lossless_threshold",
     "mismatch_odds",
     "mismatch_probability",
     "path_threshold",

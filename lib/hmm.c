@@ -818,7 +818,7 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int flags)
 
     memset(self, 0, sizeof(tsls_hmm_t));
     self->flags = flags;
-    self->index_min_sites = 16;
+    self->index_min_sites = TSLS_DEFAULT_INDEX_MIN_SITES;
     self->index = index;
     self->tree_sequence = index->tree_sequence;
     self->num_sites = index->num_sites;
@@ -951,9 +951,7 @@ tsls_hmm_set_params(tsls_hmm_t *self, const tsls_hmm_params_t *params)
 {
     int ret = 0;
 
-    if (!(params->prune_threshold >= 0 && params->prune_threshold <= 1)
-        || !(params->relative_prune_threshold >= 0
-             && params->relative_prune_threshold <= 1)) {
+    if (!(params->prune_threshold >= 0 && params->prune_threshold <= 1)) {
         ret = TSLS_ERR_BAD_PRUNING;
         goto out;
     }
@@ -970,7 +968,8 @@ tsls_hmm_clear_params(tsls_hmm_t *self)
 
 /* Number a tree for sparse sites (see tsls_hmm_number_tree) if at least
  * this many of its remaining sites could be sparse; 1 numbers every tree
- * with a site left after the first. For tuning and tests. */
+ * with a site left after the first, and a value larger than the number of
+ * sites numbers none, so that every site is processed in full. */
 int
 tsls_hmm_set_index_min_sites(tsls_hmm_t *self, int min_sites)
 {
@@ -983,75 +982,6 @@ tsls_hmm_set_index_min_sites(tsls_hmm_t *self, int min_sites)
     self->index_min_sites = min_sites;
 out:
     return ret;
-}
-
-static int
-cmp_double(const void *a, const void *b)
-{
-    const double x = *(const double *) a;
-    const double y = *(const double *) b;
-    return (x > y) - (x < y);
-}
-
-/* Copy the current Viterbi costs into values_tmp, sorted. */
-static void
-tsls_hmm_sort_values(tsls_hmm_t *self)
-{
-    int j;
-    tsk_id_t u;
-
-    for (j = 0; j < self->num_likelihood_nodes; j++) {
-        u = self->likelihood_nodes[j];
-        self->values_tmp[j] = self->likelihood[u].current;
-    }
-    qsort(self->values_tmp, (size_t) self->num_likelihood_nodes, sizeof(double),
-        cmp_double);
-}
-
-/* Apply relative pruning, giving pruned nodes the value
- * likelihood_threshold. The values must be normalised. */
-static void
-tsls_hmm_prune(tsls_hmm_t *self)
-{
-    tsls_likelihood_t *restrict L = self->likelihood;
-    const tsk_id_t *restrict L_nodes = self->likelihood_nodes;
-    const int num_likelihood_nodes = self->num_likelihood_nodes;
-    double max_L, cutoff;
-    int j;
-
-    if (self->params.relative_prune_threshold == 0 || num_likelihood_nodes == 0) {
-        return;
-    }
-    max_L = 0;
-    for (j = 0; j < num_likelihood_nodes; j++) {
-        max_L = TSK_MAX(max_L, L[L_nodes[j]].value);
-    }
-    cutoff = self->params.relative_prune_threshold * max_L;
-    for (j = 0; j < num_likelihood_nodes; j++) {
-        if (L[L_nodes[j]].value < cutoff) {
-            L[L_nodes[j]].value = self->params.likelihood_threshold;
-        }
-    }
-}
-
-/* Count the number of distinct likelihood values at this site. */
-static void
-tsls_hmm_count_distinct(tsls_hmm_t *self)
-{
-    int j;
-    size_t num_distinct;
-
-    if (!(self->flags & TSLS_COUNT_DISTINCT) || self->num_likelihood_nodes == 0) {
-        return;
-    }
-    tsls_hmm_sort_values(self);
-    num_distinct = 1;
-    for (j = 1; j < self->num_likelihood_nodes; j++) {
-        if (self->values_tmp[j] != self->values_tmp[j - 1]) {
-            num_distinct++;
-        }
-    }
-    self->total_distinct_values += num_distinct;
 }
 
 /* Clear all the walk caches (see tsls_node_t). The caches stay valid as
@@ -1881,7 +1811,6 @@ tsls_hmm_process_site_viterbi(tsls_hmm_t *self, const tsk_id_t site,
         }
         L[u].current = cost;
     }
-    tsls_hmm_count_distinct(self);
     /* Remove redundant nodes before storing the traceback, keeping those
      * whose recombination_required flag differs from the inherited one. */
     tsls_hmm_coalesce_listed_likelihoods(self);
@@ -1950,7 +1879,6 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
         L[u].value = TSK_MAX(
             L[u].value / normalisation_factor, self->params.likelihood_threshold);
     }
-    tsls_hmm_prune(self);
     *previous_total = tsls_hmm_total_likelihood(self);
     ret = tsls_compressed_matrix_store_site(
         output, site, normalisation_factor, self->num_likelihood_nodes, L_nodes, L);
@@ -2000,7 +1928,6 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
             L[u].value = TSK_MAX(
                 x / transition->normalisation_factor, self->params.likelihood_threshold);
         }
-        tsls_hmm_prune(self);
     }
     tsls_hmm_insert_mutation_likelihoods(self, site);
     ret = tsls_compressed_matrix_store_site(output, site,
@@ -2635,12 +2562,9 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     backward_transition_t transition;
     const double *restrict position = self->sites_position;
     const int direction = mode == MODE_BACKWARD ? TSK_DIR_REVERSE : TSK_DIR_FORWARD;
-    const double prune
-        = TSK_MAX(self->params.prune_threshold, self->params.relative_prune_threshold);
-    /* Values are exact at every site only if they are output or counted,
-     * or sparse processing is off */
-    const bool skip_dead
-        = output == NULL && !(self->flags & (TSLS_DISABLE_SPARSE | TSLS_COUNT_DISTINCT));
+    const double prune = self->params.prune_threshold;
+    /* Values are exact at every site only if they are output */
+    const bool skip_dead = output == NULL;
     tsk_id_t site, first_site;
     double previous_total = -1;
     bool valid, new_tree;
@@ -2945,7 +2869,6 @@ tsls_hmm_reset_traceback(tsls_hmm_t *self)
     }
     self->total_traceback_size = 0;
     self->total_delta_size = 0;
-    self->total_distinct_values = 0;
     self->num_sparse_sites = 0;
 out:
     return ret;
@@ -3071,15 +2994,6 @@ tsls_hmm_get_mean_delta_size(const tsls_hmm_t *self)
         return 0;
     }
     return (double) self->total_delta_size / (double) self->stats_num_sites;
-}
-
-double
-tsls_hmm_get_mean_num_distinct_values(tsls_hmm_t *self)
-{
-    if (self->num_sites == 0) {
-        return 0;
-    }
-    return (double) self->total_distinct_values / ((double) self->num_sites);
 }
 
 double

@@ -11,6 +11,7 @@ import tskit
 from test_matching import (
     ALLELES,
     EXAMPLES,
+    FULL,
     finalise,
     noisy_queries,
     path_by_site,
@@ -228,18 +229,20 @@ def test_viterbi_values_are_odds(name, rho, mu):
 
 
 class TestPruneThreshold:
-    def run(self, ts, h, rho, mu, threshold, sparse=True):
+    def run(self, ts, h, rho, mu, threshold, index_min_sites=None):
         am = tsls.Hmm._with_options(
-            tsls.Index(ts, alleles=ALLELES), extended_checks=True, sparse=sparse
+            tsls.Index(ts, alleles=ALLELES), extended_checks=True
         )
-        match = am.viterbi(h, rho, mu, prune_threshold=threshold)
+        match = am.viterbi(
+            h, rho, mu, prune_threshold=threshold, index_min_sites=index_min_sites
+        )
         path = path_by_site(ts, match.left, match.right, match.parent)
         return path, match.matched_haplotype, match
 
     @pytest.mark.parametrize("seed", range(6))
     @pytest.mark.parametrize("num_trees_hint", [0, 3])
-    @pytest.mark.parametrize("sparse", [True, False])
-    def test_path_threshold_is_exact(self, seed, num_trees_hint, sparse):
+    @pytest.mark.parametrize("index_min_sites", [None, FULL])
+    def test_path_threshold_is_exact(self, seed, num_trees_hint, index_min_sites):
         # The threshold for the numbers of mismatches and switches of an
         # optimal path finds an optimal path.
         ts = wright_fisher_ts(seed, num_trees_hint=num_trees_hint)
@@ -252,22 +255,22 @@ class TestPruneThreshold:
         for h in noisy_queries(ts, A, present, seed):
             args = (A, present, continuous, h, rho, mu, A_NUM, n)
             optimum = dense.viterbi_log_likelihood(*args)
-            path, match, _ = self.run(ts, h, rho, mu, 0, sparse)
+            path, match, _ = self.run(ts, h, rho, mu, 0, index_min_sites)
             _, k, s = path_log_odds(continuous, h, match, path, rho, mu, A_NUM, n)
             t = tsls.path_threshold(
                 k, mu, A_NUM, num_switches=s, recombination=rho, num_nodes=n
             )
-            path, match, result = self.run(ts, h, rho, mu, t, sparse)
+            path, match, result = self.run(ts, h, rho, mu, t, index_min_sites)
             num_sparse_sites += result.num_sparse_sites
             np.testing.assert_array_equal(match, A[np.arange(m), path])
             value = dense.path_log_likelihood(*args, path)
             assert value == pytest.approx(optimum, rel=1e-9)
-        if sparse and num_trees_hint == 0:
+        if index_min_sites is None and num_trees_hint == 0:
             assert num_sparse_sites > 0
 
     @pytest.mark.parametrize("seed", range(6))
-    @pytest.mark.parametrize("sparse", [True, False])
-    def test_certificate(self, seed, sparse):
+    @pytest.mark.parametrize("index_min_sites", [None, FULL])
+    def test_certificate(self, seed, index_min_sites):
         # Whatever the threshold, if the path found has odds of at least the
         # threshold, it is optimal.
         ts = wright_fisher_ts(seed, num_trees_hint=2)
@@ -282,7 +285,7 @@ class TestPruneThreshold:
             optimum = dense.viterbi_log_likelihood(*args)
             for k in range(6):
                 t = tsls.path_threshold(k, mu, A_NUM)
-                path, match, _ = self.run(ts, h, rho, mu, t, sparse)
+                path, match, _ = self.run(ts, h, rho, mu, t, index_min_sites)
                 log_odds, _, _ = path_log_odds(
                     continuous, h, match, path, rho, mu, A_NUM, n
                 )
@@ -293,8 +296,8 @@ class TestPruneThreshold:
         assert num_certified > 0
 
     @pytest.mark.parametrize("k", [1, 2, 3])
-    @pytest.mark.parametrize("sparse", [True, False])
-    def test_threshold_is_tight(self, k, sparse):
+    @pytest.mark.parametrize("index_min_sites", [None, FULL])
+    def test_threshold_is_tight(self, k, index_min_sites):
         # Node 0 mismatches at the first k sites, where node 1 matches, and
         # then matches at every site, where node 1 and the root mismatch. So
         # the optimal path copies node 0 throughout, and falls k mismatches
@@ -319,9 +322,9 @@ class TestPruneThreshold:
         rho = tsls.recombination_probability(np.full(m, e ** (k + 1)), n)
 
         t = tsls.path_threshold(k, mu, A_NUM)
-        path, match, _ = self.run(ts, h, rho, mu, t, sparse)
+        path, match, _ = self.run(ts, h, rho, mu, t, index_min_sites)
         assert list(path) == [0] * m
-        path, match, _ = self.run(ts, h, rho, mu, e**k * (1 + 1e-6), sparse)
+        path, match, _ = self.run(ts, h, rho, mu, e**k * (1 + 1e-6), index_min_sites)
         assert list(path) != [0] * m
 
     def test_zero_is_unpruned(self):

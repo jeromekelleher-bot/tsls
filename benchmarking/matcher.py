@@ -164,10 +164,10 @@ class Matcher:
                 mismatch_threshold, self.mismatch, site_num_alleles(ts, alleles)
             )
 
-    def make_hmm(self, **kwargs):
-        return tsls.Hmm._with_options(self.reference, **kwargs)
+    def make_hmm(self):
+        return tsls.Hmm(self.reference)
 
-    def viterbi(self, hmm, h, start=0, end=None):
+    def viterbi(self, hmm, h, start=0, end=None, index_min_sites=None):
         """
         Run Viterbi on the specified Hmm with the parameters of the model,
         and return the tsls.ViterbiMatch.
@@ -179,6 +179,7 @@ class Matcher:
             start,
             end,
             prune_threshold=self.prune_threshold,
+            index_min_sites=index_min_sites,
         )
 
     def match(self, h, start=0, end=None):
