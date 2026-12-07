@@ -9,53 +9,64 @@ import queue
 import threading
 
 import numpy as np
+import tskit
 
 import _tsls
 
 logger = logging.getLogger(__name__)
 
 
-def _site_alleles(alleles, num_sites):
+def _alleles_table(alleles, num_sites):
     """
-    Return the (alleles, num_alleles) tuple giving the specified alleles in
-    the form _tsls.Index takes them: the concatenation of each site's
-    list of alleles, and the number of alleles at each site. alleles is
-    either one list of alleles for every site, or a list of alleles for each
-    site, as a sequence of sequences or a 2D array, in which trailing empty
-    strings are padding.
+    Return the specified alleles as the table that a tsls.Index keeps: a
+    read-only 2D array of strings with a row for each site, in which
+    trailing empty strings are padding. alleles is either the alleles of
+    every site (1D) or this table (2D).
     """
-    per_site = isinstance(alleles, np.ndarray) and alleles.ndim == 2
-    if not per_site and not isinstance(alleles, np.ndarray):
-        alleles = list(alleles)
-        per_site = len(alleles) > 0 and not isinstance(alleles[0], str)
-    if not per_site:
-        alleles = [str(allele) for allele in alleles]
-        if len(set(alleles)) != len(alleles):
-            raise ValueError("Alleles must be unique")
-        num_alleles = np.full(num_sites, len(alleles), dtype=np.uint64)
-        return alleles * num_sites, num_alleles
-
-    if isinstance(alleles, np.ndarray):
-        table = alleles.astype(object)
-    else:
-        rows = [list(row) for row in alleles]
-        width = max((len(row) for row in rows), default=0)
-        table = np.full((len(rows), width), "", dtype=object)
-        for j, row in enumerate(rows):
-            table[j, : len(row)] = row
-    if table.shape[0] != num_sites:
+    table = np.array(alleles, dtype=object)
+    if table.ndim == 1 and all(isinstance(allele, str) for allele in table):
+        table = np.broadcast_to(table, (num_sites, len(table)))
+    elif table.ndim != 2:
+        raise ValueError(
+            "alleles must be strings: the alleles of every site (1D), or a "
+            "row of alleles for each site (2D)"
+        )
+    elif table.shape[0] != num_sites:
         raise ValueError(
             f"Per-site alleles must have one row for each of the {num_sites} sites"
         )
-    present = table != ""
-    if np.any(present[:, 1:] & ~present[:, :-1]):
-        raise ValueError(
-            "Empty strings in per-site alleles must come after all the alleles "
-            "of a site (they are padding)"
+    table.setflags(write=False)
+    return table
+
+
+def _tskit_alleles(ts):
+    """
+    Return the table of the alleles of each site of the tree sequence as
+    tskit numbers them, in the form that a tsls.Index keeps: the ancestral
+    state, then the derived states in order of their first appearance at
+    the site.
+    """
+    sites = ts.tables.sites
+    mutations = ts.tables.mutations
+    rows = [
+        [state]
+        for state in tskit.unpack_strings(
+            sites.ancestral_state, sites.ancestral_state_offset
         )
-    num_alleles = np.sum(present, axis=1).astype(np.uint64)
-    flat = [str(allele) for allele in table[present]]
-    return flat, num_alleles
+    ]
+    derived_states = tskit.unpack_strings(
+        mutations.derived_state, mutations.derived_state_offset
+    )
+    for site, state in zip(mutations.site.tolist(), derived_states):
+        if state not in rows[site]:
+            rows[site].append(state)
+    # Every site has at least two allele indices
+    width = max((len(row) for row in rows), default=0)
+    table = np.full((len(rows), max(width, 2)), "", dtype=object)
+    for j, row in enumerate(rows):
+        table[j, : len(row)] = row
+    table.setflags(write=False)
+    return table
 
 
 def _hmm_tables(ts):
@@ -134,21 +145,21 @@ class Index(_tsls.Index):
     By default the alleles are numbered at each site as tskit does: the
     ancestral state is 0 and derived states are numbered from 1 in order of
     their first appearance at the site. This default gives every site at
-    least two allele indices.
+    least two allele indices, so a site with one state has two.
 
     Otherwise, ``alleles`` gives the alleles, and every state is its index
-    in the list of alleles of its site. It is either:
+    among the alleles of its site. It is an array of strings, or anything
+    that numpy converts to one, and is either:
 
-    - one list of alleles (strings) for every site; or
-    - a list of alleles for each site, as a sequence of sequences or a 2D
-      array with one row for each site. Trailing empty strings in a row are
-      padding.
+    - 1D: the alleles of every site; or
+    - 2D: a row of alleles for each site. Trailing empty strings in a row
+      are padding.
 
-    The number of alleles at a site is then the length of its list, and a
+    The number of alleles at a site is then the number in its row, and a
     haplotype can have any of them at the site, whether or not they are in
-    the tree sequence there. Every ancestral and derived state must be in
-    its site's list, the alleles of a site must be unique, and a site can
-    have at most 127 alleles.
+    the tree sequence there. Every ancestral and derived state must be
+    among the alleles of its site, the alleles of a site must be unique, and
+    a site can have at most 127 alleles.
 
     :param tskit.TreeSequence ts: The tree sequence.
     :param alleles: The alleles, as described above. The default is to
@@ -157,7 +168,9 @@ class Index(_tsls.Index):
     The attributes of an Index are:
 
     - ``ts``: the :class:`tskit.TreeSequence`.
-    - ``alleles``: the ``alleles`` argument.
+    - ``alleles``: a read-only 2D array of strings with a row for each
+      site, padded with empty strings: ``alleles[j, a]`` is allele ``a`` of
+      site ``j``, whichever way the alleles were specified.
     - ``num_alleles``: an array of the number of alleles at each site,
       which sets the emission probabilities (see
       :func:`tsls.mismatch_odds`).
@@ -166,11 +179,27 @@ class Index(_tsls.Index):
     def __init__(self, ts, *, alleles=None):
         flat_alleles = None
         num_alleles = None
-        if alleles is not None:
-            flat_alleles, num_alleles = _site_alleles(alleles, ts.num_sites)
         self.ts = ts
-        self.alleles = alleles
+        self._alleles = None
+        if alleles is not None:
+            table = _alleles_table(alleles, ts.num_sites)
+            present = table != ""
+            if np.any(present[:, 1:] & ~present[:, :-1]):
+                raise ValueError(
+                    "Empty strings in alleles must come after all the alleles "
+                    "of a site (they are padding)"
+                )
+            flat_alleles = table[present].tolist()
+            num_alleles = np.sum(present, axis=1).astype(np.uint64)
+            self._alleles = table
         super().__init__(_hmm_tables(ts), alleles=flat_alleles, num_alleles=num_alleles)
+
+    @property
+    def alleles(self):
+        if self._alleles is None:
+            # With the default numbering the table is only made if it is used
+            self._alleles = _tskit_alleles(self.ts)
+        return self._alleles
 
 
 class CompressedMatrix:

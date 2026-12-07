@@ -1558,7 +1558,7 @@ def random_site_alleles(ts, seed):
 def padded(lists):
     """
     Return the per-site allele lists as a 2D array padded with "", as tsinfer
-    stores them.
+    stores them and tsls.Index takes them.
     """
     width = max(len(row) for row in lists) + 1
     table = np.full((len(lists), width), "", dtype=object)
@@ -1575,7 +1575,7 @@ class TestPerSiteAlleles:
         lists = random_site_alleles(ts, seed)
         num_alleles = np.array([len(row) for row in lists])
         A, present, continuous = dense.node_states(ts, lists)
-        index = tsls.Index(ts, alleles=lists)
+        index = tsls.Index(ts, alleles=padded(lists))
         np.testing.assert_array_equal(index.num_alleles, num_alleles)
         m = ts.num_sites
         n = ts.num_nodes
@@ -1603,16 +1603,18 @@ class TestPerSiteAlleles:
             np.testing.assert_allclose(bm.decode(), B, rtol=1e-12, atol=1e-300)
 
     def test_padded_array(self, example):
-        # A padded 2D array gives the same as the lists, and so does an
-        # array of fixed-width strings.
+        # An array of fixed-width strings and nested lists give the same as
+        # an array of Python strings.
         ts, _, _, _ = example
         lists = random_site_alleles(ts, 3)
+        table = padded(lists)
         m = ts.num_sites
         h = np.zeros(m, dtype=np.int8)
         results = []
-        for alleles in [lists, padded(lists), padded(lists).astype(str)]:
+        for alleles in [table, table.astype(str), table.tolist()]:
             index = tsls.Index(ts, alleles=alleles)
             np.testing.assert_array_equal(index.num_alleles, [len(r) for r in lists])
+            np.testing.assert_array_equal(index.alleles, table)
             fm = tsls.Hmm(index).forward_matrix(h, 0.01, 0.01)
             results.append(fm.log_likelihood)
         assert results[0] == results[1] == results[2]
@@ -1630,7 +1632,7 @@ class TestPerSiteAlleles:
         tables = tskit.Tree.generate_balanced(2, span=4).tree_sequence.dump_tables()
         add_mutations(tables, [(1, "A", [(0, "C")]), (2, "A", [])])
         ts = finalise(tables)
-        index = tsls.Index(ts, alleles=[["A", "C", "G"], ["A", "T"]])
+        index = tsls.Index(ts, alleles=padded([["A", "C", "G"], ["A", "T"]]))
         am = tsls.Hmm(index)
         match = am.viterbi(np.array([2, 1], dtype=np.int8), 1e-3, 1e-3)
         assert list(match.matched_haplotype) == [0, 0]
@@ -1677,13 +1679,149 @@ class TestPerSiteAlleles:
     def test_errors(self, alleles, match):
         ts = single_tree_ts()
         with pytest.raises(ValueError, match=match):
-            tsls.Index(ts, alleles=alleles)
+            tsls.Index(ts, alleles=padded(alleles))
 
     def test_too_many_alleles(self):
         ts = single_tree_ts()
         alleles = [[f"x{k}" for k in range(127)] + ["G", "T"]] * ts.num_sites
         with pytest.raises(ValueError, match="Too many"):
             tsls.Index(ts, alleles=alleles)
+
+
+def variant_alleles(ts):
+    """
+    Return the list of the alleles of each site as tskit numbers them.
+    """
+    return [list(v.alleles) for v in ts.variants(isolated_as_missing=False)]
+
+
+class TestAllelesTable:
+    """
+    The alleles of an Index are a table with a row for each site, whichever
+    way they were specified.
+    """
+
+    @pytest.mark.parametrize("convert", [list, tuple, np.array])
+    def test_one_list(self, example, convert):
+        ts, _, _, _ = example
+        index = tsls.Index(ts, alleles=convert(ALLELES))
+        assert index.alleles.shape == (ts.num_sites, len(ALLELES))
+        assert index.alleles.dtype == object
+        for row in index.alleles:
+            assert list(row) == ALLELES
+        assert list(index.num_alleles) == [len(ALLELES)] * ts.num_sites
+
+    def test_table(self, example):
+        ts, _, _, _ = example
+        table = padded(random_site_alleles(ts, 4))
+        index = tsls.Index(ts, alleles=table)
+        assert index.alleles.dtype == object
+        np.testing.assert_array_equal(index.alleles, table)
+        assert index.alleles is index.alleles
+
+    def test_table_is_copied(self):
+        ts = single_tree_ts()
+        table = padded(random_site_alleles(ts, 5))
+        expected = table.copy()
+        index = tsls.Index(ts, alleles=table)
+        table[:] = "X"
+        np.testing.assert_array_equal(index.alleles, expected)
+
+    @pytest.mark.parametrize("alleles", [None, ALLELES, "table"])
+    def test_read_only(self, alleles):
+        ts = single_tree_ts()
+        if alleles == "table":
+            alleles = padded(random_site_alleles(ts, 6))
+        index = tsls.Index(ts, alleles=alleles)
+        with pytest.raises(ValueError, match="read-only"):
+            index.alleles[0, 0] = "X"
+
+    @pytest.mark.parametrize("name", list(EXAMPLES))
+    def test_default(self, name):
+        # By default the alleles are those of tskit's variants
+        ts = EXAMPLES[name]()
+        index = tsls.Index(ts)
+        lists = variant_alleles(ts)
+        assert index.alleles.dtype == object
+        assert index.alleles.shape == (ts.num_sites, max(len(row) for row in lists))
+        for row, alleles, num_alleles in zip(index.alleles, lists, index.num_alleles):
+            assert num_alleles == max(len(alleles), 2)
+            assert list(row[: len(alleles)]) == alleles
+            assert np.all(row[len(alleles) :] == "")
+        assert index.alleles is index.alleles
+
+    def test_default_site_without_mutations(self):
+        # The site has two allele indices, and one allele
+        tables = tskit.Tree.generate_balanced(2, span=4).tree_sequence.dump_tables()
+        add_mutations(tables, [(1, "A", [(0, "C"), (1, "G")]), (2, "T", [])])
+        index = tsls.Index(finalise(tables))
+        assert index.alleles.tolist() == [["A", "C", "G"], ["T", "", ""]]
+        assert list(index.num_alleles) == [3, 2]
+
+    def test_default_no_mutations(self):
+        tables = tskit.Tree.generate_balanced(2, span=4).tree_sequence.dump_tables()
+        add_mutations(tables, [(1, "A", []), (2, "T", [])])
+        index = tsls.Index(finalise(tables))
+        assert index.alleles.tolist() == [["A", ""], ["T", ""]]
+        assert list(index.num_alleles) == [2, 2]
+
+    @pytest.mark.parametrize("alleles", [None, ALLELES])
+    def test_no_sites(self, alleles):
+        index = tsls.Index(no_sites_ts(), alleles=alleles)
+        assert index.alleles.shape == (0, 2 if alleles is None else len(ALLELES))
+        assert len(index.num_alleles) == 0
+
+    @pytest.mark.parametrize("alleles", [None, ALLELES])
+    def test_decode_genotypes(self, example, alleles):
+        # The table gives the states of tskit's genotypes, numbered in the
+        # same way as the Index.
+        ts, _, _, _ = example
+        index = tsls.Index(ts, alleles=alleles)
+        if alleles is not None:
+            alleles = tuple(alleles)
+        G = ts.genotype_matrix(alleles=alleles, isolated_as_missing=False)
+        states = np.array(
+            [
+                [v.alleles[g] for g in v.genotypes]
+                for v in ts.variants(isolated_as_missing=False)
+            ]
+        )
+        sites = np.arange(ts.num_sites)
+        for k in range(ts.num_samples):
+            decoded = index.alleles[sites, G[:, k]]
+            assert list(decoded) == list(states[:, k])
+
+    @pytest.mark.parametrize(
+        "alleles",
+        [
+            # A string is not a list of alleles
+            "ACGT",
+            # Lists of different lengths
+            [["A", "C"], ["A"], ["A", "C"], ["A", "C"]],
+            # Not strings
+            [0, 1],
+            [b"A", b"C"],
+            # More than two dimensions
+            [[["A", "C"]] * 2] * 4,
+            np.empty((4, 0, 2), dtype=object),
+        ],
+    )
+    def test_bad_alleles(self, alleles):
+        ts = single_tree_ts()
+        assert ts.num_sites == 4
+        with pytest.raises(ValueError, match="alleles must be strings"):
+            tsls.Index(ts, alleles=alleles)
+
+    def test_table_not_strings(self):
+        ts = single_tree_ts()
+        with pytest.raises(TypeError):
+            tsls.Index(ts, alleles=[[0, 1]] * ts.num_sites)
+
+    def test_num_alleles_does_not_change(self):
+        index = tsls.Index(single_tree_ts())
+        before = index.num_alleles
+        _ = index.alleles
+        np.testing.assert_array_equal(index.num_alleles, before)
 
 
 def all_tables_ts():
