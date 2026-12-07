@@ -307,7 +307,6 @@ _VITERBI_STATISTICS = [
     "mean_num_updated",
     "mean_delta_size",
     "num_sparse_sites",
-    "mean_num_distinct_values",
 ]
 
 
@@ -353,7 +352,6 @@ class ViterbiMatch:
         mean_num_updated=None,
         mean_delta_size=None,
         num_sparse_sites=None,
-        mean_num_distinct_values=None,
     ):
         self.left = left
         self.right = right
@@ -368,7 +366,6 @@ class ViterbiMatch:
         self.mean_num_updated = mean_num_updated
         self.mean_delta_size = mean_delta_size
         self.num_sparse_sites = num_sparse_sites
-        self.mean_num_distinct_values = mean_num_distinct_values
 
 
 def _site_rate(rate, num_sites):
@@ -381,14 +378,6 @@ def _site_rate(rate, num_sites):
     return rate
 
 
-def _thresholds(**kwargs):
-    """
-    Return the thresholds that were specified, leaving out the others so
-    that they take their default values.
-    """
-    return {key: value for key, value in kwargs.items() if value is not None}
-
-
 class Hmm(_tsls.Hmm):
     """
     The Li and Stephens HMM for matching haplotypes against a tree sequence,
@@ -399,13 +388,19 @@ class Hmm(_tsls.Hmm):
     mismatch can each be a scalar or an array with one entry per site. Mismatch
     gives the probability of each particular alternative allele.
 
-    Thresholds apply to one run. After normalisation, ``likelihood_threshold``
-    floors small values (default: the smallest positive normal float64).
-    In Viterbi, ``prune_threshold`` sets values below this fraction of the
-    best to the floor. The experimental ``relative_prune_threshold`` applies
-    the same cutoff relative to the site maximum in all three algorithms.
-    Both pruning thresholds default to zero. See :ref:`sec_likelihood_model`
-    for the effect on results.
+    The values of the nodes at a site are scaled, by the largest in Viterbi
+    and by their sum in the forward and backward algorithms. A value that
+    would be less than the smallest positive normal float64 is set to it,
+    so that no value underflows to zero.
+
+    Viterbi can be made faster with a ``prune_threshold``: at each site,
+    the nodes whose values are below it are no longer followed. A path
+    whose likelihood is at least the threshold times that of the best path
+    is never lost, so that the result is exact whenever the best path is
+    known to be that likely. :func:`tsls.path_threshold` gives the
+    threshold for a number of mismatches and switches. See
+    :ref:`sec_pruning` for a worked example, and
+    :ref:`sec_likelihood_model` for the details.
 
     Reuse an Hmm across runs in one thread. For concurrent runs, share the
     :class:`tsls.Index` and create one Hmm per thread, or use
@@ -437,32 +432,17 @@ class Hmm(_tsls.Hmm):
         cls,
         index,
         *,
-        sparse=True,
-        index_min_sites=None,
-        count_distinct=False,
         extended_checks=False,
     ):
         """
         Return an Hmm for the index with the specified options, which are
-        for the tests and benchmarks of tsls and can change at any time:
+        for the tests of tsls and can change at any time:
 
-        - sparse: if False, Viterbi processes every site in full.
-        - index_min_sites: Viterbi processes sites sparsely in trees with
-          at least this many sites left. The default is 16.
-        - count_distinct: record the mean number of distinct values per
-          site in Viterbi, in mean_num_distinct_values.
         - extended_checks: check the internal state as the algorithms run,
           which is slow.
         """
-        options = {
-            "extended_checks": extended_checks,
-            "count_distinct": count_distinct,
-            "sparse": sparse,
-        }
-        if index_min_sites is not None:
-            options["index_min_sites"] = index_min_sites
         hmm = cls.__new__(cls)
-        hmm._setup(index, **options)
+        hmm._setup(index, extended_checks=extended_checks)
         return hmm
 
     def _viterbi_match(self, result, start, end):
@@ -494,9 +474,8 @@ class Hmm(_tsls.Hmm):
         start=0,
         end=None,
         *,
-        likelihood_threshold=None,
         prune_threshold=None,
-        relative_prune_threshold=None,
+        index_min_sites=None,
     ):
         """
         Run the Viterbi algorithm on a haplotype over the sites
@@ -510,25 +489,34 @@ class Hmm(_tsls.Hmm):
         :param int start: The first site to match.
         :param int end: One past the last site to match. The default is the
             number of sites.
-        :param float likelihood_threshold: See :class:`tsls.Hmm`.
-        :param float prune_threshold: See :class:`tsls.Hmm`.
-        :param float relative_prune_threshold: See :class:`tsls.Hmm`.
+        :param float prune_threshold: Stop following the nodes whose values
+            are below this, as a fraction of the value of the best node at
+            the site. See :class:`tsls.Hmm`. The default is 0, which
+            follows every node.
+        :param int index_min_sites: Only for tuning how long a run takes:
+            the path that is returned is as likely whatever the value. A
+            site where few nodes change can be processed without visiting
+            the others, once the nodes of its tree have been numbered. A
+            tree is numbered if it has at least this many sites to match,
+            so 1 numbers every tree, and a number larger than the number
+            of sites numbers none. The default is 16.
         :return: The :class:`tsls.ViterbiMatch`.
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
         """
         if end is None:
             end = self.index.ts.num_sites
+        options = {}
+        if prune_threshold is not None:
+            options["prune_threshold"] = prune_threshold
+        if index_min_sites is not None:
+            options["index_min_sites"] = index_min_sites
         result = super().viterbi(
             h,
             _site_rate(recombination, self.index.ts.num_sites),
             _site_rate(mismatch, self.index.ts.num_sites),
             start,
             end,
-            **_thresholds(
-                likelihood_threshold=likelihood_threshold,
-                prune_threshold=prune_threshold,
-                relative_prune_threshold=relative_prune_threshold,
-            ),
+            **options,
         )
         return self._viterbi_match(result, start, end)
 
@@ -540,13 +528,12 @@ class Hmm(_tsls.Hmm):
         start=0,
         end=None,
         *,
-        likelihood_threshold=None,
         prune_threshold=None,
-        relative_prune_threshold=None,
     ):
         """
         Run the Viterbi algorithm as :meth:`viterbi` does, and also return
-        the values stored in the traceback.
+        the values stored in the traceback. Every site is processed in
+        full, so this is slower than :meth:`viterbi`.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
@@ -554,9 +541,7 @@ class Hmm(_tsls.Hmm):
         :param int start: The first site to match.
         :param int end: One past the last site to match. The default is the
             number of sites.
-        :param float likelihood_threshold: See :class:`tsls.Hmm`.
-        :param float prune_threshold: See :class:`tsls.Hmm`.
-        :param float relative_prune_threshold: See :class:`tsls.Hmm`.
+        :param float prune_threshold: As for :meth:`viterbi`.
         :return: The :class:`tsls.ViterbiMatch`, whose ``matrix`` is the
             :class:`tsls.CompressedMatrix` of the values stored in the
             traceback.
@@ -564,37 +549,26 @@ class Hmm(_tsls.Hmm):
         """
         if end is None:
             end = self.index.ts.num_sites
+        options = {}
+        if prune_threshold is not None:
+            options["prune_threshold"] = prune_threshold
         result = super().viterbi_matrix(
             h,
             _site_rate(recombination, self.index.ts.num_sites),
             _site_rate(mismatch, self.index.ts.num_sites),
             start,
             end,
-            **_thresholds(
-                likelihood_threshold=likelihood_threshold,
-                prune_threshold=prune_threshold,
-                relative_prune_threshold=relative_prune_threshold,
-            ),
+            **options,
         )
         return self._viterbi_match(result, start, end)
 
-    def forward_matrix(
-        self,
-        h,
-        recombination,
-        mismatch,
-        *,
-        likelihood_threshold=None,
-        relative_prune_threshold=None,
-    ):
+    def forward_matrix(self, h, recombination, mismatch):
         """
         Run the forward algorithm on a haplotype.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
         :param mismatch: The probability of each alternative allele at each site.
-        :param float likelihood_threshold: See :class:`tsls.Hmm`.
-        :param float relative_prune_threshold: See :class:`tsls.Hmm`.
         :return: The :class:`tsls.CompressedMatrix` of forward
             values, scaled at each site.
         :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
@@ -603,27 +577,15 @@ class Hmm(_tsls.Hmm):
             h,
             _site_rate(recombination, self.index.ts.num_sites),
             _site_rate(mismatch, self.index.ts.num_sites),
-            **_thresholds(
-                likelihood_threshold=likelihood_threshold,
-                relative_prune_threshold=relative_prune_threshold,
-            ),
         )
         return CompressedMatrix(self.index.ts, *arrays)
 
-    def backward_matrix(
-        self,
-        h,
-        recombination,
-        mismatch,
-        normalisation_factor,
-        *,
-        likelihood_threshold=None,
-        relative_prune_threshold=None,
-    ):
+    def backward_matrix(self, h, recombination, mismatch, normalisation_factor):
         """
         Run the backward algorithm on a haplotype, scaled by the
-        normalisation factors of its forward matrix. Their elementwise product gives the
-        node posteriors when flooring and pruning do not affect the values.
+        normalisation factors of its forward matrix. The product of the
+        two matrices gives the probability that each site was copied from
+        each node.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
@@ -631,8 +593,6 @@ class Hmm(_tsls.Hmm):
         :param normalisation_factor: The ``normalisation_factor`` array of
             the :class:`tsls.CompressedMatrix` that :meth:`forward_matrix`
             returned for the haplotype, with the same parameters.
-        :param float likelihood_threshold: See :class:`tsls.Hmm`.
-        :param float relative_prune_threshold: See :class:`tsls.Hmm`.
         :return: The :class:`tsls.CompressedMatrix` of backward
             probabilities.
         """
@@ -641,10 +601,6 @@ class Hmm(_tsls.Hmm):
             _site_rate(recombination, self.index.ts.num_sites),
             _site_rate(mismatch, self.index.ts.num_sites),
             normalisation_factor,
-            **_thresholds(
-                likelihood_threshold=likelihood_threshold,
-                relative_prune_threshold=relative_prune_threshold,
-            ),
         )
         return CompressedMatrix(self.index.ts, *arrays)
 

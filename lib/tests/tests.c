@@ -6,6 +6,7 @@
 #include "tsls.h"
 
 #include <float.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -214,7 +215,7 @@ test_forest_matching(void)
     tsk_id_t parent[4];
     size_t path_length, j, k, l;
     double total;
-    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0 };
 
     build_forest_ts(&ts, false);
     ret = index_init_acgt(&index, &ts);
@@ -313,7 +314,7 @@ test_bad_inputs(void)
     double left[4], right[4];
     tsk_id_t parent[4];
     size_t path_length;
-    tsls_hmm_params_t params = { rho, zero_mu, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho, zero_mu, DBL_MIN, 0 };
     tsls_hmm_params_t bad_params;
     double bad_thresholds[] = { -0.1, 1.1, NAN };
     size_t j;
@@ -338,15 +339,10 @@ test_bad_inputs(void)
     ret = tsls_hmm_backward(&hmm, &params, h, norm, &cm);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_NORMALISATION_FACTOR);
 
-    /* The prune thresholds are checked by each run */
+    /* The prune threshold is checked by each run */
     for (j = 0; j < sizeof(bad_thresholds) / sizeof(*bad_thresholds); j++) {
         bad_params = params;
         bad_params.prune_threshold = bad_thresholds[j];
-        ret = tsls_hmm_viterbi(
-            &hmm, &bad_params, 0, 4, h, match, &path_length, left, right, parent, NULL);
-        CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PRUNING);
-        bad_params = params;
-        bad_params.relative_prune_threshold = bad_thresholds[j];
         ret = tsls_hmm_viterbi(
             &hmm, &bad_params, 0, 4, h, match, &path_length, left, right, parent, NULL);
         CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PRUNING);
@@ -426,11 +422,11 @@ test_params_change(void)
     double high_rho[] = { 0.5, 0.5, 0.5, 0.5 };
     double low_mu[] = { 1e-6, 1e-6, 1e-3, 1e-6 };
     tsls_hmm_params_t params[] = {
-        { rho, mu, DBL_MIN, 0, 0 },
-        { high_rho, low_mu, 1e-20, 0, 0 },
-        { rho, low_mu, DBL_MIN, 0.5, 0 },
-        { high_rho, mu, DBL_MIN, 0, 0.5 },
-        { rho, mu, DBL_MIN, 0, 0 },
+        { rho, mu, DBL_MIN, 0 },
+        { high_rho, low_mu, 1e-20, 0 },
+        { rho, low_mu, DBL_MIN, 0.5 },
+        { high_rho, mu, DBL_MIN, 0.01 },
+        { rho, mu, DBL_MIN, 0 },
     };
     size_t j;
 
@@ -960,12 +956,14 @@ fixture_init(fixture_t *self)
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     dense_init(&self->dense, &self->ts);
     for (j = 0; j < NUM_HMMS; j++) {
-        ret = tsls_hmm_alloc(&self->hmm[j], &self->index,
-            TSLS_EXTENDED_CHECKS | (j == HMM_FULL ? TSLS_DISABLE_SPARSE : 0));
+        ret = tsls_hmm_alloc(&self->hmm[j], &self->index, TSLS_EXTENDED_CHECKS);
         CU_ASSERT_EQUAL_FATAL(ret, 0);
         self->num_sparse_sites[j] = 0;
     }
     ret = tsls_hmm_set_index_min_sites(&self->hmm[HMM_INDEXED], 1);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    /* No tree has this many sites, so every site is processed in full */
+    ret = tsls_hmm_set_index_min_sites(&self->hmm[HMM_FULL], INT_MAX);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
 }
 
@@ -1179,8 +1177,7 @@ check_viterbi(fixture_t *self, const tsls_hmm_params_t *params, const tsls_allel
 }
 
 /* Run the forward and backward algorithms and check the matrices against
- * the dense implementation, which has no relative pruning: with it, we only
- * check that the algorithms run. */
+ * the dense implementation. */
 static void
 check_forward_backward(
     fixture_t *self, const tsls_hmm_params_t *params, const tsls_allele_t *h)
@@ -1207,7 +1204,7 @@ check_forward_backward(
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     dense_forward(&self->dense, params, h, F, c);
     dense_backward(&self->dense, params, h, c, B);
-    for (j = 0; j < m && params->relative_prune_threshold == 0; j++) {
+    for (j = 0; j < m; j++) {
         CU_ASSERT(is_close(fm.normalisation_factor[j], c[j]));
         CU_ASSERT_EQUAL(bm.normalisation_factor[j], fm.normalisation_factor[j]);
         CU_ASSERT(fm.flags[j] == NULL);
@@ -1313,7 +1310,7 @@ test_against_dense(void)
 {
     const double num_trees_hint[] = { 0, 3, 12 };
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     fixture_t fixture;
     uint64_t rng;
@@ -1409,7 +1406,7 @@ check_fixture(fixture_t *self, uint64_t seed)
     };
     const tsk_size_t m = self->num_sites;
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
     uint64_t rng = seed;
     size_t j;
 
@@ -1429,9 +1426,6 @@ check_fixture(fixture_t *self, uint64_t seed)
     check_queries(self, &params, seed, CHECK_EXACT);
     params.likelihood_threshold = DBL_MIN;
     params.prune_threshold = 0.5;
-    check_queries(self, &params, seed, CHECK_VALID);
-    params.prune_threshold = 0;
-    params.relative_prune_threshold = 0.5;
     check_queries(self, &params, seed, CHECK_VALID);
 }
 
@@ -1594,7 +1588,7 @@ test_many_alleles(void)
     size_t path_length;
     double rho_values[] = { 0.1 };
     double mu_values[] = { 1e-3 };
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
     tsk_size_t j;
 
     for (j = 0; j < TSLS_MAX_ALLELES; j++) {
@@ -1665,7 +1659,7 @@ test_no_sites(void)
     tsls_index_t index;
     tsls_hmm_t hmm;
     tsls_compressed_matrix_t matrix;
-    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0 };
     tsls_allele_t h[1] = { 0 };
     tsls_allele_t match[1];
     double norm[1] = { 1 };
@@ -1696,7 +1690,6 @@ test_no_sites(void)
         &hmm, &params, 0, 1, h, match, &path_length, left, right, parent, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
     CU_ASSERT_EQUAL(tsls_hmm_get_mean_traceback_size(&hmm), 0);
-    CU_ASSERT_EQUAL(tsls_hmm_get_mean_num_distinct_values(&hmm), 0);
     CU_ASSERT_EQUAL(tsls_hmm_get_mean_delta_size(&hmm), 0);
     CU_ASSERT_EQUAL(tsls_hmm_get_mean_num_values(&hmm), 0);
     CU_ASSERT_EQUAL(tsls_hmm_get_mean_num_updated(&hmm), 0);
@@ -1715,7 +1708,7 @@ test_bad_arguments(void)
     tsls_index_t index;
     tsls_hmm_t hmm;
     tsls_compressed_matrix_t matrix;
-    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0 };
     tsls_allele_t h[] = { 1, 0, 0, 0 };
     tsls_allele_t low_h[] = { 1, -2, 0, 0 };
     double norm[] = { 1, 1, 1, 1 };
@@ -1805,7 +1798,7 @@ test_match_impossible(void)
     double rho_values[] = { 0.1, 0.1, 0.1, 0.1 };
     double mu_values[] = { 0.01, 0.01, 0.01, 0.01 };
     double norm[] = { 1, 1, 1, 1 };
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
     tsls_allele_t h[] = { 1, 0, 2, 0 };
     tsls_compressed_matrix_t matrix;
     viterbi_result_t result;
@@ -1841,9 +1834,8 @@ test_match_impossible(void)
     check_viterbi_window(&fixture, &params, 0, 1, h, CHECK_EXACT);
     check_viterbi_window(&fixture, &params, 2, 3, h, CHECK_EXACT);
 
-    /* The backward algorithm has no nodes to give values at the site (or
-     * to prune), which is not an error */
-    params.relative_prune_threshold = 0.5;
+    /* The backward algorithm has no nodes to give values at the site,
+     * which is not an error */
     ret = tsls_hmm_backward(hmm, &params, h, norm, &matrix);
     CU_ASSERT_EQUAL(ret, 0);
     CU_ASSERT(matrix.num_values[0] > 0);
@@ -1856,7 +1848,6 @@ test_match_impossible(void)
      * impossible */
     build_plain_forest_ts(&fixture.ts, 0, true);
     fixture_init(&fixture);
-    params.relative_prune_threshold = 0;
     mu_values[2] = NAN;
     ret = tsls_hmm_viterbi(hmm, &params, 0, 4, h, result.match, &result.path_length,
         result.left, result.right, result.parent, NULL);
@@ -1946,7 +1937,7 @@ static void
 test_tree_transitions(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
     /* The haplotype of k, which leaves the tree before the last site */
     const tsls_allele_t h_k[] = { 0, 0, 0, 0, 3, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
@@ -2215,7 +2206,7 @@ test_matrix_block_too_small(void)
     tsls_index_t index;
     tsls_hmm_t hmm;
     tsls_compressed_matrix_t matrix;
-    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0 };
     tsls_allele_t h[] = { 0, 0, 0 };
     double norm[] = { 1, 1, 1 };
     viterbi_result_t result;
@@ -2255,7 +2246,7 @@ static void
 test_windows(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     fixture_t fixture;
     uint64_t rng = 11;
@@ -2287,7 +2278,7 @@ static void
 test_missing_data(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     const double num_trees_hint[] = { 0, 6 };
     viterbi_result_t result;
@@ -2336,12 +2327,10 @@ test_missing_data(void)
 static void
 test_pruning(void)
 {
-    int ret;
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
     tsls_hmm_params_t pruned;
     tsls_allele_t h[MAX_TEST_SITES];
-    tsls_compressed_matrix_t fm, bm;
     fixture_t fixture;
     tsls_hmm_t *hmm = &fixture.hmm[HMM_DEFAULT];
     uint64_t rng = 17;
@@ -2349,8 +2338,8 @@ test_pruning(void)
      * a value below this is beaten by a switch at the next site, so
      * flooring or pruning at this value doesn't change the best path */
     double lossless;
-    double mean_num_values, pruned_mean_num_values;
-    tsk_size_t j, k, m;
+    double mean_num_values;
+    tsk_size_t m;
     tsk_id_t end;
     int q;
 
@@ -2361,12 +2350,11 @@ test_pruning(void)
     constant_rates(m, 0.02, 0.01, rho_values, mu_values);
     lossless = (0.02 / (double) fixture.num_nodes)
                / (1 - 0.02 + 0.02 / (double) fixture.num_nodes);
-    fixture_matrix_alloc(&fixture, &fm);
-    fixture_matrix_alloc(&fixture, &bm);
 
     for (q = 0; q < 4; q++) {
         make_query(&fixture, &rng, h);
         check_all(&fixture, &params, h);
+        check_viterbi_path(&fixture, hmm, &params, 0, end, h, NULL);
         mean_num_values = tsls_hmm_get_mean_num_values(hmm);
 
         pruned = params;
@@ -2375,81 +2363,14 @@ test_pruning(void)
         pruned = params;
         pruned.likelihood_threshold = lossless;
         check_viterbi_window(&fixture, &pruned, 0, end, h, CHECK_OPTIMAL);
-        /* Relative pruning that prunes nothing */
-        pruned = params;
-        pruned.relative_prune_threshold = 1e-30;
-        check_all(&fixture, &pruned, h);
 
-        /* Strong pruning leaves fewer values, in all three algorithms */
+        /* Strong pruning leaves fewer values */
         pruned = params;
         pruned.prune_threshold = 0.5;
         check_viterbi_window(&fixture, &pruned, 0, end, h, CHECK_VALID);
-        pruned = params;
-        pruned.relative_prune_threshold = 0.5;
-        check_viterbi_window(&fixture, &pruned, 0, end, h, CHECK_VALID);
-        ret = tsls_hmm_forward(hmm, &pruned, h, &fm);
-        CU_ASSERT_EQUAL_FATAL(ret, 0);
-        pruned_mean_num_values = tsls_hmm_get_mean_num_values(hmm);
-        ret = tsls_hmm_backward(hmm, &pruned, h, fm.normalisation_factor, &bm);
-        CU_ASSERT_EQUAL_FATAL(ret, 0);
-        CU_ASSERT(pruned_mean_num_values < mean_num_values);
+        check_viterbi_path(&fixture, hmm, &pruned, 0, end, h, NULL);
         CU_ASSERT(tsls_hmm_get_mean_num_values(hmm) < mean_num_values);
-        for (j = 0; j < m; j++) {
-            CU_ASSERT(fm.normalisation_factor[j] > 0);
-            for (k = 0; k < fm.num_values[j]; k++) {
-                CU_ASSERT(fm.values[j][k] >= DBL_MIN && fm.values[j][k] <= 1);
-            }
-            for (k = 0; k < bm.num_values[j]; k++) {
-                CU_ASSERT(bm.values[j][k] >= DBL_MIN);
-            }
-        }
     }
-    tsls_compressed_matrix_free(&fm);
-    tsls_compressed_matrix_free(&bm);
-    fixture_free(&fixture);
-}
-
-static void
-test_count_distinct(void)
-{
-    int ret;
-    double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0, 0 };
-    tsls_allele_t h[MAX_TEST_SITES];
-    fixture_t fixture;
-    tsls_hmm_t hmm;
-    uint64_t rng = 19;
-    double value, distinct;
-    tsk_id_t end;
-    int j;
-
-    build_wf_ts(&fixture.ts, 10, 0);
-    fixture_init(&fixture);
-    end = (tsk_id_t) fixture.num_sites;
-    constant_rates(fixture.num_sites, 0.02, 0.01, rho_values, mu_values);
-    ret = tsls_hmm_alloc(
-        &hmm, &fixture.index, TSLS_EXTENDED_CHECKS | TSLS_COUNT_DISTINCT);
-    CU_ASSERT_EQUAL_FATAL(ret, 0);
-    for (j = 0; j < 4; j++) {
-        make_query(&fixture, &rng, h);
-        value = check_viterbi_path(&fixture, &hmm, &params, 0, end, h, NULL);
-        CU_ASSERT(is_close(
-            value, dense_viterbi(&fixture.dense, &params, 0, end, h, NULL, NULL)));
-        /* Every site is processed in full to count its values. There are
-         * no more distinct values than nodes with values. */
-        CU_ASSERT_EQUAL(hmm.num_sparse_sites, 0);
-        distinct = tsls_hmm_get_mean_num_distinct_values(&hmm);
-        CU_ASSERT(distinct >= 1);
-        CU_ASSERT(distinct <= tsls_hmm_get_mean_traceback_size(&hmm));
-
-        /* They are not counted by default */
-        check_viterbi_path(
-            &fixture, &fixture.hmm[HMM_DEFAULT], &params, 0, end, h, NULL);
-        CU_ASSERT(fixture.hmm[HMM_DEFAULT].num_sparse_sites > 0);
-        CU_ASSERT_EQUAL(
-            tsls_hmm_get_mean_num_distinct_values(&fixture.hmm[HMM_DEFAULT]), 0);
-    }
-    tsls_hmm_free(&hmm);
     fixture_free(&fixture);
 }
 
@@ -2458,7 +2379,7 @@ test_statistics(void)
 {
     int ret;
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     tsls_compressed_matrix_t fm, bm;
     fixture_t fixture;
@@ -2480,7 +2401,6 @@ test_statistics(void)
         CU_ASSERT_EQUAL(tsls_hmm_get_mean_delta_size(&fixture.hmm[j]), 0);
         CU_ASSERT_EQUAL(tsls_hmm_get_mean_num_values(&fixture.hmm[j]), 0);
         CU_ASSERT_EQUAL(tsls_hmm_get_mean_num_updated(&fixture.hmm[j]), 0);
-        CU_ASSERT_EQUAL(tsls_hmm_get_mean_num_distinct_values(&fixture.hmm[j]), 0);
         CU_ASSERT(tsls_hmm_get_total_memory(&fixture.hmm[j]) > 0);
     }
 
@@ -2531,7 +2451,7 @@ static void
 test_stamp_wraparound(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     viterbi_result_t expected, result;
     fixture_t fixture;
@@ -2571,7 +2491,7 @@ static void
 test_traceback_realloc(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     viterbi_result_t expected, result;
     fixture_t fixture;
@@ -2603,7 +2523,7 @@ test_traceback_realloc(void)
 static void
 test_large_arrays(void)
 {
-    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0 };
     const tsls_allele_t h[] = { 1, 0, 0, 0 };
     viterbi_result_t result;
     fixture_t fixture;
@@ -2632,7 +2552,7 @@ verify_node1_path(tsls_hmm_t *hmm, tsk_id_t start, tsk_id_t end)
     double left[4], right[4];
     tsk_id_t parent[4];
     size_t path_length;
-    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0, 0 };
+    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0 };
 
     ret = tsls_hmm_viterbi(
         hmm, &params, start, end, h, match, &path_length, left, right, parent, NULL);
@@ -2763,7 +2683,6 @@ main(int argc, char **argv)
         { "test_windows", test_windows },
         { "test_missing_data", test_missing_data },
         { "test_pruning", test_pruning },
-        { "test_count_distinct", test_count_distinct },
         { "test_statistics", test_statistics },
         { "test_stamp_wraparound", test_stamp_wraparound },
         { "test_traceback_realloc", test_traceback_realloc },

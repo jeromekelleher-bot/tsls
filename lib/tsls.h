@@ -34,9 +34,9 @@
 
 /* Matcher flags */
 #define TSLS_EXTENDED_CHECKS (1 << 0)
-#define TSLS_COUNT_DISTINCT  (1 << 2)
-/* Process every Viterbi site in full (see tsls_hmm_process_site_sparse) */
-#define TSLS_DISABLE_SPARSE (1 << 3)
+
+/* The default for tsls_hmm_set_index_min_sites */
+#define TSLS_DEFAULT_INDEX_MIN_SITES 16
 
 typedef int8_t tsls_allele_t;
 
@@ -211,11 +211,6 @@ typedef struct {
      * site, so any path whose odds relative to the best path are at least t
      * is kept (see docs/likelihood_model.md). 0 turns it off. */
     double prune_threshold;
-    /* After normalisation at each site (by the maximum for Viterbi and the
-     * sum for forward and backward), give nodes with values below this
-     * times the maximum the value likelihood_threshold. This is
-     * approximate; 0 turns it off. */
-    double relative_prune_threshold;
 } tsls_hmm_params_t;
 
 /* The Li and Stephens HMM on a tree sequence. The index is borrowed, and
@@ -353,9 +348,6 @@ typedef struct {
     size_t total_traceback_size;
     /* The total number of entries in the traceback deltas */
     size_t total_delta_size;
-    /* The total number of distinct likelihood values over sites, if
-     * TSLS_COUNT_DISTINCT is set. */
-    size_t total_distinct_values;
     /* Scratch buffer for values */
     double *values_tmp;
     size_t traceback_block_size;
@@ -394,7 +386,6 @@ int tsls_hmm_backward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
 int tsls_hmm_print_state(tsls_hmm_t *self, FILE *out);
 double tsls_hmm_get_mean_traceback_size(tsls_hmm_t *self);
 double tsls_hmm_get_mean_delta_size(const tsls_hmm_t *self);
-double tsls_hmm_get_mean_num_distinct_values(tsls_hmm_t *self);
 size_t tsls_hmm_get_total_memory(tsls_hmm_t *self);
 int tsls_hmm_release_memory(tsls_hmm_t *self);
 

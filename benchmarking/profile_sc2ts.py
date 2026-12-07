@@ -27,10 +27,9 @@ import queries
 @click.argument("ts_path")
 @click.option("--k", "mismatch_threshold", type=int, default=None)
 @click.option("--queries", "query_ids", default=None)
-@click.option("--sparse/--no-sparse", default=True)
 @click.option("--repeats", type=int, default=1)
 @click.option("--index-min-sites", type=int, default=None)
-def main(ts_path, mismatch_threshold, query_ids, sparse, repeats, index_min_sites):
+def main(ts_path, mismatch_threshold, query_ids, repeats, index_min_sites):
     path = pathlib.Path(ts_path)
     workload = bench.sc2ts_workload(
         "sc2ts",
@@ -48,12 +47,9 @@ def main(ts_path, mismatch_threshold, query_ids, sparse, repeats, index_min_site
         h = H[qid].astype(np.int8)
         start, end = queries.query_window(H, qid)
         for _ in range(repeats):
-            kwargs = {}
-            if index_min_sites is not None:
-                kwargs["index_min_sites"] = index_min_sites
-            hmm = m.make_hmm(sparse=sparse, **kwargs)
+            hmm = m.make_hmm()
             before = time.perf_counter()
-            match = m.viterbi(hmm, h, start, end)
+            match = m.viterbi(hmm, h, start, end, index_min_sites=index_min_sites)
             seconds = time.perf_counter() - before
             left, matched = match.left, match.matched_haplotype
             digest = hashlib.md5()

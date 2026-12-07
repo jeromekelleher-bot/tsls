@@ -127,22 +127,6 @@ def path_threshold(
     return t * (1 - tolerance)
 
 
-def lossless_threshold(recombination, num_nodes, *, tolerance=THRESHOLD_TOLERANCE):
-    """
-    Return the smallest switch odds times (1 - tolerance). A node below
-    the next site's switch odds cannot improve on recombination at that
-    next step. Pruning can change the stored value at the current site.
-
-    :param recombination: The recombination probability, or an array of
-        them for each site.
-    :param int num_nodes: The number of nodes in the tree sequence.
-    :param float tolerance: The relative amount to reduce the threshold by.
-    :return: The threshold, for the ``prune_threshold`` of
-        :class:`tsls.Hmm`.
-    """
-    return float(np.min(switch_odds(recombination, num_nodes))) * (1 - tolerance)
-
-
 def read_genetic_map(path, positions):
     """
     Read a HapMap-format genetic map and return the genetic position (in

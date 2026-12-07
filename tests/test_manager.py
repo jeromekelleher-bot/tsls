@@ -30,7 +30,7 @@ TIMEOUT = 60
 
 def viterbi_work(ts, repeats=4):
     """
-    Return a list of (key, haplotype, recombination, mismatch, thresholds)
+    Return a list of (key, haplotype, recombination, mismatch, options)
     items of work, with different parameters for consecutive items.
     """
     A, present, _ = dense.node_states(ts, ALLELES)
@@ -38,8 +38,8 @@ def viterbi_work(ts, repeats=4):
     parameters = rate_parameters(ts.num_sites)
     work = []
     for j, h in enumerate(H):
-        rho, mu, thresholds = parameters[j % len(parameters)]
-        work.append((j, h, rho, mu, thresholds))
+        rho, mu, options = parameters[j % len(parameters)]
+        work.append((j, h, rho, mu, options))
     return work
 
 
@@ -51,8 +51,8 @@ def repeated(work, repeats):
 
 
 def run_viterbi(hmm, item):
-    key, h, rho, mu, thresholds = item
-    return key, hmm.viterbi(h, rho, mu, **thresholds)
+    key, h, rho, mu, options = item
+    return key, hmm.viterbi(h, rho, mu, **options)
 
 
 def run_all(manager, function, work):

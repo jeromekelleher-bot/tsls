@@ -18,7 +18,6 @@ API = [
     "THRESHOLD_TOLERANCE",
     "ViterbiMatch",
     "__version__",
-    "lossless_threshold",
     "mismatch_odds",
     "mismatch_probability",
     "path_threshold",

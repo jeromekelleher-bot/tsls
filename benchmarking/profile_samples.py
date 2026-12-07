@@ -57,12 +57,11 @@ def main(genetic_map, mu, query_ids, missing, repeats, index_min_sites):
         if missing:
             h[start:end] = -1
         for _ in range(repeats):
-            kwargs = {}
-            if index_min_sites is not None:
-                kwargs["index_min_sites"] = index_min_sites
-            hmm = tsls.Hmm._with_options(reference, **kwargs)
+            hmm = tsls.Hmm(reference)
             before = time.perf_counter()
-            match = hmm.viterbi(h, r, mu_array, start, end)
+            match = hmm.viterbi(
+                h, r, mu_array, start, end, index_min_sites=index_min_sites
+            )
             seconds = time.perf_counter() - before
             left, matched = match.left, match.matched_haplotype
             digest = hashlib.md5()

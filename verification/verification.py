@@ -140,52 +140,24 @@ class Matcher:
     run of the Hmm.
     """
 
-    def __init__(
-        self,
-        hmm,
-        recombination,
-        mismatch,
-        *,
-        likelihood_threshold=None,
-        relative_prune_threshold=None,
-    ):
+    def __init__(self, hmm, recombination, mismatch):
         self.hmm = hmm
         self.recombination = recombination
         self.mismatch = mismatch
-        self.thresholds = dict(
-            likelihood_threshold=likelihood_threshold,
-            relative_prune_threshold=relative_prune_threshold,
-        )
 
     def viterbi(self, h):
-        return self.hmm.viterbi(h, self.recombination, self.mismatch, **self.thresholds)
+        return self.hmm.viterbi(h, self.recombination, self.mismatch)
 
     def forward_matrix(self, h):
-        return self.hmm.forward_matrix(
-            h, self.recombination, self.mismatch, **self.thresholds
-        )
+        return self.hmm.forward_matrix(h, self.recombination, self.mismatch)
 
     def backward_matrix(self, h, normalisation_factor):
         return self.hmm.backward_matrix(
-            h,
-            self.recombination,
-            self.mismatch,
-            normalisation_factor,
-            **self.thresholds,
+            h, self.recombination, self.mismatch, normalisation_factor
         )
 
 
-def make_matcher(
-    ts,
-    mu,
-    rho,
-    *,
-    weight_by_n=True,
-    likelihood_threshold=None,
-    relative_prune_threshold=None,
-    count_distinct=False,
-    index=None,
-):
+def make_matcher(ts, mu, rho, *, weight_by_n=True, index=None):
     """
     Return a Matcher. With weight_by_n=False, rho is the recombination of
     an engine that does not divide by n, as in sc2ts. tsls
@@ -197,13 +169,7 @@ def make_matcher(
         index = tsls.Index(ts, alleles=ALLELES)
     if not weight_by_n:
         rho = n_weighted_rho(rho, ts.num_nodes)
-    return Matcher(
-        tsls.Hmm._with_options(index, count_distinct=count_distinct),
-        rho,
-        mu,
-        likelihood_threshold=likelihood_threshold,
-        relative_prune_threshold=relative_prune_threshold,
-    )
+    return Matcher(tsls.Hmm(index), rho, mu)
 
 
 def viterbi(am, ts, h):
@@ -636,7 +602,6 @@ def threading_replicate(
     seed,
     *,
     weight_by_n=False,
-    likelihood_threshold=None,
     compute_posterior=True,
 ):
     """
@@ -670,9 +635,7 @@ def threading_replicate(
     mu, rho = hmm_params(k)
     if weight_by_n:
         rho = n_weighted_rho(rho, ts.num_nodes)
-    am = make_matcher(
-        ts, mu, rho, weight_by_n=weight_by_n, likelihood_threshold=likelihood_threshold
-    )
+    am = make_matcher(ts, mu, rho, weight_by_n=weight_by_n)
     before = time.perf_counter()
     path, match = viterbi(am, ts, h)
     viterbi_time = time.perf_counter() - before
@@ -829,69 +792,6 @@ class Numerics(Test):
     approximations.
     """
 
-    def test_likelihood_threshold(self):
-        """
-        The likelihood threshold sets normalised values below it to the
-        threshold, which bounds the number of distinct values (and so time and
-        memory) at the cost of exactness.
-        """
-        thresholds = [None, 1e-30, 1e-20, 1e-10, 1e-6, 1e-3]
-        rows = []
-        for j in range(20):
-            reference = None
-            for threshold in thresholds:
-                metrics, details = threading_replicate(
-                    **THREADING_DEFAULTS,
-                    seed=j + 1,
-                    likelihood_threshold=threshold,
-                )
-                ts = details["ts"]
-                A, present, continuous = node_states(ts)
-                m = ts.num_sites
-                value = dense.path_log_likelihood(
-                    A,
-                    present,
-                    continuous,
-                    details["h"],
-                    np.full(m, details["rho"]),
-                    np.full(m, details["mu"]),
-                    NUM_ALLELES,
-                    1,
-                    details["path"],
-                )
-                P = details["posterior"]
-                if reference is None:
-                    reference = (value, P)
-                metrics["threshold"] = "none" if threshold is None else f"{threshold:g}"
-                metrics["log_likelihood_loss"] = reference[0] - value
-                metrics["posterior_tv"] = 0.5 * np.mean(
-                    np.sum(np.abs(P - reference[1]), axis=1)
-                )
-                rows.append(metrics)
-        df = pd.DataFrame(rows)
-        self.save_csv(df, "threshold")
-        labels = ["none"] + [f"{t:g}" for t in thresholds[1:]]
-        fig, axes = plt.subplots(2, 2, figsize=(11, 8))
-        for ax, column, ylabel in [
-            (axes[0, 0], "log_likelihood_loss", "Loss in Viterbi path log likelihood"),
-            (axes[0, 1], "posterior_tv", "Mean total variation from exact posterior"),
-            (axes[1, 0], "mean_traceback_size", "Mean traceback size"),
-            (axes[1, 1], "viterbi_time", "Viterbi time (s)"),
-        ]:
-            groups = [df[df.threshold == label][column].values for label in labels]
-            ax.boxplot(groups)
-            ax.set_xticks(range(1, len(labels) + 1), labels)
-            ax.set_xlabel("likelihood_threshold")
-            ax.set_ylabel(ylabel)
-        self.savefig(fig, "threshold")
-        fig, ax = plt.subplots(figsize=(6, 4))
-        groups = [df[df.threshold == label].exact.values for label in labels]
-        ax.boxplot(groups)
-        ax.set_xticks(range(1, len(labels) + 1), labels)
-        ax.set_xlabel("likelihood_threshold")
-        ax.set_ylabel("Fraction of sites where Viterbi copies the parent")
-        self.savefig(fig, "threshold_accuracy")
-
     def test_posterior_normalisation(self):
         """
         With the forward normalisation factors, sum_u F(u) B(u) = 1 at every
@@ -969,15 +869,11 @@ class Numerics(Test):
             rho = 10 ** rng.uniform(-4, -0.5)
             mu = 10 ** rng.uniform(-3, np.log10(0.2))
             weight_by_n = bool(rng.integers(0, 2))
-            threshold = [None, 1e-6, 1e-3][rng.integers(0, 3)]
-            am = make_matcher(
-                ts, mu, rho, weight_by_n=weight_by_n, likelihood_threshold=threshold
-            )
+            am = make_matcher(ts, mu, rho, weight_by_n=weight_by_n)
             n = ts.num_nodes if weight_by_n else 1
             m = ts.num_sites
             rho_a = np.full(m, rho)
             mu_a = np.full(m, mu)
-            dense_threshold = 0 if threshold is None else threshold
             u = int(rng.integers(0, ts.num_samples))
             h_random = rng.integers(0, NUM_ALLELES, size=m).astype(np.int8)
             h_missing = A[:, u].copy()
@@ -986,27 +882,10 @@ class Numerics(Test):
                 fm = am.forward_matrix(h)
                 bm = am.backward_matrix(h, fm.normalisation_factor)
                 F, c = dense.forward(
-                    A,
-                    present,
-                    continuous,
-                    h,
-                    rho_a,
-                    mu_a,
-                    NUM_ALLELES,
-                    n,
-                    dense_threshold,
+                    A, present, continuous, h, rho_a, mu_a, NUM_ALLELES, n
                 )
                 B = dense.backward(
-                    A,
-                    present,
-                    continuous,
-                    h,
-                    rho_a,
-                    mu_a,
-                    NUM_ALLELES,
-                    n,
-                    c,
-                    dense_threshold,
+                    A, present, continuous, h, rho_a, mu_a, NUM_ALLELES, n, c
                 )
 
                 def relative_error(x, y):
@@ -1023,7 +902,7 @@ class Numerics(Test):
                     {
                         "forward_error": relative_error(fm.decode(), F),
                         "backward_error": relative_error(bm.decode(), B),
-                        "viterbi_gap": optimum - value if threshold is None else np.nan,
+                        "viterbi_gap": optimum - value,
                     }
                 )
         df = pd.DataFrame(rows)
@@ -1035,7 +914,7 @@ class Numerics(Test):
             ax.hist(np.log10(np.maximum(values, 1e-18)), bins=30)
             ax.set_xlabel(f"log10 {column} (floored at -18)")
             ax.set_ylabel("Count")
-        axes[2].set_title("Viterbi optimum - path (no threshold)")
+        axes[2].set_title("Viterbi optimum - path")
         self.savefig(fig, "dense_agreement")
 
     def test_weight_by_n(self):
