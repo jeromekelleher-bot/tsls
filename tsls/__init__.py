@@ -11,7 +11,6 @@ from .matching import (
     Index,
     MatchingManager,
     ViterbiMatch,
-    load_compressed_matrix,
 )
 from .model import (
     THRESHOLD_TOLERANCE,
@@ -36,7 +35,6 @@ __all__ = [
     "MatchingManager",
     "ViterbiMatch",
     "__version__",
-    "load_compressed_matrix",
     "lossless_threshold",
     "mismatch_odds",
     "mismatch_probability",
