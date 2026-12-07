@@ -556,8 +556,6 @@ class TestInterface:
     def test_shared_index(self):
         ts = two_tree_ts()
         index = tsls.Index(ts, alleles=ALLELES)
-        assert index.num_nodes == ts.num_nodes
-        assert index.num_sites == ts.num_sites
         m = ts.num_sites
         with pytest.raises(ValueError, match="making the tsls.Index"):
             tsls.Hmm(index, alleles=ALLELES)

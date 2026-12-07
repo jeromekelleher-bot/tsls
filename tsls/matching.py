@@ -158,8 +158,6 @@ class Index(_tsls.Index):
 
     - ``ts``: the :class:`tskit.TreeSequence`.
     - ``alleles``: the ``alleles`` argument.
-    - ``num_nodes``: the number of nodes.
-    - ``num_sites``: the number of sites.
     - ``num_alleles``: an array of the number of alleles at each site,
       which sets the emission probabilities (see
       :func:`tsls.mismatch_odds`).
