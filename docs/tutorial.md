@@ -1,0 +1,225 @@
+---
+jupytext:
+  text_representation:
+    extension: .md
+    format_name: myst
+    format_version: 0.12
+    jupytext_version: 1.9.1
+kernelspec:
+  display_name: Python 3
+  language: python
+  name: python3
+---
+
+(sec_tutorial)=
+
+# Tutorial
+
+tsls matches a haplotype against a tree sequence with the Li and Stephens
+model: the haplotype is a mosaic of the haplotypes of the nodes, copied
+from one node at a time. The copy can switch to another node between two
+sites (a recombination) and can differ from the node it copies at a site
+(a mismatch). This tutorial works through one example: it builds a
+haplotype that switches between two samples, and finds where it was copied
+from.
+
+## The tree sequence
+
+Any {class}`tskit.TreeSequence` will do. Here we simulate one with
+[msprime](https://tskit.dev/msprime):
+
+```{code-cell}
+import msprime
+import numpy as np
+
+import tsls
+
+ts = msprime.sim_ancestry(
+    10,
+    population_size=1e4,
+    sequence_length=1e5,
+    recombination_rate=1e-8,
+    random_seed=42,
+)
+ts = msprime.sim_mutations(ts, rate=1e-8, random_seed=42)
+print(ts.num_samples, "samples,", ts.num_nodes, "nodes,", ts.num_sites, "sites")
+```
+
+## The index and the HMM
+
+A {class}`tsls.Index` holds what the HMM needs from the tree sequence. It
+is built once and does not change. A {class}`tsls.Hmm` runs the algorithms
+on an index, and holds their working memory:
+
+```{code-cell}
+index = tsls.Index(ts)
+hmm = tsls.Hmm(index)
+```
+
+The HMM works with alleles as integers. By default they are numbered at
+each site as tskit does: 0 is the ancestral state, and the derived states
+follow. `index.alleles` has a row of alleles for each site, and
+`index.num_alleles` the number of alleles at each site:
+
+```{code-cell}
+print(index.alleles[:4])
+print(index.num_alleles[:4])
+```
+
+## A haplotype
+
+A haplotype is an int8 array with an allele for each site. With the default
+numbering, the columns of {meth}`tskit.TreeSequence.genotype_matrix` are
+the haplotypes of the samples. We make a haplotype that copies sample 3 up
+to the middle site, and sample 12 from there on. One site is missing:
+
+```{code-cell}
+G = ts.genotype_matrix()
+middle = ts.num_sites // 2
+h = np.concatenate([G[:middle, 3], G[middle:, 12]]).astype(np.int8)
+h[5] = tsls.MISSING_DATA
+print("Switches to sample 12 at position", ts.sites_position[middle])
+```
+
+## The Viterbi path
+
+{meth}`tsls.Hmm.viterbi` finds the most likely way to copy the haplotype
+from the nodes. It takes the probability of a recombination between two
+sites, and the probability of each of the other alleles at a site when
+there is a mismatch. Each is one value, as here, or an array with a value
+for each site. See {ref}`sec_likelihood_model` for the details.
+
+```{code-cell}
+match = hmm.viterbi(h, recombination=1e-3, mismatch=1e-3)
+for left, right, parent in zip(match.left, match.right, match.parent):
+    print(f"[{left:.0f}, {right:.0f}) is copied from node {parent}")
+```
+
+The result is a {class}`tsls.ViterbiMatch`. Its segments are listed **from
+right to left** along the sequence. There are two segments, as we expect,
+but two things differ from how we made the haplotype.
+
+First, the nodes are not samples 3 and 12. The HMM copies from any node of
+the tree sequence, and here each segment is copied from an ancestor of the
+sample we used. The ancestor has the same alleles as the sample over the
+segment, so the two are equally likely:
+
+```{code-cell}
+for left, parent in zip(match.left, match.parent):
+    samples = list(ts.at(left).samples(parent))
+    print("Node", parent, "is an ancestor of samples", samples)
+```
+
+Second, the switch is to the right of the middle site. Samples 3 and 12
+have the same alleles at the sites in between, so that a switch at any of
+them is equally likely:
+
+```{code-cell}
+switch = np.searchsorted(ts.sites_position, match.left[0])
+print(np.array_equal(G[middle:switch, 3], G[middle:switch, 12]))
+```
+
+When several paths are equally likely, the one that is returned is not
+specified.
+
+`match.matched_haplotype` is the haplotype of the path, which has an allele
+at every site. Here it only differs from our haplotype at the missing site:
+
+```{code-cell}
+differs = np.flatnonzero(match.matched_haplotype != h)
+print("Sites:", differs)
+print("Alleles:", index.alleles[differs, match.matched_haplotype[differs]])
+```
+
+To match only some of the sites, give {meth}`tsls.Hmm.viterbi` the first
+site and one past the last site as `start` and `end`.
+
+## Copying probabilities
+
+The forward and backward algorithms give the probability that each site
+was copied from each node, over all the paths:
+
+```{code-cell}
+forward = hmm.forward_matrix(h, 1e-3, 1e-3)
+backward = hmm.backward_matrix(h, 1e-3, 1e-3, forward.normalisation_factor)
+P = forward.decode() * backward.decode()
+print(P.shape)
+print(forward.log_likelihood)
+```
+
+`P` has a row for each site and a column for each node, and each row sums
+to one. These are the most probable nodes at the first site, the middle
+site and the last site:
+
+```{code-cell}
+for site in [0, middle, ts.num_sites - 1]:
+    nodes = np.argsort(P[site])[::-1][:4]
+    print(f"Site {site}: nodes {nodes} with probabilities {np.round(P[site, nodes], 3)}")
+```
+
+At each end, the probability is shared between the nodes with the same
+alleles as the sample that we copied. At the middle site it is spread over
+the nodes of both segments, because the switch could be at any of several
+sites.
+
+Each algorithm returns a {class}`tsls.CompressedMatrix`, which stores few
+values at each site. {meth}`~tsls.CompressedMatrix.decode` expands it to a
+value for every node, which is only practical for a small tree sequence
+like this one. For a large one, pass it the nodes that you need.
+
+## Specifying the alleles
+
+The default numbering suits haplotypes that come from the tree sequence
+itself. For haplotypes from elsewhere, give the index the alleles, and
+every allele is then its position among them:
+
+```{code-cell}
+alleles = ["A", "C", "G", "T"]
+index = tsls.Index(ts, alleles=alleles)
+print(index.alleles[:2])
+print(index.num_alleles[:2])
+```
+
+Every site now has four alleles, and a haplotype can have any of them at a
+site, whether or not a node has it there. The number of alleles at a site
+changes the probability of a match (see {ref}`sec_likelihood_model`).
+
+The alleles can also differ between sites: pass an array with a row for
+each site, in the form of `index.alleles`, with empty strings after the
+alleles of a site that has fewer than the others.
+
+## Matching many haplotypes
+
+A {class}`tsls.Hmm` runs one match at a time. To match many haplotypes in
+several threads, use a {class}`tsls.MatchingManager`, which gives each
+match an Hmm of its own for the index. Here we match four haplotypes that
+each switch between two samples chosen at random:
+
+```{code-cell}
+G = ts.genotype_matrix(alleles=tuple(alleles))
+rng = np.random.default_rng(1)
+haplotypes = []
+for _ in range(4):
+    a, b = rng.choice(ts.num_samples, size=2, replace=False)
+    site = rng.integers(1, ts.num_sites)
+    haplotypes.append(np.concatenate([G[:site, a], G[site:, b]]).astype(np.int8))
+
+
+def run_match(hmm, item):
+    j, h = item
+    return j, hmm.viterbi(h, 1e-3, 1e-3)
+
+
+with tsls.MatchingManager(index, num_threads=2) as manager:
+    matches = dict(manager.run(run_match, enumerate(haplotypes)))
+
+for j in sorted(matches):
+    match = matches[j]
+    # Reverse the segments, so that they are from left to right
+    print(j, match.left[::-1], match.parent[::-1])
+```
+
+The results arrive in the order that the matches finish, so the function
+returns the number of the haplotype with its match. A haplotype is copied
+from a single node when the two samples have the same alleles after the
+switch.
