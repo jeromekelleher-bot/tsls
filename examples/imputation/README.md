@@ -1,7 +1,7 @@
-# Genotype imputation with the forward and backward matrices
+# Genotype imputation with the forward and backward algorithms
 
-An application of `tsls.Hmm.forward_matrix` and `tsls.Hmm.backward_matrix`
-to real data. Individuals of the 1000 Genomes Project are left with their
+An application of `tsls.Hmm.forward_matrix`, `tsls.Hmm.backward_matrix`
+and `tsls.Hmm.allele_probabilities` to real data. Individuals of the 1000 Genomes Project are left with their
 alleles at the sites of a pretend genotyping array, and the rest are
 imputed against tsinfer's tree sequence of chromosome 20p. The results are
 scored against the true alleles, with Beagle 5.5 alongside.
@@ -10,18 +10,21 @@ It is an example, not an imputation method to use: its purpose is to show
 what the matrices are for, and what it takes to use them on a tree
 sequence of this size. [Bottlenecks](#bottlenecks) lists what it found.
 
-The probabilities are computed in two ways, which agree to 10⁻¹¹:
+The probabilities are computed in three ways, which agree to 10⁻¹¹:
 
 - **from the matrices** (`posterior.py`), at 14 s and 5 GB for a
   haplotype;
 - **in two passes that store neither matrix** (`sweep.py`), at 0.35 s
   and 40 MB. See
-  [Summing without the matrices](#summing-without-the-matrices).
+  [Summing without the matrices](#summing-without-the-matrices);
+- **with `tsls.Hmm.allele_probabilities`**, which is those two passes in
+  the C library, at 0.30 s and 30 MB. `sweep.py` is its prototype, and
+  is kept as the description of the method that can be read and run.
 
 **Status:** the rates were chosen and scored on 10 of the 100 target
 individuals, with the matrices. The run of all 100 (`impute.py run`) is
-with the sweep: with the matrices it was stopped before it finished. The
-margins of windows were measured on an earlier, larger dataset. The
+with the two passes: with the matrices it was stopped before it finished.
+The margins of windows were measured on an earlier, larger dataset. The
 numbers below say which they are.
 
 ## Method
@@ -119,6 +122,12 @@ rests on the untyped sites, which are 98.7% of the sites here.
 The passes are compiled with numba, and hold a value for every node in
 the tree rather than a compressed list. They are tested against the
 matrices and against `decode` on simulations (`tests/test_sweep.py`).
+
+`tsls.Hmm.allele_probabilities` is the same two passes in C
+(`lib/hmm.c`), with one difference: it finds the mutations above a
+mutation by walking up the tree, and does not read the parents of the
+mutations from the tables. It gives the probabilities of `sweep.py` to
+3 × 10⁻¹³ on this dataset, and the same normalisation factors.
 
 ### Rates
 
@@ -223,12 +232,14 @@ uv run python evaluate.py data/region tsls=results/region/tsls.npz \
     beagle=results/region/beagle.npz
 ```
 
-`grid`, `margins` and `run` take `--method`, which is `sweep` unless it
-is given. With `--method matrices` each thread holds the matrices of one
-haplotype, which peak at about 5 GB on this dataset. On a machine with 15
-GB, `grid` ran with 2 threads, and `run` with 2 threads came within 4 GB
-of the limit and was stopped. With the sweep, `run` with 4 threads took
-23 s and 0.65 GB.
+`grid`, `margins` and `run` take `--method`, which is `library`
+(`tsls.Hmm.allele_probabilities`) unless it is given; `sweep` is the
+prototype in `sweep.py`. With `--method matrices` each thread holds the
+matrices of one haplotype, which peak at about 5 GB on this dataset. On a
+machine with 15 GB, `grid` ran with 2 threads, and `run` with 2 threads
+came within 4 GB of the limit and was stopped. With the library, `run`
+with 4 threads took 19 s and 0.5 GB, and with the sweep 23 s and 0.65 GB.
+They give the same probabilities.
 
 ## Results
 
@@ -329,14 +340,19 @@ On a panel with about 20,000 nodes in a tree and 258 typed sites in
 20,000. All times are for one haplotype over the 20,000 sites, on one
 thread unless they say otherwise.
 
-| | matrices | sweep |
-|:---|---:|---:|
-| forward | 4.3 s | 0.10 s |
-| backward | 3.9 s | 0.25 s |
-| sums | 5.6 s | in the backward pass |
-| values stored | 175 million | 1.2 million |
-| memory | 5.4 GB | 40 MB |
-| largest difference in a probability | | 7 × 10⁻¹² |
+| | matrices | sweep | library |
+|:---|---:|---:|---:|
+| forward | 4.3 s | 0.10 s | |
+| backward | 3.9 s | 0.25 s | |
+| sums | 5.6 s | in the backward pass | |
+| all three | 13.8 s | 0.35 s | 0.30 s |
+| values stored | 175 million | 1.2 million | 1.2 million |
+| memory | 5.4 GB | 40 MB | 30 MB |
+| largest difference in a probability | | 7 × 10⁻¹² | 7 × 10⁻¹² |
+
+The sweep and the library are the same method, so the C is little
+faster than the numba: the time is in the passes over the nodes at the
+typed sites, which are the same loops in both.
 
 ### Of the matrices
 
@@ -382,11 +398,12 @@ thread unless they say otherwise.
   is 0.015 s each. It runs its HMM on the 258 typed sites and
   interpolates between them. The sweep's four sums are that
   interpolation done exactly, for nodes that come and go.
-- **It is not in tsls.** The passes are numba in this example, with their
-  own copy of the model.
+- **One haplotype at a time.** `tsls.Hmm.allele_probabilities` takes a
+  haplotype, and each one changes the tree and walks to the root again.
 
-All 200 haplotypes take 23 s on 4 threads: 0.35 s each on one thread,
-0.37 s on two and 0.42 s on four.
+All 200 haplotypes take 19 s on 4 threads with the library (0.31 s each
+on one thread, 0.33 s on two and 0.39 s on four), and 23 s with the
+sweep (0.35 s, 0.37 s and 0.42 s).
 
 **Storing the state by slot mattered as much as the method.** The first
 version had an entry for every node of the tree sequence in each array:
@@ -396,17 +413,27 @@ processes run at once, and 112 s for all 200.
 
 What would make it faster, most promising first:
 
-1. **Touch only the smaller side at a typed site.** The nodes whose
-   allele matches all take the same map, as at a missing site, so only
-   the others need a new value: the nodes below the mutation, or the
-   rest, whichever is fewer. The forward pass would then store the old
-   values of those nodes alone.
-2. **Share the tree between haplotypes.** The changes to the tree and the
+1. **Share the tree between haplotypes.** The changes to the tree and the
    walks are the same for every haplotype, so a batch could take them
-   together, with a vector of sums at each node.
-3. **Keep fewer snapshots.** All of chr20p would store about 380 MB for a
+   together, with a vector of sums at each node. The passes over the
+   nodes at a typed site would then be over the haplotypes of the batch
+   for each node, which a compiler can vectorise.
+2. **Keep fewer snapshots.** All of chr20p would store about 380 MB for a
    haplotype. Every k-th typed site could be kept, and the forward pass
    run again between them.
+3. **Touch only the smaller side at a typed site.** The nodes whose
+   allele matches all take the same map, as at a missing site, and so do
+   those that do not, so only one side needs new values: the nodes below
+   the mutations, or the rest, whichever is fewer. This is worth less
+   than it looks, and has not been tried. The smaller side is 22% of the
+   nodes in the tree at the 258 typed sites here, on average (a quarter
+   of the sites have over 31%). Each of its nodes costs more than in a
+   pass over all of them: it is reached through the tree, which needs
+   the children of each node as well as its parent, and the four sums
+   above it have to be put right by walks to the root rather than
+   rebuilt. The frame then follows the larger side, so its range has to
+   be watched as at a missing site. An estimate is 2 times on the typed
+   sites.
 
 ### Of the model
 
@@ -418,7 +445,7 @@ What would make it faster, most promising first:
 
 ## Not done
 
-- The sweep in the C library, as a method of `tsls.Hmm`.
+- A batch of haplotypes in one call of `tsls.Hmm.allele_probabilities`.
 - The rates with all 100 targets: the grid is on 10 of them.
 - A panel inferred without the targets.
 - The panel of ancestors alone (`impute.py grid --ancestors-only`), which
