@@ -1176,8 +1176,51 @@ check_viterbi(fixture_t *self, const tsls_hmm_params_t *params, const tsls_allel
     check_viterbi_window(self, params, 0, (tsk_id_t) self->num_sites, h, CHECK_EXACT);
 }
 
+/* Check the probability of copying a node with each allele at each site,
+ * and the normalisation factors, against the forward and backward values
+ * F and B and the normalisation factors c of the reference. */
+static void
+check_allele_probabilities(fixture_t *self, const tsls_hmm_params_t *params,
+    const tsls_allele_t *h, const double *F, const double *B, const double *c)
+{
+    int ret;
+    const tsk_size_t N = self->num_nodes;
+    const tsk_size_t m = self->num_sites;
+    /* More columns than any site has alleles */
+    const tsk_size_t A = REFERENCE_NUM_ALLELES + 1;
+    double *Q = test_malloc(m * A * sizeof(double));
+    double *norm = test_malloc(m * sizeof(double));
+    double expected[REFERENCE_NUM_ALLELES + 1];
+    tsk_size_t num_different = 0;
+    double total;
+    tsk_size_t j, u, a;
+
+    ret = tsls_hmm_allele_probabilities(&self->hmm[HMM_DEFAULT], params, h, A, norm, Q);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    for (j = 0; j < m; j++) {
+        CU_ASSERT(is_close(norm[j], c[j]));
+        for (a = 0; a < A; a++) {
+            expected[a] = 0;
+        }
+        for (u = 0; u < N; u++) {
+            expected[self->reference.allele[j * N + u]] += F[j * N + u] * B[j * N + u];
+        }
+        total = 0;
+        for (a = 0; a < A; a++) {
+            num_different += fabs(Q[j * A + a] - expected[a]) > 1e-9;
+            total += Q[j * A + a];
+        }
+        CU_ASSERT_EQUAL(Q[j * A + REFERENCE_NUM_ALLELES], 0);
+        CU_ASSERT_DOUBLE_EQUAL(total, 1, 1e-9);
+    }
+    CU_ASSERT_EQUAL(num_different, 0);
+    free(Q);
+    free(norm);
+}
+
 /* Run the forward and backward algorithms and check the matrices against
- * the reference implementation. */
+ * the reference implementation, and the allele probabilities against the
+ * reference matrices. */
 static void
 check_forward_backward(
     fixture_t *self, const tsls_hmm_params_t *params, const tsls_allele_t *h)
@@ -1221,6 +1264,7 @@ check_forward_backward(
         CU_ASSERT_DOUBLE_EQUAL(total, 1, 1e-9);
     }
     CU_ASSERT_EQUAL(num_different, 0);
+    check_allele_probabilities(self, params, h, F, B, c);
     tsls_compressed_matrix_free(&fm);
     tsls_compressed_matrix_free(&bm);
     free(F);
@@ -1676,6 +1720,9 @@ test_no_sites(void)
     ret = tsls_hmm_backward(&hmm, &params, h, norm, &matrix);
     CU_ASSERT_EQUAL(ret, 0);
     CU_ASSERT_EQUAL(tsls_compressed_matrix_get_total_values(&matrix), 0);
+    ret = tsls_hmm_allele_probabilities(&hmm, &params, h, 1, norm, left);
+    CU_ASSERT_EQUAL(ret, 0);
+    CU_ASSERT_EQUAL(norm[0], 1);
     ret = tsls_hmm_viterbi(
         &hmm, &params, 0, 0, h, match, &path_length, left, right, parent, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
@@ -1793,6 +1840,8 @@ test_match_impossible(void)
     double norm[] = { 1, 1, 1, 1 };
     tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     tsls_allele_t h[] = { 1, 0, 2, 0 };
+    tsls_allele_t missing[] = { 1, TSLS_MISSING_DATA, 2, 0 };
+    double Q[4 * REFERENCE_NUM_ALLELES];
     tsls_compressed_matrix_t matrix;
     viterbi_result_t result;
     fixture_t fixture;
@@ -1808,6 +1857,12 @@ test_match_impossible(void)
         result.left, result.right, result.parent, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
     ret = tsls_hmm_forward(hmm, &params, h, &matrix);
+    CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
+    /* With or without an allele at the site that has no nodes */
+    ret = tsls_hmm_allele_probabilities(hmm, &params, h, REFERENCE_NUM_ALLELES, norm, Q);
+    CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
+    ret = tsls_hmm_allele_probabilities(
+        hmm, &params, missing, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
     /* The error says why, if the rates there are extreme */
     rho_values[1] = 0;
@@ -2317,6 +2372,93 @@ test_missing_data(void)
     }
 }
 
+/* The allele probabilities for haplotypes that are mostly missing, as
+ * when imputing: the sites with no allele are not passes over the nodes. */
+static void
+test_allele_probabilities(void)
+{
+    int ret;
+    const double num_trees_hint[] = { 0, 6, 30 };
+    const double missing[] = { 0.5, 0.9, 1 };
+    const double extreme[][2]
+        = { { 0.9, 0.2 }, { 1e-8, 1e-8 }, { 1, 0.01 }, { 0, 0.01 } };
+    double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
+    tsls_allele_t h[MAX_TEST_SITES];
+    double Q[MAX_TEST_SITES * REFERENCE_NUM_ALLELES];
+    double norm[MAX_TEST_SITES];
+    fixture_t fixture;
+    tsls_hmm_t *hmm = &fixture.hmm[HMM_DEFAULT];
+    uint64_t rng;
+    uint64_t seed;
+    size_t j, k, x;
+    tsk_size_t m, site;
+
+    for (seed = 1; seed <= 3; seed++) {
+        for (j = 0; j < sizeof(num_trees_hint) / sizeof(*num_trees_hint); j++) {
+            build_wf_ts(&fixture.ts, seed, num_trees_hint[j]);
+            fixture_init(&fixture);
+            m = fixture.num_sites;
+            rng = seed + 100 * j;
+            for (k = 0; k < sizeof(missing) / sizeof(*missing); k++) {
+                make_query(&fixture, &rng, h);
+                for (site = 0; site < m; site++) {
+                    if (rng_uniform(&rng) < missing[k]) {
+                        h[site] = TSLS_MISSING_DATA;
+                    }
+                }
+                constant_rates(m, 0.02, 0.01, rho_values, mu_values);
+                check_forward_backward(&fixture, &params, h);
+                random_rates(&rng, m, rho_values, mu_values);
+                check_forward_backward(&fixture, &params, h);
+                /* Rates at which the scale of the values moves fast, or
+                 * not at all, between the sites with alleles */
+                for (x = 0; x < sizeof(extreme) / sizeof(*extreme); x++) {
+                    constant_rates(
+                        m, extreme[x][0], extreme[x][1], rho_values, mu_values);
+                    check_forward_backward(&fixture, &params, h);
+                }
+            }
+            fixture_free(&fixture);
+        }
+    }
+
+    build_wf_ts(&fixture.ts, 4, 6);
+    fixture_init(&fixture);
+    m = fixture.num_sites;
+    rng = 4;
+    constant_rates(m, 0.02, 0.01, rho_values, mu_values);
+    make_query(&fixture, &rng, h);
+
+    /* The working memory is allocated by the first run, and freed with
+     * the traceback */
+    CU_ASSERT(hmm->sweep == NULL);
+    ret = tsls_hmm_allele_probabilities(hmm, &params, h, REFERENCE_NUM_ALLELES, norm, Q);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    CU_ASSERT(hmm->sweep != NULL);
+    ret = tsls_hmm_release_memory(hmm);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    CU_ASSERT(hmm->sweep == NULL);
+
+    /* Fewer columns than a site has alleles */
+    ret = tsls_hmm_allele_probabilities(
+        hmm, &params, h, REFERENCE_NUM_ALLELES - 1, norm, Q);
+    CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PARAM_VALUE);
+    /* An allele that the site does not have */
+    h[m - 1] = REFERENCE_NUM_ALLELES;
+    ret = tsls_hmm_allele_probabilities(hmm, &params, h, REFERENCE_NUM_ALLELES, norm, Q);
+    CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
+    h[m - 1] = -2;
+    ret = tsls_hmm_allele_probabilities(hmm, &params, h, REFERENCE_NUM_ALLELES, norm, Q);
+    CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
+    CU_ASSERT(hmm->sweep == NULL);
+
+    /* The HMM still works after the errors */
+    h[m - 1] = TSLS_MISSING_DATA;
+    check_forward_backward(&fixture, &params, h);
+    fixture_free(&fixture);
+}
+
 static void
 test_pruning(void)
 {
@@ -2673,6 +2815,7 @@ main(int argc, char **argv)
         { "test_matrix_block_too_small", test_matrix_block_too_small },
         { "test_windows", test_windows },
         { "test_missing_data", test_missing_data },
+        { "test_allele_probabilities", test_allele_probabilities },
         { "test_pruning", test_pruning },
         { "test_statistics", test_statistics },
         { "test_stamp_wraparound", test_stamp_wraparound },

@@ -722,6 +722,82 @@ out:
     return ret;
 }
 
+/* Returns (probabilities, normalisation_factor): probabilities[j, a] is
+ * the probability that site j was copied from a node with allele a, given
+ * the haplotype, with a column for each allele of the site with the most
+ * alleles, and normalisation_factor is that of the forward algorithm. */
+static PyObject *
+Hmm_allele_probabilities(Hmm *self, PyObject *args, PyObject *kwds)
+{
+    int err;
+    PyObject *ret = NULL;
+    static char *kwlist[] = { "haplotype", "recombination", "mismatch", NULL };
+    PyObject *haplotype = NULL;
+    PyObject *recombination = NULL;
+    PyObject *mismatch = NULL;
+    PyArrayObject *haplotype_array = NULL;
+    PyArrayObject *recombination_array = NULL;
+    PyArrayObject *mismatch_array = NULL;
+    PyArrayObject *probabilities = NULL;
+    PyArrayObject *normalisation_factor = NULL;
+    tsls_hmm_params_t params;
+    tsk_size_t num_alleles = 0;
+    npy_intp dims[2];
+    size_t j;
+
+    if (Hmm_check_state(self) != 0) {
+        goto out;
+    }
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwds, "OOO", kwlist, &haplotype, &recombination, &mismatch)) {
+        goto out;
+    }
+    haplotype_array = Hmm_parse_haplotype(self, haplotype);
+    if (haplotype_array == NULL) {
+        goto out;
+    }
+    recombination_array = Hmm_parse_rate(self, recombination, "recombination");
+    if (recombination_array == NULL) {
+        goto out;
+    }
+    mismatch_array = Hmm_parse_rate(self, mismatch, "mismatch");
+    if (mismatch_array == NULL) {
+        goto out;
+    }
+    for (j = 0; j < self->hmm->num_sites; j++) {
+        num_alleles = TSK_MAX(num_alleles, self->hmm->index->num_alleles[j]);
+    }
+    dims[0] = (npy_intp) self->hmm->num_sites;
+    dims[1] = (npy_intp) num_alleles;
+    probabilities = (PyArrayObject *) PyArray_ZEROS(2, dims, NPY_FLOAT64, 0);
+    normalisation_factor = (PyArrayObject *) PyArray_ZEROS(1, dims, NPY_FLOAT64, 0);
+    if (probabilities == NULL || normalisation_factor == NULL) {
+        goto out;
+    }
+    params.recombination_rate = PyArray_DATA(recombination_array);
+    params.mismatch_rate = PyArray_DATA(mismatch_array);
+    params.prune_threshold = 0;
+
+    Py_BEGIN_ALLOW_THREADS
+    err = tsls_hmm_allele_probabilities(self->hmm, &params,
+        (tsls_allele_t *) PyArray_DATA(haplotype_array), num_alleles,
+        (double *) PyArray_DATA(normalisation_factor),
+        (double *) PyArray_DATA(probabilities));
+    Py_END_ALLOW_THREADS
+    if (err != 0) {
+        handle_library_error(err);
+        goto out;
+    }
+    ret = Py_BuildValue("OO", probabilities, normalisation_factor);
+out:
+    Py_XDECREF(haplotype_array);
+    Py_XDECREF(recombination_array);
+    Py_XDECREF(mismatch_array);
+    Py_XDECREF(probabilities);
+    Py_XDECREF(normalisation_factor);
+    return ret;
+}
+
 /* The GIL is held, so that no other thread reads total_memory while the
  * traceback is freed. */
 static PyObject *
@@ -873,6 +949,10 @@ static PyMethodDef Hmm_methods[] = {
         "Runs the forward algorithm and returns the compressed matrix arrays." },
     { "backward_matrix", (PyCFunction) Hmm_backward_matrix, METH_VARARGS | METH_KEYWORDS,
         "Runs the backward algorithm and returns the compressed matrix arrays." },
+    { "allele_probabilities", (PyCFunction) Hmm_allele_probabilities,
+        METH_VARARGS | METH_KEYWORDS,
+        "Returns the probability that each site was copied from a node with "
+        "each allele, and the normalisation factors of the forward algorithm." },
     { "_release_memory", (PyCFunction) Hmm_release_memory, METH_NOARGS,
         "Frees the memory of the traceback. The Hmm must not be running." },
     { NULL } /* Sentinel */

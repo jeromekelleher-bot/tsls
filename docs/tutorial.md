@@ -167,6 +167,28 @@ values at each site. {meth}`~tsls.CompressedMatrix.decode` expands it to a
 value for every node, which is only practical for a small tree sequence
 like this one. For a large one, pass it the nodes that you need.
 
+What is often wanted is a sum over nodes: the probability that a site was
+copied from a node with each allele, which is what imputing a missing
+allele needs. {meth}`tsls.Hmm.allele_probabilities` returns these sums
+without storing either matrix, so it is practical for a large tree
+sequence. It does little work at the sites where the haplotype is
+{data}`tsls.MISSING_DATA`, and so is fast for a haplotype with alleles at
+few of its sites:
+
+```{code-cell}
+sparse = np.full(ts.num_sites, tsls.MISSING_DATA, dtype=np.int8)
+sparse[::10] = h[::10]
+Q, normalisation_factor = hmm.allele_probabilities(sparse, 1e-3, 1e-3)
+print(Q.shape)
+print(np.round(Q[:5], 3))
+print(np.sum(np.log(normalisation_factor)))
+```
+
+`Q` has a row for each site and a column for each allele, numbered as
+they are in a haplotype, and each row sums to one. The normalisation
+factors are those of the forward algorithm, so the sum of their logs is
+the log likelihood of the haplotype.
+
 ## Specifying the alleles
 
 The default numbering suits haplotypes that come from the tree sequence

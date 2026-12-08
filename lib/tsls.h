@@ -352,6 +352,10 @@ typedef struct {
     double *values_tmp;
     size_t traceback_block_size;
     size_t traceback_realloc_size;
+    /* The working memory of tsls_hmm_allele_probabilities, which its first
+     * run allocates and tsls_hmm_release_memory frees. It is not part of
+     * the total memory. */
+    struct tsls_sweep_t *sweep;
 } tsls_hmm_t;
 
 int tsls_compressed_matrix_alloc(
@@ -383,6 +387,9 @@ int tsls_hmm_forward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
 int tsls_hmm_backward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
     const tsls_allele_t *haplotype, const double *forward_normalisation_factor,
     tsls_compressed_matrix_t *output);
+int tsls_hmm_allele_probabilities(tsls_hmm_t *self, const tsls_hmm_params_t *params,
+    const tsls_allele_t *haplotype, tsk_size_t num_alleles, double *normalisation_factor,
+    double *probabilities);
 int tsls_hmm_print_state(tsls_hmm_t *self, FILE *out);
 double tsls_hmm_get_mean_traceback_size(tsls_hmm_t *self);
 double tsls_hmm_get_mean_delta_size(const tsls_hmm_t *self);
