@@ -11,6 +11,7 @@ to a different haplotype of the panel.
 
 import json
 import pathlib
+import resource
 import time
 
 import click
@@ -64,9 +65,12 @@ dataset_argument = click.argument(
 genetic_map_argument = click.argument(
     "genetic_map", type=click.Path(exists=True, path_type=pathlib.Path)
 )
-threads_option = click.option("--threads", default=0, show_default=True)
-window_option = click.option("--window-size", default=6000, show_default=True)
-margin_option = click.option("--margin", default=2000, show_default=True)
+threads_option = click.option(
+    "--threads",
+    default=0,
+    show_default=True,
+    help="Each thread holds the matrices of a haplotype: about 135 KB per site",
+)
 
 
 @click.group()
@@ -78,24 +82,20 @@ def cli():
 @dataset_argument
 @genetic_map_argument
 @click.argument("output", type=click.Path(path_type=pathlib.Path))
-@click.option("--scales", default="1,100,10000", show_default=True)
-@click.option("--mismatches", default="1e-4,1e-3,1e-2", show_default=True)
+@click.option("--scales", default="100,1000,3000,10000,30000", show_default=True)
+@click.option("--mismatches", default="1e-6,1e-4", show_default=True)
 @click.option(
     "--num-individuals",
     default=10,
     show_default=True,
     help="The number of target individuals, spread evenly over the targets",
 )
-@click.option("--first-site", default=20_000, show_default=True)
-@click.option("--num-sites", default=14_000, show_default=True)
 @click.option(
     "--ancestors-only",
     is_flag=True,
     help="Take the sample nodes out of the panel, leaving tsinfer's ancestors",
 )
 @threads_option
-@window_option
-@margin_option
 def grid(
     dataset,
     genetic_map,
@@ -103,46 +103,31 @@ def grid(
     scales,
     mismatches,
     num_individuals,
-    first_site,
-    num_sites,
     ancestors_only,
     threads,
-    window_size,
-    margin,
 ):
     """
-    Impute some of the targets over some of the sites with each
-    recombination scale and mismatch probability, and write a row for each
-    to the OUTPUT csv file: the mean log likelihood and leave-one-out score
-    per haplotype (see posterior.impute), which need no truth, and the
-    scores against the truth.
+    Impute some of the targets with each recombination scale and mismatch
+    probability, and write a row for each to the OUTPUT csv file: the mean
+    log likelihood and leave-one-out score per haplotype (see
+    posterior.impute), which need no truth, and the scores against the
+    truth.
     """
     panel, _, truth, _, typed, panel_count = prepare.load_dataset(dataset)
-    end = first_site + num_sites
     rows = individual_rows(len(truth), num_individuals)
-    ts = posterior.cut_sites(panel, first_site, end)
+    ts = panel
     if ancestors_only:
-        ts = prepare.make_panel(ts, ts.samples())
-    truth = truth[rows, first_site:end]
-    typed = typed[first_site:end]
-    panel_count = panel_count[first_site:end]
+        ts = prepare.make_panel(panel, panel.samples())
+    truth = truth[rows]
     H = typed_haplotypes(truth, typed)
-    print(
-        f"{len(rows)} haplotypes, {num_sites} sites, {np.sum(typed)} typed", flush=True
-    )
+    print(f"{len(rows)} haplotypes, {ts.num_sites} sites", flush=True)
     results = []
     for scale in floats(scales):
         r = recombination(genetic_map, ts.sites_position, scale)
         for mismatch in floats(mismatches):
             before = time.perf_counter()
             P, log_likelihood, log_leave_one_out, stats = posterior.impute(
-                ts,
-                H,
-                r,
-                mismatch,
-                window_size=window_size,
-                margin=margin,
-                num_threads=threads,
+                ts, H, r, mismatch, window_size=ts.num_sites, num_threads=threads
             )
             elapsed = time.perf_counter() - before
             scores = evaluate.score_classes(
@@ -176,41 +161,35 @@ def grid(
 @genetic_map_argument
 @click.option("--scale", required=True, type=float)
 @click.option("--mismatch", required=True, type=float)
-@click.option("--margins", default="0,500,1000,2000,4000", show_default=True)
+@click.option("--window-size", default=4000, show_default=True)
+@click.option("--margins", default="0,1000,2000,4000,8000", show_default=True)
 @click.option("--num-individuals", default=2, show_default=True)
-@click.option("--first-site", default=20_000, show_default=True)
-@click.option("--num-sites", default=18_000, show_default=True)
 @threads_option
-@window_option
 def margins(
     dataset,
     genetic_map,
     scale,
     mismatch,
+    window_size,
     margins,
     num_individuals,
-    first_site,
-    num_sites,
     threads,
-    window_size,
 ):
     """
-    Compare the probabilities from windows with each margin with those
-    from a single run over all of the sites, for some of the haplotypes.
+    Compare the probabilities from windows of sites with each margin with
+    those from a single run over all of the sites, for some of the targets.
     """
     panel, _, truth, _, typed, _ = prepare.load_dataset(dataset)
-    end = first_site + num_sites
     rows = individual_rows(len(truth), num_individuals)
-    ts = posterior.cut_sites(panel, first_site, end)
-    H = typed_haplotypes(truth[rows, first_site:end], typed[first_site:end])
-    r = recombination(genetic_map, ts.sites_position, scale)
+    H = typed_haplotypes(truth[rows], typed)
+    r = recombination(genetic_map, panel.sites_position, scale)
     whole, whole_ll, _, _ = posterior.impute(
-        ts, H, r, mismatch, window_size=num_sites, num_threads=1
+        panel, H, r, mismatch, window_size=panel.num_sites, num_threads=threads
     )
     results = []
     for margin in [int(value) for value in margins.split(",")]:
         P, log_likelihood, _, _ = posterior.impute(
-            ts,
+            panel,
             H,
             r,
             mismatch,
@@ -239,39 +218,27 @@ def margins(
 @click.option("--scale", required=True, type=float)
 @click.option("--mismatch", required=True, type=float)
 @threads_option
-@window_option
-@margin_option
-def run(dataset, genetic_map, output, scale, mismatch, threads, window_size, margin):
+def run(dataset, genetic_map, output, scale, mismatch, threads):
     """
-    Impute all the target haplotypes, and write the probability of the
-    derived allele of each at each site to the OUTPUT npz file, with the
-    statistics of the run in a json file beside it.
+    Impute all the target haplotypes, with all the sites in one window, and
+    write the probability of the derived allele of each at each site to the
+    OUTPUT npz file, with the statistics of the run in a json file beside
+    it.
     """
     panel, _, truth, _, typed, _ = prepare.load_dataset(dataset)
     H = typed_haplotypes(truth, typed)
     r = recombination(genetic_map, panel.sites_position, scale)
     before = time.perf_counter()
     P, log_likelihood, log_leave_one_out, stats = posterior.impute(
-        panel,
-        H,
-        r,
-        mismatch,
-        window_size=window_size,
-        margin=margin,
-        num_threads=threads,
+        panel, H, r, mismatch, window_size=panel.num_sites, num_threads=threads
     )
     stats["elapsed_time"] = time.perf_counter() - before
+    # The largest resident memory of the process, which Linux gives in KiB
+    stats["max_memory"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     # The typed alleles are observed, so they should be the more probable
     observed = truth[:, typed] == 1
     stats["typed_agreement"] = float(np.mean((P[:, typed, 1] > 0.5) == observed))
-    stats.update(
-        scale=scale,
-        mismatch=mismatch,
-        threads=threads,
-        window_size=window_size,
-        margin=margin,
-        haplotypes=len(H),
-    )
+    stats.update(scale=scale, mismatch=mismatch, threads=threads, haplotypes=len(H))
     output.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
         output,

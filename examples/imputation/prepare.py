@@ -182,8 +182,8 @@ def load_dataset(path):
 @click.argument("data_dir", type=click.Path(exists=True, path_type=pathlib.Path))
 @click.argument("pedigree", type=click.Path(exists=True, path_type=pathlib.Path))
 @click.argument("out_dir", type=click.Path(path_type=pathlib.Path))
-@click.option("--first-site", default=260_000, show_default=True)
-@click.option("--num-sites", default=40_000, show_default=True)
+@click.option("--first-site", default=280_000, show_default=True)
+@click.option("--num-sites", default=20_000, show_default=True)
 @click.option(
     "--num-targets",
     default=20,
