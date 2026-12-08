@@ -10,10 +10,18 @@ It is an example, not an imputation method to use: its purpose is to show
 what the matrices are for, and what it takes to use them on a tree
 sequence of this size. [Bottlenecks](#bottlenecks) lists what it found.
 
+The probabilities are computed in two ways, which agree to 10⁻¹¹:
+
+- **from the matrices** (`posterior.py`), at 14 s and 5 GB for a
+  haplotype;
+- **in two passes that store neither matrix** (`sweep.py`), at 0.8 s and
+  80 MB. See [Summing without the matrices](#summing-without-the-matrices).
+
 **Status:** the rates were chosen and scored on 10 of the 100 target
-individuals. The run of all 100 (`impute.py run`) was stopped before it
-finished, and the margins of windows were measured on an earlier, larger
-dataset. The numbers below say which they are.
+individuals, with the matrices. The run of all 100 (`impute.py run`) is
+with the sweep: with the matrices it was stopped before it finished. The
+margins of windows were measured on an earlier, larger dataset. The
+numbers below say which they are.
 
 ## Method
 
@@ -67,6 +75,46 @@ The sums of the roots add up to 1, which is checked at every site. The
 function is compiled with numba, and is tested against `decode` on
 simulations (`tests/test_posterior.py`).
 
+### Summing without the matrices
+
+`sweep.py` gets the same probabilities in two passes over the sites. It
+rests on the untyped sites, which are 98.7% of the sites here.
+
+- **A missing site applies one map to every node.** Every node has the
+  same emission there, so the forward value of each node that stays in
+  the tree goes from F to aF + b, with the same a and b for all of them.
+  A node that enters the tree starts from 0. The same holds for the
+  backward values. Between two typed sites, the value of node u at site j
+  is therefore P_j (y_u + S_j): two numbers for the site, and a number
+  for the node that does not change. A missing site costs the changes to
+  the tree, and no pass over the nodes.
+- **The probability of an allele is four sums.** Write f_u and g_u for
+  the y of the forward and backward values. The probability of copying a
+  node below w at site j is
+
+  P^F_j P^B_j (FG + S^B_j F + S^F_j G + S^F_j S^B_j N)
+
+  where FG, F, G and N are the sums of f g, f, g and 1 over the nodes
+  below w. The four sums are kept for every node, by walking to the root
+  when an edge is removed or inserted. An untyped site is then a lookup
+  at the nodes of its mutations.
+- **Forward values are stored at the typed sites only.** The forward pass
+  keeps the y of the nodes before each typed site (for a root, and for a
+  node that differs from its parent), the P and S of every site, and the
+  y of each node as it leaves the tree. The backward pass loads the y at
+  each typed site, takes the sums as it goes, and stores nothing.
+- **A typed site is a pass over the nodes in the tree.** The values are
+  computed for each node, the emission applied, and the four sums rebuilt
+  from the leaves upwards.
+- **The frame is reset when P has moved by a factor of 100.** The four
+  terms lose precision as P moves away from 1, so the site is then
+  treated as a typed site is. Here it never happens between two typed
+  sites, and once in the 20,000 sites for a haplotype with none.
+
+The passes are compiled with numba, and hold a value for every node in
+the tree rather than a compressed list. They are tested against the
+matrices and against `decode` on simulations (`tests/test_sweep.py`).
+
 ### Rates
 
 The recombination probability at a site is 1 − exp(−s d), where d is the
@@ -105,8 +153,11 @@ on some of the sites needs a copy of the tree sequence cut down with
 margin of extra sites on each side whose results are discarded. The
 [margins](#windows-need-wide-margins) needed turn out to be wider than a
 window that fits in memory, so the example runs all the sites of the
-dataset in one window, and the dataset is small enough for that. The
-haplotypes run through a `tsls.MatchingManager`.
+dataset in one window, and the dataset is small enough for that.
+
+`posterior.impute` takes the method, "matrices" or "sweep". With the
+matrices the haplotypes run through a `tsls.MatchingManager`. The sweep
+needs no `tsls.Hmm`, and runs in a pool of threads.
 
 ## Data
 
@@ -157,18 +208,22 @@ site (`data_collections/1000G_2504_high_coverage`), and Beagle is
 MAP=../../benchmarking/data/genetic_maps/chr20_HapMapII_GRCh38.txt
 uv run python prepare.py ../../benchmarking/data/tgp_chr20p \
     data/pedigree/20130606_g1k_3202_samples_ped_population.txt data/region
-uv run python impute.py grid data/region $MAP results/region/grid.csv --threads 2
+uv run python impute.py grid data/region $MAP results/region/grid.csv \
+    --method matrices --threads 2
 uv run python impute.py run data/region $MAP results/region/tsls.npz \
-    --scale 10000 --mismatch 1e-4 --threads 1
+    --scale 10000 --mismatch 1e-4 --threads 4
 uv run python beagle.py data/region $MAP data/beagle/beagle.27Feb25.75f.jar \
     results/region/beagle results/region/beagle.npz
 uv run python evaluate.py data/region tsls=results/region/tsls.npz \
     beagle=results/region/beagle.npz
 ```
 
-Each thread holds the matrices of one haplotype, which peak at about 5 GB
-on this dataset. On a machine with 15 GB, `grid` ran with 2 threads, and
-`run` with 2 threads came within 4 GB of the limit and was stopped.
+`grid`, `margins` and `run` take `--method`, which is `sweep` unless it
+is given. With `--method matrices` each thread holds the matrices of one
+haplotype, which peak at about 5 GB on this dataset. On a machine with 15
+GB, `grid` ran with 2 threads, and `run` with 2 threads came within 4 GB
+of the limit and was stopped. With the sweep, `run` with 4 threads took
+0.7 GB.
 
 ## Results
 
@@ -179,8 +234,9 @@ individual, over the untyped sites.
 ### Rates
 
 10 target individuals (20 haplotypes), all 20,000 sites in one window, 2
-threads. The scores are means per haplotype. Values are the mean number
-stored per site, and seconds are for the 20 haplotypes.
+threads, with the matrices. The scores are means per haplotype. Values
+are the mean number stored per site, and seconds are for the 20
+haplotypes.
 
 | scale | mismatch | log likelihood | leave one out | r² | forward values | backward values | seconds |
 |---:|---:|---:|---:|---:|---:|---:|---:|
@@ -198,28 +254,48 @@ stored per site, and seconds are for the 20 haplotypes.
 - **The mismatch probability hardly matters below 10⁻⁴.** The targets are
   exact mosaics of the ancestors (see the leak above), so no mismatches
   are needed. A higher mismatch stores more values and takes longer.
+- **The sweep gives the same row.** At a scale of 10,000 and a mismatch of
+  10⁻⁴ it has the same scores to the digits shown, in 15 s rather than
+  161 s.
 
 ### Accuracy
 
-The same 10 individuals, at a scale of 10,000 and a mismatch probability
-of 10⁻⁴, by the number of panel haplotypes with the minor allele. Beagle
-ran on all 100 targets, and is scored on these 10.
+All 100 target individuals (200 haplotypes), at a scale of 10,000 and a
+mismatch probability of 10⁻⁴, with the sweep. The sites are by the number
+of panel haplotypes with the minor allele.
 
 | minor allele count | sites | minor alleles | tsls r² | Beagle 5.5 r² |
 |:---|---:|---:|---:|---:|
-| 2-5 | 9,399 | 91 | 0.388 | 0.328 |
-| 6-20 | 3,688 | 175 | 0.610 | 0.586 |
-| 21 to 1% | 1,987 | 244 | 0.614 | 0.615 |
-| 1-5% | 1,921 | 649 | 0.824 | 0.792 |
-| 5-50% | 2,506 | 10,467 | 0.932 | 0.930 |
-| all | 19,742 | 11,640 | 0.931 | 0.927 |
+| 0 | 9 | 18 | 0.782 | |
+| 1 | 232 | 238 | 0.331 | 0.364 |
+| 2-5 | 9,399 | 566 | 0.374 | 0.312 |
+| 6-20 | 3,688 | 1,343 | 0.531 | 0.474 |
+| 21 to 1% | 1,987 | 2,119 | 0.661 | 0.633 |
+| 1-5% | 1,921 | 6,975 | 0.810 | 0.785 |
+| 5-50% | 2,506 | 109,975 | 0.948 | 0.943 |
+| all | 19,742 | 121,234 | 0.945 | 0.939 |
 
-- **The two are about level.** tsls is ahead here, with the leak in its
-  favour. On 10 individuals over 14,000 sites of the earlier dataset it
-  was behind (0.933 against 0.942 over all sites), so the difference is
-  within what 10 individuals show.
-- **The probabilities are sensible:** at every frequency they do about as
-  well as an established method given the same typed sites.
+| superpopulation | haplotypes | tsls r² | Beagle 5.5 r² |
+|:---|---:|---:|---:|
+| AFR | 40 | 0.930 | 0.920 |
+| AMR | 40 | 0.951 | 0.948 |
+| EAS | 40 | 0.937 | 0.926 |
+| EUR | 40 | 0.961 | 0.960 |
+| SAS | 40 | 0.947 | 0.942 |
+
+- **The two are about level.** tsls is ahead in every class of site from
+  2 copies up and in every superpopulation, with the leak in its favour.
+  On 10 individuals over 14,000 sites of the earlier dataset it was
+  behind (0.933 against 0.942 over all sites).
+- **The leak shows where the panel has no copy.** At the 9 sites where no
+  panel haplotype has the minor allele, tsls has an r² of 0.78, from the
+  ancestors alone. Beagle has nothing to impute there.
+- **The probabilities are calibrated.** Of the alleles that tsls gives a
+  probability of 0.9 to 0.99 of being derived (0.966 on average), 96.6%
+  are. For Beagle they are 90.8%, against 0.957 on average.
+  `evaluate.py` prints every bin.
+- **The typed alleles come back:** 99.97% of them are the more probable
+  allele at their site.
 
 ### Windows need wide margins
 
@@ -244,8 +320,20 @@ remember for longer, scored worse than they do in one window.
 
 ## Bottlenecks
 
-What limits this use of the forward and backward matrices, on a panel
-with about 20,000 nodes in a tree and 258 typed sites in 20,000:
+On a panel with about 20,000 nodes in a tree and 258 typed sites in
+20,000. All times are for one haplotype over the 20,000 sites, on one
+thread unless they say otherwise.
+
+| | matrices | sweep |
+|:---|---:|---:|
+| forward | 4.3 s | 0.17 s |
+| backward | 3.9 s | 0.63 s |
+| sums | 5.6 s | in the backward pass |
+| values stored | 175 million | 1.2 million |
+| memory | 5.4 GB | 80 MB |
+| largest difference in a probability | | 7 × 10⁻¹² |
+
+### Of the matrices
 
 - **Memory for the matrices.**
   - At the chosen rates a haplotype stores about 4,200 forward and 4,300
@@ -262,10 +350,8 @@ with about 20,000 nodes in a tree and 258 typed sites in 20,000:
     haplotype stored about 1,200 and 1,400 values per site in an early
     test at other rates.
 - **The matrices are only needed for a sum.** Imputation needs one number
-  per site and allele. The forward values could be kept and the sum taken
-  as the backward algorithm runs, which would never store the backward
-  matrix. With sums over nodes inside tsls, neither the copies nor the
-  Python-side pass below would be needed.
+  per site and allele. The sweep takes the sum as the backward pass runs,
+  and stores forward values for the typed sites only.
 - **Summing over nodes takes as long as the two algorithms together.** On
   a window of 3,000 sites, one haplotype took 0.81 s forward, 0.75 s
   backward, and 1.40 s to sum in `posterior.py`. The sum redoes work that
@@ -274,14 +360,50 @@ with about 20,000 nodes in a tree and 258 typed sites in 20,000:
 - **No `start` and `end`.** Viterbi has them, and forward and backward do
   not, so a window needs a cut-down tree sequence and a new index. As
   above, windows are of limited use here anyway.
-- **Time.** About 16 s of CPU per haplotype for 20,000 sites, or 0.8 ms
-  per site (161 s on 2 threads for 20 haplotypes). Beagle imputed all 200
-  haplotypes in 3 s. Beagle runs its HMM on the 258 typed sites and
-  interpolates between them. Running tsls on the typed sites alone was
-  about ten times cheaper per haplotype in an early test on the
-  ancestors alone, but then the probabilities at an untyped site are not
-  those of the model, and an ancestor that is not in the tree at the
-  untyped site has no allele to give.
+- **Time.** About 14 s per haplotype, or 0.7 ms per site (161 s on 2
+  threads for 20 haplotypes). Every site is a pass over the 4,200 stored
+  values, although only 258 sites have an allele.
+
+### Of the sweep
+
+- **Typed sites are four fifths of the time.** A haplotype with every
+  site missing takes 0.02 s forward and 0.14 s backward, which is the
+  cost of the changes to the tree. The 258 typed sites add 0.14 s and
+  0.46 s: 0.6 ms and 1.8 ms each, for 20,000 nodes.
+- **The walks to the root are the rest.** An edge is inserted 10.8 times
+  per site, 47 nodes from the root on average, and each walk updates
+  four sums.
+- **It is bound by memory, not by the processor.** The arrays have an
+  entry for each of the 439,257 nodes, of which 20,000 are in the tree:
+  63 MB for a haplotype, against a cache of 16 MB. With 4 threads a
+  haplotype takes 1.5 to 2.2 s, and so does each of 4 processes run at
+  once. All 200 haplotypes took 112 s on 4 threads.
+- **Beagle is still 50 times faster:** 3 s for all 200 haplotypes, which
+  is 0.015 s each. It runs its HMM on the 258 typed sites and
+  interpolates between them. The sweep's four sums are that
+  interpolation done exactly, for nodes that come and go.
+- **It is not in tsls.** The passes are numba in this example, with their
+  own copy of the model.
+
+What would make it faster, most promising first:
+
+1. **Arrays over the nodes in the tree, not all the nodes.** 20,000
+   entries fit in the cache, which should help every pass, and the
+   threads most.
+2. **Touch only the smaller side at a typed site.** The nodes whose
+   allele matches all take the same map, as at a missing site, so only
+   the others need a new value: the nodes below the mutation, or the
+   rest, whichever is fewer. The forward pass would then store the old
+   values of those nodes alone.
+3. **Share the tree between haplotypes.** The changes to the tree and the
+   walks are the same for every haplotype, so a batch could take them
+   together, with a vector of sums at each node.
+4. **Keep fewer snapshots.** All of chr20p would store about 380 MB for a
+   haplotype. Every k-th typed site could be kept, and the forward pass
+   run again between them.
+
+### Of the model
+
 - **One recombination rate for every node.** tsls divides a recombination
   between all the nodes of the tree sequence, so the scale has no simple
   meaning (a rate of 10,000 per Morgan here is 450 per Morgan onto nodes
@@ -290,9 +412,8 @@ with about 20,000 nodes in a tree and 258 typed sites in 20,000:
 
 ## Not done
 
-- The run of all 100 targets, and so the scores by superpopulation, the
-  calibration of the probabilities, and the sites with 0 or 1 copies of
-  the minor allele in the panel.
+- The sweep in the C library, as a method of `tsls.Hmm`.
+- The rates with all 100 targets: the grid is on 10 of them.
 - A panel inferred without the targets.
 - The panel of ancestors alone (`impute.py grid --ancestors-only`), which
   stores a quarter of the values.
