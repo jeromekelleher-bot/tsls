@@ -19,8 +19,8 @@
  * previous site). The forward algorithm starts from a uniform distribution
  * over the n nodes. Values are normalised at each site (by the maximum for
  * Viterbi and the sum for forward). In Viterbi, values below prune_threshold
- * are then set to likelihood_threshold; in all the algorithms, values below
- * likelihood_threshold are set to it.
+ * are then set to DBL_MIN; in all the algorithms, values below DBL_MIN are
+ * set to it, so that no value underflows to zero.
  *
  * When a node enters the tree it gets the value 0, and so it can only be
  * reached by recombination. When a node leaves the tree, the probability
@@ -37,6 +37,7 @@
 #include "tsls.h"
 
 #include <assert.h>
+#include <float.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
@@ -1692,7 +1693,7 @@ tsls_hmm_push_ceiling(tsls_hmm_t *self, tsk_id_t site, double ceiling)
  *
  * and its recombination_required flag is C >= C* + switch_cost (the
  * ceiling). Nodes whose cost is more than prune_cost above the new best
- * get the cost of likelihood_threshold, floor_cost above it, which also
+ * get the cost of the value DBL_MIN, floor_cost above it, which also
  * caps every cost. The changes are recorded for the traceback. If
  * skip_dead is true, nodes too costly to matter at the next site don't
  * change (see below), so the values stored are not all exact. */
@@ -1876,8 +1877,7 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
     }
     for (j = 0; j < self->num_likelihood_nodes; j++) {
         u = L_nodes[j];
-        L[u].value = TSK_MAX(
-            L[u].value / normalisation_factor, self->params.likelihood_threshold);
+        L[u].value = TSK_MAX(L[u].value / normalisation_factor, DBL_MIN);
     }
     *previous_total = tsls_hmm_total_likelihood(self);
     ret = tsls_compressed_matrix_store_site(
@@ -1925,8 +1925,7 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
             u = L_nodes[j];
             x = (1 - transition->rho) * L[u].value
                 + transition->rho * transition->total / n;
-            L[u].value = TSK_MAX(
-                x / transition->normalisation_factor, self->params.likelihood_threshold);
+            L[u].value = TSK_MAX(x / transition->normalisation_factor, DBL_MIN);
         }
     }
     tsls_hmm_insert_mutation_likelihoods(self, site);
@@ -2598,7 +2597,7 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     self->delta_size = 0;
     self->delta_num_transition = 0;
     self->prune_cost = prune > 0 ? -log(prune) : INFINITY;
-    self->floor_cost = neg_log(self->params.likelihood_threshold);
+    self->floor_cost = -log(DBL_MIN);
     tsls_hmm_next_stamp(self);
     /* The forward algorithm starts from the uniform distribution over the
      * nodes and the backward from 1. */

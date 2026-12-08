@@ -5,7 +5,6 @@
 #include <Python.h>
 #include <numpy/arrayobject.h>
 #include <structmember.h>
-#include <float.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -496,7 +495,6 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *recombinatio
     }
     params.recombination_rate = PyArray_DATA(recombination_array);
     params.mismatch_rate = PyArray_DATA(mismatch_array);
-    params.likelihood_threshold = DBL_MIN;
     params.prune_threshold = 0;
     err = tsls_compressed_matrix_alloc(
         &cm, num_sites, 2 * (self->hmm->num_nodes + 1) * sizeof(double));
@@ -569,7 +567,6 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     if (Hmm_check_state(self) != 0) {
         goto out;
     }
-    params.likelihood_threshold = DBL_MIN;
     params.prune_threshold = 0;
     if (with_matrix) {
         if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|d", matrix_kwlist,

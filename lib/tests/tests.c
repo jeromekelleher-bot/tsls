@@ -215,7 +215,7 @@ test_forest_matching(void)
     tsk_id_t parent[4];
     size_t path_length, j, k, l;
     double total;
-    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho, mu, 0 };
 
     build_forest_ts(&ts, false);
     ret = index_init_acgt(&index, &ts);
@@ -314,7 +314,7 @@ test_bad_inputs(void)
     double left[4], right[4];
     tsk_id_t parent[4];
     size_t path_length;
-    tsls_hmm_params_t params = { rho, zero_mu, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho, zero_mu, 0 };
     tsls_hmm_params_t bad_params;
     double bad_thresholds[] = { -0.1, 1.1, NAN };
     size_t j;
@@ -422,11 +422,11 @@ test_params_change(void)
     double high_rho[] = { 0.5, 0.5, 0.5, 0.5 };
     double low_mu[] = { 1e-6, 1e-6, 1e-3, 1e-6 };
     tsls_hmm_params_t params[] = {
-        { rho, mu, DBL_MIN, 0 },
-        { high_rho, low_mu, 1e-20, 0 },
-        { rho, low_mu, DBL_MIN, 0.5 },
-        { high_rho, mu, DBL_MIN, 0.01 },
-        { rho, mu, DBL_MIN, 0 },
+        { rho, mu, 0 },
+        { high_rho, low_mu, 0 },
+        { rho, low_mu, 0.5 },
+        { high_rho, mu, 0.01 },
+        { rho, mu, 0 },
     };
     size_t j;
 
@@ -865,8 +865,7 @@ dense_forward(const dense_t *self, const tsls_hmm_params_t *params,
         c[j] = sum;
         for (u = 0; u < N; u++) {
             k = j * N + u;
-            f[u] = self->present[k] ? TSK_MAX(f[u] / sum, params->likelihood_threshold)
-                                    : 0;
+            f[u] = self->present[k] ? TSK_MAX(f[u] / sum, DBL_MIN) : 0;
             F[k] = f[u];
         }
     }
@@ -896,9 +895,7 @@ dense_backward(const dense_t *self, const tsls_hmm_params_t *params,
             for (u = 0; u < N; u++) {
                 b[u] = self->continuous[(j + 1) * N + u] ? b[u] : 0;
                 b[u] = ((1 - rho) * b[u] + rho * total / n) / c[j + 1];
-                b[u] = self->present[j * N + u]
-                           ? TSK_MAX(b[u], params->likelihood_threshold)
-                           : 0;
+                b[u] = self->present[j * N + u] ? TSK_MAX(b[u], DBL_MIN) : 0;
             }
         }
         total = 0;
@@ -1217,10 +1214,8 @@ check_forward_backward(
             num_different += !is_close(backward[u], B[j * N + u]);
             total += forward[u] * backward[u];
         }
-        if (params->likelihood_threshold <= DBL_MIN) {
-            /* The probability of the haplotype, given each site's state */
-            CU_ASSERT_DOUBLE_EQUAL(total, 1, 1e-9);
-        }
+        /* The probability of the haplotype, given each site's state */
+        CU_ASSERT_DOUBLE_EQUAL(total, 1, 1e-9);
     }
     CU_ASSERT_EQUAL(num_different, 0);
     tsls_compressed_matrix_free(&fm);
@@ -1310,7 +1305,7 @@ test_against_dense(void)
 {
     const double num_trees_hint[] = { 0, 3, 12 };
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     fixture_t fixture;
     uint64_t rng;
@@ -1406,7 +1401,7 @@ check_fixture(fixture_t *self, uint64_t seed)
     };
     const tsk_size_t m = self->num_sites;
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     uint64_t rng = seed;
     size_t j;
 
@@ -1418,13 +1413,8 @@ check_fixture(fixture_t *self, uint64_t seed)
         random_rates(&rng, m, rho_values, mu_values);
         check_queries(self, &params, seed + j, CHECK_EXACT);
     }
-    /* A floor above the odds of switching, and no floor */
+    /* A prune threshold above the odds of switching */
     constant_rates(m, 0.1, 1e-4, rho_values, mu_values);
-    params.likelihood_threshold = 0.01;
-    check_queries(self, &params, seed, CHECK_VALID);
-    params.likelihood_threshold = 0;
-    check_queries(self, &params, seed, CHECK_EXACT);
-    params.likelihood_threshold = DBL_MIN;
     params.prune_threshold = 0.5;
     check_queries(self, &params, seed, CHECK_VALID);
 }
@@ -1588,7 +1578,7 @@ test_many_alleles(void)
     size_t path_length;
     double rho_values[] = { 0.1 };
     double mu_values[] = { 1e-3 };
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     tsk_size_t j;
 
     for (j = 0; j < TSLS_MAX_ALLELES; j++) {
@@ -1659,7 +1649,7 @@ test_no_sites(void)
     tsls_index_t index;
     tsls_hmm_t hmm;
     tsls_compressed_matrix_t matrix;
-    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho, mu, 0 };
     tsls_allele_t h[1] = { 0 };
     tsls_allele_t match[1];
     double norm[1] = { 1 };
@@ -1708,7 +1698,7 @@ test_bad_arguments(void)
     tsls_index_t index;
     tsls_hmm_t hmm;
     tsls_compressed_matrix_t matrix;
-    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho, mu, 0 };
     tsls_allele_t h[] = { 1, 0, 0, 0 };
     tsls_allele_t low_h[] = { 1, -2, 0, 0 };
     double norm[] = { 1, 1, 1, 1 };
@@ -1798,7 +1788,7 @@ test_match_impossible(void)
     double rho_values[] = { 0.1, 0.1, 0.1, 0.1 };
     double mu_values[] = { 0.01, 0.01, 0.01, 0.01 };
     double norm[] = { 1, 1, 1, 1 };
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     tsls_allele_t h[] = { 1, 0, 2, 0 };
     tsls_compressed_matrix_t matrix;
     viterbi_result_t result;
@@ -1937,7 +1927,7 @@ static void
 test_tree_transitions(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     /* The haplotype of k, which leaves the tree before the last site */
     const tsls_allele_t h_k[] = { 0, 0, 0, 0, 3, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
@@ -2206,7 +2196,7 @@ test_matrix_block_too_small(void)
     tsls_index_t index;
     tsls_hmm_t hmm;
     tsls_compressed_matrix_t matrix;
-    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho, mu, 0 };
     tsls_allele_t h[] = { 0, 0, 0 };
     double norm[] = { 1, 1, 1 };
     viterbi_result_t result;
@@ -2246,7 +2236,7 @@ static void
 test_windows(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     fixture_t fixture;
     uint64_t rng = 11;
@@ -2278,7 +2268,7 @@ static void
 test_missing_data(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     const double num_trees_hint[] = { 0, 6 };
     viterbi_result_t result;
@@ -2328,7 +2318,7 @@ static void
 test_pruning(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     tsls_hmm_params_t pruned;
     tsls_allele_t h[MAX_TEST_SITES];
     fixture_t fixture;
@@ -2336,7 +2326,7 @@ test_pruning(void)
     uint64_t rng = 17;
     /* The odds of switching to a node rather than staying: a node with
      * a value below this is beaten by a switch at the next site, so
-     * flooring or pruning at this value doesn't change the best path */
+     * pruning at this value doesn't change the best path */
     double lossless;
     double mean_num_values;
     tsk_size_t m;
@@ -2360,9 +2350,6 @@ test_pruning(void)
         pruned = params;
         pruned.prune_threshold = lossless;
         check_viterbi_window(&fixture, &pruned, 0, end, h, CHECK_OPTIMAL);
-        pruned = params;
-        pruned.likelihood_threshold = lossless;
-        check_viterbi_window(&fixture, &pruned, 0, end, h, CHECK_OPTIMAL);
 
         /* Strong pruning leaves fewer values */
         pruned = params;
@@ -2379,7 +2366,7 @@ test_statistics(void)
 {
     int ret;
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     tsls_compressed_matrix_t fm, bm;
     fixture_t fixture;
@@ -2451,7 +2438,7 @@ static void
 test_stamp_wraparound(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     viterbi_result_t expected, result;
     fixture_t fixture;
@@ -2491,7 +2478,7 @@ static void
 test_traceback_realloc(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    tsls_hmm_params_t params = { rho_values, mu_values, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     viterbi_result_t expected, result;
     fixture_t fixture;
@@ -2523,7 +2510,7 @@ test_traceback_realloc(void)
 static void
 test_large_arrays(void)
 {
-    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho, mu, 0 };
     const tsls_allele_t h[] = { 1, 0, 0, 0 };
     viterbi_result_t result;
     fixture_t fixture;
@@ -2552,7 +2539,7 @@ verify_node1_path(tsls_hmm_t *hmm, tsk_id_t start, tsk_id_t end)
     double left[4], right[4];
     tsk_id_t parent[4];
     size_t path_length;
-    tsls_hmm_params_t params = { rho, mu, DBL_MIN, 0 };
+    tsls_hmm_params_t params = { rho, mu, 0 };
 
     ret = tsls_hmm_viterbi(
         hmm, &params, start, end, h, match, &path_length, left, right, parent, NULL);
