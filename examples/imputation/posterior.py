@@ -1,0 +1,442 @@
+"""
+Allele probabilities from the forward and backward matrices of tsls, and
+imputation with them.
+
+The product of the forward and backward values of a node at a site is the
+probability that the site was copied from the node. The probability of an
+allele at the site is the sum of these over the nodes that have the allele
+there. A tsls.CompressedMatrix stores a value for few of the nodes, and
+every other node has the value of its nearest ancestor that has one, so
+the sum is taken over the stored nodes, weighted by the number of nodes
+that take their value from each.
+"""
+
+import time
+
+import numba
+import numpy as np
+import tskit
+import tsls
+
+
+@numba.njit(nogil=True, cache=True)
+def _allele_probabilities(
+    num_nodes,
+    sequence_length,
+    edges_left,
+    edges_right,
+    edges_parent,
+    edges_child,
+    insertion_order,
+    removal_order,
+    nodes_time,
+    sites_position,
+    ancestral_allele,
+    mutation_offsets,
+    mutations_node,
+    mutations_parent,
+    mutations_allele,
+    num_alleles,
+    f_offsets,
+    f_nodes,
+    f_values,
+    b_offsets,
+    b_nodes,
+    b_values,
+):
+    num_sites = len(sites_position)
+    num_edges = len(edges_left)
+    P = np.zeros((num_sites, num_alleles))
+    total = np.zeros(num_sites)
+    parent = np.full(num_nodes, -1, dtype=np.int32)
+    # The number of nodes in the subtree below each node, including itself
+    size = np.ones(num_nodes, dtype=np.int64)
+    # The site at which each node last had a forward value, a backward
+    # value, and was listed, so that nothing is cleared between sites.
+    in_f = np.full(num_nodes, -1, dtype=np.int64)
+    in_b = np.full(num_nodes, -1, dtype=np.int64)
+    in_list = np.full(num_nodes, -1, dtype=np.int64)
+    f_value = np.zeros(num_nodes)
+    b_value = np.zeros(num_nodes)
+    # For the listed nodes: the nearest listed ancestor, the probability
+    # below the node, and the number of nodes below its listed children.
+    ancestor = np.full(num_nodes, -1, dtype=np.int32)
+    mass = np.zeros(num_nodes)
+    size_below = np.zeros(num_nodes, dtype=np.int64)
+    listed = np.zeros(num_nodes, dtype=np.int32)
+
+    j = 0
+    k = 0
+    left = 0.0
+    site = 0
+    while j < num_edges or left < sequence_length:
+        while k < num_edges and edges_right[removal_order[k]] == left:
+            e = removal_order[k]
+            k += 1
+            c = edges_child[e]
+            u = edges_parent[e]
+            parent[c] = -1
+            while u != -1:
+                size[u] -= size[c]
+                u = parent[u]
+        while j < num_edges and edges_left[insertion_order[j]] == left:
+            e = insertion_order[j]
+            j += 1
+            c = edges_child[e]
+            u = edges_parent[e]
+            parent[c] = u
+            while u != -1:
+                size[u] += size[c]
+                u = parent[u]
+        right = sequence_length
+        if j < num_edges:
+            right = min(right, edges_left[insertion_order[j]])
+        if k < num_edges:
+            right = min(right, edges_right[removal_order[k]])
+
+        while site < num_sites and sites_position[site] < right:
+            # List the nodes with a forward or a backward value, and the
+            # nodes of the mutations. A node with no parent and no children
+            # is not in the tree, and is not a copying state.
+            n = 0
+            for i in range(f_offsets[site], f_offsets[site + 1]):
+                u = f_nodes[i]
+                if parent[u] == -1 and size[u] == 1:
+                    continue
+                in_f[u] = site
+                f_value[u] = f_values[i]
+                if in_list[u] != site:
+                    in_list[u] = site
+                    listed[n] = u
+                    n += 1
+            for i in range(b_offsets[site], b_offsets[site + 1]):
+                u = b_nodes[i]
+                if parent[u] == -1 and size[u] == 1:
+                    continue
+                in_b[u] = site
+                b_value[u] = b_values[i]
+                if in_list[u] != site:
+                    in_list[u] = site
+                    listed[n] = u
+                    n += 1
+            for m in range(mutation_offsets[site], mutation_offsets[site + 1]):
+                u = mutations_node[m]
+                if parent[u] == -1 and size[u] == 1:
+                    continue
+                if in_list[u] != site:
+                    in_list[u] = site
+                    listed[n] = u
+                    n += 1
+            # A parent is older than its children, so in order of time the
+            # ancestors of a node come after it.
+            order = np.argsort(nodes_time[listed[:n]])
+
+            # From the oldest: find the nearest listed ancestor of each
+            # node, and take its values where the node has none.
+            for i in range(n - 1, -1, -1):
+                u = listed[order[i]]
+                a = parent[u]
+                while a != -1 and in_list[a] != site:
+                    a = parent[a]
+                ancestor[u] = a
+                if in_f[u] != site:
+                    if a == -1:
+                        raise ValueError("Node in tree with no forward value")
+                    f_value[u] = f_value[a]
+                if in_b[u] != site:
+                    if a == -1:
+                        raise ValueError("Node in tree with no backward value")
+                    b_value[u] = b_value[a]
+                mass[u] = 0
+                size_below[u] = 0
+
+            # From the youngest: the nodes below a node that are not below
+            # one of its listed children have its values.
+            for i in range(n):
+                u = listed[order[i]]
+                mass[u] += f_value[u] * b_value[u] * (size[u] - size_below[u])
+                a = ancestor[u]
+                if a == -1:
+                    total[site] += mass[u]
+                else:
+                    mass[a] += mass[u]
+                    size_below[a] += size[u]
+
+            # The nodes below a mutation have its allele, apart from the
+            # nodes below the mutations under it.
+            ancestral = total[site]
+            for m in range(mutation_offsets[site], mutation_offsets[site + 1]):
+                u = mutations_node[m]
+                if parent[u] == -1 and size[u] == 1:
+                    continue
+                P[site, mutations_allele[m]] += mass[u]
+                p = mutations_parent[m]
+                if p == -1:
+                    ancestral -= mass[u]
+                else:
+                    P[site, mutations_allele[p]] -= mass[u]
+            P[site, ancestral_allele[site]] += ancestral
+            site += 1
+        left = right
+    return P, total
+
+
+def tree_arrays(index):
+    """
+    Return the tuple of arrays that allele_probabilities needs from the
+    tree sequence and the alleles of the specified tsls.Index. They are the
+    same for every haplotype, so make them once for an index.
+    """
+    ts = index.ts
+    tables = ts.tables
+    sites = tables.sites
+    mutations = tables.mutations
+    alleles = index.alleles
+    ancestral_state = np.array(
+        tskit.unpack_strings(sites.ancestral_state, sites.ancestral_state_offset),
+        dtype=object,
+    )
+    derived_state = np.array(
+        tskit.unpack_strings(mutations.derived_state, mutations.derived_state_offset),
+        dtype=object,
+    )
+    # The index of each state among the alleles of its site
+    ancestral_allele = np.argmax(alleles == ancestral_state[:, np.newaxis], axis=1)
+    mutations_allele = np.argmax(
+        alleles[mutations.site] == derived_state[:, np.newaxis], axis=1
+    )
+    mutation_offsets = np.searchsorted(mutations.site, np.arange(ts.num_sites + 1))
+    return (
+        ts.num_nodes,
+        ts.sequence_length,
+        tables.edges.left,
+        tables.edges.right,
+        tables.edges.parent,
+        tables.edges.child,
+        tables.indexes.edge_insertion_order,
+        tables.indexes.edge_removal_order,
+        tables.nodes.time,
+        sites.position,
+        ancestral_allele,
+        mutation_offsets,
+        mutations.node,
+        mutations.parent,
+        mutations_allele,
+        alleles.shape[1],
+    )
+
+
+def allele_probabilities(arrays, forward, backward):
+    """
+    Return the (P, total) tuple for the forward and backward matrices of a
+    haplotype. P has a row for each site and a column for each allele of
+    the index: the probability that the site was copied from a node with
+    the allele. total is the sum of each row, which is 1 up to rounding.
+
+    :param arrays: The value of tree_arrays for the index.
+    :param tsls.CompressedMatrix forward: The forward matrix.
+    :param tsls.CompressedMatrix backward: The backward matrix.
+    """
+    return _allele_probabilities(
+        *arrays,
+        forward.offsets,
+        forward.nodes,
+        forward.values,
+        backward.offsets,
+        backward.nodes,
+        backward.values,
+    )
+
+
+def site_windows(num_sites, window_size, margin):
+    """
+    Return the list of (start, end, cut_start, cut_end) tuples of the
+    windows over the sites. The windows [start, end) cover the sites, and
+    each is run on the sites [cut_start, cut_end), which has a margin on
+    each side of it.
+    """
+    windows = []
+    for start in range(0, num_sites, window_size):
+        end = min(start + window_size, num_sites)
+        windows.append(
+            (start, end, max(start - margin, 0), min(end + margin, num_sites))
+        )
+    return windows
+
+
+def cut_sites(ts, start, end):
+    """
+    Return the tree sequence cut down to the sites [start, end), with the
+    same nodes.
+    """
+    position = ts.sites_position
+    left = 0 if start == 0 else position[start]
+    right = ts.sequence_length if end == ts.num_sites else position[end]
+    cut = ts.keep_intervals([[left, right]], simplify=False, record_provenance=False)
+    assert cut.num_sites == end - start
+    return cut
+
+
+def emitted_probabilities(Q, mismatch, num_alleles):
+    """
+    Return the probability of each allele of the haplotype itself at each
+    site, given the probability Q[k, a] that site k was copied from a node
+    with allele a: the haplotype has the allele of the node it copies with
+    probability 1 - (A - 1) mismatch, and each of the other A - 1 alleles
+    of the site with probability mismatch.
+    """
+    match = 1 - (num_alleles - 1) * mismatch
+    P = match[:, np.newaxis] * Q + mismatch * (1 - Q)
+    P[np.arange(Q.shape[1]) >= num_alleles[:, np.newaxis]] = 0
+    return P
+
+
+def leave_one_out(Q, h, mismatch, num_alleles):
+    """
+    Return the (sites, probability) tuple of the sites at which the
+    haplotype h has an allele, and the probability of that allele given the
+    alleles of h at all the other sites.
+
+    Q[k, a] is the probability that site k was copied from a node with
+    allele a, given all of h. Without the allele o observed at the site,
+    the probability of a is in proportion to Q[k, a] / e(o | a), where
+    e(o | a) is the probability of observing o when copying a. The
+    probability of o is the sum of these times e(o | a), normalised:
+    1 / (Q[k, o] / match + (1 - Q[k, o]) / mismatch).
+    """
+    sites = np.flatnonzero(h != tsls.MISSING_DATA)
+    q = np.clip(Q[sites, h[sites]], 0, 1)
+    match = 1 - (num_alleles[sites] - 1) * mismatch
+    return sites, 1 / (q / match + (1 - q) / mismatch)
+
+
+def impute(
+    ts,
+    H,
+    recombination,
+    mismatch,
+    *,
+    window_size=10_000,
+    margin=2_000,
+    num_threads=0,
+    alleles=None,
+):
+    """
+    Impute the missing alleles of the haplotypes against the tree sequence
+    and return the (P, log_likelihood, log_leave_one_out, stats) tuple.
+
+    The forward and backward algorithms run on every site, in windows of
+    window_size sites with margin more sites on each side, whose values
+    are discarded.
+
+    - P[j, k, a] is the probability that haplotype j has allele a at site
+      k, given its observed alleles (see emitted_probabilities).
+    - log_likelihood[j] is the log of the probability of the observed
+      alleles of haplotype j, given that the copying path survives. tsls's
+      forward likelihood is the probability of the alleles and of
+      surviving, times the match probability at each missing site, so this
+      is its ratio to the forward likelihood of a haplotype with every
+      site missing, times the match probabilities of the observed sites.
+    - log_leave_one_out[j] is the sum over the observed sites of haplotype
+      j of the log of the probability of the allele, given the alleles at
+      the other sites (see leave_one_out).
+    - stats is a dictionary of the totals over the runs: the time in
+      seconds of the forward and backward algorithms and of the allele
+      probabilities, the number of forward and backward values stored,
+      and the number of sites they were stored for.
+
+    :param tskit.TreeSequence ts: The tree sequence.
+    :param H: The haplotypes: an int8 array with a row for each one.
+    :param recombination: An array of the recombination probability at each
+        site.
+    :param float mismatch: The mismatch probability, which is above zero.
+    :param alleles: The alleles of the tsls.Index. The default is tskit's
+        numbering.
+    """
+    H = np.asarray(H, dtype=np.int8)
+    num_haplotypes = H.shape[0]
+    log_likelihood = np.zeros(num_haplotypes)
+    log_leave_one_out = np.zeros(num_haplotypes)
+    # With tskit's numbering, the number of alleles is only known for the
+    # sites of a window, so P gets wider if a later window has more.
+    P = np.zeros((num_haplotypes, ts.num_sites, 2), dtype=np.float32)
+    stats = {
+        "forward_time": 0.0,
+        "backward_time": 0.0,
+        "sum_time": 0.0,
+        "forward_values": 0,
+        "backward_values": 0,
+        "sites": 0,
+    }
+    for start, end, cut_start, cut_end in site_windows(
+        ts.num_sites, window_size, margin
+    ):
+        index = tsls.Index(cut_sites(ts, cut_start, cut_end), alleles=alleles)
+        arrays = tree_arrays(index)
+        r = np.ascontiguousarray(recombination[cut_start:cut_end])
+        core = slice(start - cut_start, end - cut_start)
+        num_alleles = index.num_alleles[core].astype(np.int64)
+        log_match = np.log(1 - (num_alleles - 1) * mismatch)
+        extra = index.alleles.shape[1] - P.shape[2]
+        if extra > 0:
+            P = np.pad(P, ((0, 0), (0, 0), (0, extra)))
+        # The forward likelihood of a haplotype with every site missing
+        nothing = np.full(cut_end - cut_start, tsls.MISSING_DATA, dtype=np.int8)
+        factor = tsls.Hmm(index).forward_matrix(nothing, r, mismatch)
+        log_survival = np.sum(np.log(factor.normalisation_factor[core]))
+
+        def run(
+            hmm,
+            j,
+            arrays=arrays,
+            r=r,
+            core=core,
+            num_alleles=num_alleles,
+            log_match=log_match,
+            log_survival=log_survival,
+            cut_start=cut_start,
+            cut_end=cut_end,
+        ):
+            h = np.ascontiguousarray(H[j, cut_start:cut_end])
+            before = time.perf_counter()
+            forward = hmm.forward_matrix(h, r, mismatch)
+            forward_time = time.perf_counter() - before
+            before = time.perf_counter()
+            backward = hmm.backward_matrix(h, r, mismatch, forward.normalisation_factor)
+            backward_time = time.perf_counter() - before
+            before = time.perf_counter()
+            Q, total = allele_probabilities(arrays, forward, backward)
+            sum_time = time.perf_counter() - before
+            if not np.allclose(total, 1, rtol=1e-6):
+                raise ValueError("Copying probabilities do not sum to 1")
+            Q = np.clip(Q[core] / total[core, np.newaxis], 0, 1)
+            h = h[core]
+            sites, probability = leave_one_out(Q, h, mismatch, num_alleles)
+            ll = (
+                np.sum(np.log(forward.normalisation_factor[core]))
+                - log_survival
+                + np.sum(log_match[sites])
+            )
+            return (
+                j,
+                emitted_probabilities(Q, mismatch, num_alleles),
+                float(ll),
+                float(np.sum(np.log(probability))),
+                (forward_time, backward_time, sum_time),
+                (len(forward.values), len(backward.values), forward.num_sites),
+            )
+
+        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
+            for j, window_P, ll, loo, times, counts in manager.run(
+                run, range(num_haplotypes)
+            ):
+                P[j, start:end, : window_P.shape[1]] = window_P
+                log_likelihood[j] += ll
+                log_leave_one_out[j] += loo
+                stats["forward_time"] += times[0]
+                stats["backward_time"] += times[1]
+                stats["sum_time"] += times[2]
+                stats["forward_values"] += counts[0]
+                stats["backward_values"] += counts[1]
+                stats["sites"] += counts[2]
+    return P, log_likelihood, log_leave_one_out, stats

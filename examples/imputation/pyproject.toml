@@ -1,0 +1,34 @@
+[project]
+name = "tsls-imputation-example"
+version = "0.0.0"
+description = "Genotype imputation with the forward and backward matrices of tsls."
+requires-python = ">=3.12"
+dependencies = [
+    "click",
+    "numba",
+    "numpy>=2",
+    "pandas",
+    "tabulate>=0.10.0",
+    "tskit>=1.0.0",
+    "tsls",
+    "zarr>=3.1",
+]
+
+[dependency-groups]
+test = [
+    "msprime",
+    "pytest",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+tsls = { path = "../..", editable = true }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 89

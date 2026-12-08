@@ -10,6 +10,7 @@ files = { glob = [
     "tests/**",
     "verification/**",
     "benchmarking/**",
+    "examples/**",
     "*.toml",
     "docs/**",
     "lib/*.[c,h]",
