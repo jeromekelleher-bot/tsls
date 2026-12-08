@@ -11,7 +11,7 @@
 ```{eval-rst}
 .. autoclass:: tsls.Index
 
-.. autoclass:: tsls.Hmm
+.. autoclass:: tsls.Hmm(index)
     :members: viterbi, viterbi_matrix, forward_matrix, backward_matrix
 
 .. autoclass:: tsls.ViterbiMatch

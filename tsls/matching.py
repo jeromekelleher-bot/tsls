@@ -418,32 +418,14 @@ class Hmm(_tsls.Hmm):
       proportion to the number of nodes, and does not change.
     """
 
-    def __init__(self, index):
-        self._setup(index)
-
-    def _setup(self, index, **options):
+    def __init__(self, index, *, extended_checks=False):
+        # extended_checks is for the tests of tsls, and can change at any
+        # time: it checks the internal state as the algorithms run, which
+        # is slow.
         if not isinstance(index, Index):
             raise TypeError("index must be a tsls.Index")
         self.index = index
-        super().__init__(index, **options)
-
-    @classmethod
-    def _with_options(
-        cls,
-        index,
-        *,
-        extended_checks=False,
-    ):
-        """
-        Return an Hmm for the index with the specified options, which are
-        for the tests of tsls and can change at any time:
-
-        - extended_checks: check the internal state as the algorithms run,
-          which is slow.
-        """
-        hmm = cls.__new__(cls)
-        hmm._setup(index, extended_checks=extended_checks)
-        return hmm
+        super().__init__(index, extended_checks=extended_checks)
 
     def _viterbi_match(self, result, start, end):
         """

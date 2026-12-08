@@ -198,9 +198,7 @@ class TestModelEquivalence:
         q_a = np.full(m, q)
         mu = np.full(m, 0.02)
         r = tsls.recombination_probability(q_a, ts.num_nodes)
-        am = tsls.Hmm._with_options(
-            tsls.Index(ts, alleles=ALLELES), extended_checks=True
-        )
+        am = tsls.Hmm(tsls.Index(ts, alleles=ALLELES), extended_checks=True)
         for h in queries(ts, A, present):
             match = am.viterbi(h, r, mu)
             path = path_by_site(ts, match.left, match.right, match.parent)
@@ -230,9 +228,7 @@ def test_viterbi_values_are_odds(name, rho, mu):
 
 class TestPruneThreshold:
     def run(self, ts, h, rho, mu, threshold, index_min_sites=None):
-        am = tsls.Hmm._with_options(
-            tsls.Index(ts, alleles=ALLELES), extended_checks=True
-        )
+        am = tsls.Hmm(tsls.Index(ts, alleles=ALLELES), extended_checks=True)
         match = am.viterbi(
             h, rho, mu, prune_threshold=threshold, index_min_sites=index_min_sites
         )
