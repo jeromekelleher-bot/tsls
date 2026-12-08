@@ -534,7 +534,7 @@ out:
 /* Run the Viterbi algorithm, returning (path_length, left, right, parent,
  * matched_haplotype), followed, if with_matrix, by the compressed matrix of
  * normalised Viterbi values with flags. Storing the values processes every
- * site in full, so only a run without them takes index_min_sites. */
+ * site in full, so only a run without them takes sparse_min_sites. */
 static PyObject *
 Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
 {
@@ -542,7 +542,7 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     PyObject *ret = NULL;
     PyObject *matrix = NULL;
     static char *kwlist[] = { "haplotype", "recombination", "mismatch", "start", "end",
-        "prune_threshold", "index_min_sites", NULL };
+        "prune_threshold", "sparse_min_sites", NULL };
     static char *matrix_kwlist[] = { "haplotype", "recombination", "mismatch", "start",
         "end", "prune_threshold", NULL };
     PyObject *haplotype = NULL;
@@ -560,7 +560,7 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     bool cm_allocated = false;
     size_t num_edges;
     int start, end;
-    int index_min_sites = TSLS_DEFAULT_INDEX_MIN_SITES;
+    int sparse_min_sites = TSLS_DEFAULT_SPARSE_MIN_SITES;
     npy_intp dims[1];
     size_t num_sites;
 
@@ -577,11 +577,11 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     } else {
         if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|di", kwlist, &haplotype,
                 &recombination, &mismatch, &start, &end, &params.prune_threshold,
-                &index_min_sites)) {
+                &sparse_min_sites)) {
             goto out;
         }
         /* Set for every run, so that it never carries over from the last */
-        err = tsls_hmm_set_index_min_sites(self->hmm, index_min_sites);
+        err = tsls_hmm_set_sparse_min_sites(self->hmm, sparse_min_sites);
         if (err != 0) {
             handle_library_error(err);
             goto out;

@@ -819,7 +819,7 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int flags)
 
     memset(self, 0, sizeof(tsls_hmm_t));
     self->flags = flags;
-    self->index_min_sites = TSLS_DEFAULT_INDEX_MIN_SITES;
+    self->sparse_min_sites = TSLS_DEFAULT_SPARSE_MIN_SITES;
     self->index = index;
     self->tree_sequence = index->tree_sequence;
     self->num_sites = index->num_sites;
@@ -972,7 +972,7 @@ tsls_hmm_clear_params(tsls_hmm_t *self)
  * with a site left after the first, and a value larger than the number of
  * sites numbers none, so that every site is processed in full. */
 int
-tsls_hmm_set_index_min_sites(tsls_hmm_t *self, int min_sites)
+tsls_hmm_set_sparse_min_sites(tsls_hmm_t *self, int min_sites)
 {
     int ret = 0;
 
@@ -980,7 +980,7 @@ tsls_hmm_set_index_min_sites(tsls_hmm_t *self, int min_sites)
         ret = TSLS_ERR_BAD_PARAM_VALUE;
         goto out;
     }
-    self->index_min_sites = min_sites;
+    self->sparse_min_sites = min_sites;
 out:
     return ret;
 }
@@ -2633,7 +2633,7 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
                        && position[self->tree_end_site] < tp.interval.right) {
                     self->tree_end_site++;
                 }
-                if (self->tree_end_site - site >= self->index_min_sites) {
+                if (self->tree_end_site - site >= self->sparse_min_sites) {
                     ret = tsls_hmm_number_tree(self, site);
                     if (ret != 0) {
                         goto out;

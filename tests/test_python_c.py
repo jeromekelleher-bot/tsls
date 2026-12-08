@@ -451,7 +451,7 @@ class TestHmm:
         assert list(result[3][: result[0]]) == [1]
 
     @pytest.mark.parametrize(
-        "name", ["num_threads", "sparse", "count_distinct", "index_min_sites"]
+        "name", ["num_threads", "sparse", "count_distinct", "sparse_min_sites"]
     )
     def test_unknown_keyword(self, name):
         with pytest.raises(TypeError):
@@ -601,48 +601,48 @@ class TestHmm:
             prune_threshold=0.5,
         )
         if method == "viterbi":
-            kwargs["index_min_sites"] = 1
+            kwargs["sparse_min_sites"] = 1
         result = getattr(hmm, method)(**kwargs)
         assert list(result[3][: result[0]]) == [0]
         assert list(result[4]) == NODE_HAPLOTYPES[0]
 
-    def test_viterbi_matrix_no_index_min_sites(self):
+    def test_viterbi_matrix_no_sparse_min_sites(self):
         # Storing the values processes every site in full
         hmm = _tsls.Hmm(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
-        with pytest.raises(TypeError, match="index_min_sites"):
-            hmm.viterbi_matrix(h, RATE, RATE, 0, NUM_SITES, index_min_sites=1)
+        with pytest.raises(TypeError, match="sparse_min_sites"):
+            hmm.viterbi_matrix(h, RATE, RATE, 0, NUM_SITES, sparse_min_sites=1)
         with pytest.raises(TypeError):
             hmm.viterbi_matrix(h, RATE, RATE, 0, NUM_SITES, 0.5, 1)
         result = hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, 0.5, 1)
         assert list(result[3][: result[0]]) == [0]
 
-    @pytest.mark.parametrize("index_min_sites", [0, -1, -(2**31)])
-    def test_viterbi_bad_index_min_sites(self, index_min_sites):
+    @pytest.mark.parametrize("sparse_min_sites", [0, -1, -(2**31)])
+    def test_viterbi_bad_sparse_min_sites(self, sparse_min_sites):
         hmm = _tsls.Hmm(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
         with pytest.raises(ValueError, match="Bad parameter value"):
-            hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, index_min_sites=index_min_sites)
+            hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, sparse_min_sites=sparse_min_sites)
         # The Hmm can still be used
         result = hmm.viterbi(h, RATE, RATE, 0, NUM_SITES)
         assert list(result[3][: result[0]]) == [0]
 
-    def test_viterbi_bad_index_min_sites_type(self):
+    def test_viterbi_bad_sparse_min_sites_type(self):
         hmm = _tsls.Hmm(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
         for bad_value in ["x", None, 1.5, []]:
             with pytest.raises(TypeError):
-                hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, index_min_sites=bad_value)
+                hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, sparse_min_sites=bad_value)
         with pytest.raises(OverflowError):
-            hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, index_min_sites=2**31)
+            hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, sparse_min_sites=2**31)
 
-    def test_viterbi_index_min_sites(self):
+    def test_viterbi_sparse_min_sites(self):
         # A tree is numbered, and its sites can then be processed sparsely,
-        # if it has at least index_min_sites sites. The default is 16,
+        # if it has at least sparse_min_sites sites. The default is 16,
         # whatever the run before used.
         hmm = _tsls.Hmm(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
-        for index_min_sites, sparse in [
+        for sparse_min_sites, sparse in [
             (1, True),
             (None, False),
             (NUM_SITES, True),
@@ -651,8 +651,8 @@ class TestHmm:
             (2**31 - 1, False),
         ]:
             kwargs = {}
-            if index_min_sites is not None:
-                kwargs["index_min_sites"] = index_min_sites
+            if sparse_min_sites is not None:
+                kwargs["sparse_min_sites"] = sparse_min_sites
             result = hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, **kwargs)
             assert list(result[3][: result[0]]) == [0]
             assert (hmm.num_sparse_sites > 0) == sparse
@@ -984,7 +984,7 @@ class TestHmm:
         with pytest.raises(TypeError):
             run_method(hmm, method, h, prune_threshold=0.5)
         with pytest.raises(TypeError):
-            run_method(hmm, method, h, index_min_sites=1)
+            run_method(hmm, method, h, sparse_min_sites=1)
 
     @pytest.mark.parametrize("method", MATRIX_METHODS)
     def test_matrix_too_many_arguments(self, method):

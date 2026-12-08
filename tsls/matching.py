@@ -457,7 +457,7 @@ class Hmm(_tsls.Hmm):
         end=None,
         *,
         prune_threshold=None,
-        index_min_sites=None,
+        sparse_min_sites=None,
     ):
         """
         Run the Viterbi algorithm on a haplotype over the sites
@@ -475,13 +475,13 @@ class Hmm(_tsls.Hmm):
             are below this, as a fraction of the value of the best node at
             the site. See :class:`tsls.Hmm`. The default is 0, which
             follows every node.
-        :param int index_min_sites: Only for tuning how long a run takes:
+        :param int sparse_min_sites: Only for tuning how long a run takes:
             the path that is returned is as likely whatever the value. A
-            site where few nodes change can be processed without visiting
-            the others, once the nodes of its tree have been numbered. A
-            tree is numbered if it has at least this many sites to match,
-            so 1 numbers every tree, and a number larger than the number
-            of sites numbers none. The default is 16.
+            site where few nodes change can be processed sparsely, without
+            visiting the others, once the nodes of its tree have been
+            numbered. A tree is numbered if it has at least this many
+            sites to match, so 1 numbers every tree, and a number larger
+            than the number of sites numbers none. The default is 16.
         :return: The :class:`tsls.ViterbiMatch`.
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
         """
@@ -490,8 +490,8 @@ class Hmm(_tsls.Hmm):
         options = {}
         if prune_threshold is not None:
             options["prune_threshold"] = prune_threshold
-        if index_min_sites is not None:
-            options["index_min_sites"] = index_min_sites
+        if sparse_min_sites is not None:
+            options["sparse_min_sites"] = sparse_min_sites
         result = super().viterbi(
             h,
             _site_rate(recombination, self.index.ts.num_sites),
