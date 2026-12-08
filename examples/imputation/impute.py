@@ -88,6 +88,11 @@ def cli():
 )
 @click.option("--first-site", default=20_000, show_default=True)
 @click.option("--num-sites", default=14_000, show_default=True)
+@click.option(
+    "--ancestors-only",
+    is_flag=True,
+    help="Take the sample nodes out of the panel, leaving tsinfer's ancestors",
+)
 @threads_option
 @window_option
 @margin_option
@@ -100,6 +105,7 @@ def grid(
     num_individuals,
     first_site,
     num_sites,
+    ancestors_only,
     threads,
     window_size,
     margin,
@@ -115,6 +121,8 @@ def grid(
     end = first_site + num_sites
     rows = individual_rows(len(truth), num_individuals)
     ts = posterior.cut_sites(panel, first_site, end)
+    if ancestors_only:
+        ts = prepare.make_panel(ts, ts.samples())
     truth = truth[rows, first_site:end]
     typed = typed[first_site:end]
     panel_count = panel_count[first_site:end]
@@ -253,6 +261,9 @@ def run(dataset, genetic_map, output, scale, mismatch, threads, window_size, mar
         num_threads=threads,
     )
     stats["elapsed_time"] = time.perf_counter() - before
+    # The typed alleles are observed, so they should be the more probable
+    observed = truth[:, typed] == 1
+    stats["typed_agreement"] = float(np.mean((P[:, typed, 1] > 0.5) == observed))
     stats.update(
         scale=scale,
         mismatch=mismatch,
