@@ -141,6 +141,10 @@ class TestRecombination:
         # 1 cM and 4 cM, in Morgans
         np.testing.assert_allclose(r, [0, 1 - np.exp(-0.02), 1 - np.exp(-0.08)])
 
+    def test_individual_rows(self):
+        np.testing.assert_array_equal(impute.individual_rows(20, 2), [0, 1, 10, 11])
+        np.testing.assert_array_equal(impute.individual_rows(6, 3), np.arange(6))
+
     def test_typed_haplotypes(self):
         truth = np.array([[0, 1, 1], [1, 0, 0]])
         H = impute.typed_haplotypes(truth, np.array([True, False, True]))
@@ -154,8 +158,8 @@ class TestScores:
         classes = evaluate.site_classes(counts, 10_000)
         labels = [evaluate.CLASSES[j][0] for j in classes]
         assert labels == [
-            "0-1",
-            "0-1",
+            "0",
+            "1",
             "2-5",
             "2-5",
             "6-20",
@@ -166,8 +170,8 @@ class TestScores:
             "1-5%",
             "5-50%",
             "5-50%",
-            "0-1",
-            "0-1",
+            "1",
+            "0",
         ]
 
     def test_r_squared(self):
@@ -202,6 +206,23 @@ class TestScores:
         assert result["r2"] == pytest.approx(
             np.corrcoef(dosage.ravel(), true_dosage.ravel())[0, 1] ** 2
         )
+
+    def test_score_is_of_the_minor_allele(self):
+        # Two sites that differ only in which allele is derived
+        one_truth = np.array([[1], [0], [0], [0], [0], [0]])
+        one_probability = np.array([[0.7], [0.2], [0.4], [0.3], [0.1], [0.1]])
+        truth = np.hstack([one_truth, 1 - one_truth])
+        probability = np.hstack([one_probability, 1 - one_probability])
+        both = evaluate.score(truth, probability, np.array([True, False]))
+        one = evaluate.score(one_truth, one_probability, np.array([True]))
+        assert one["r2"] < 1
+        assert both["r2"] == pytest.approx(one["r2"])
+        assert both["minor"] == 2
+        assert both["found"] == 1
+        assert both["wrong"] == 0
+        # Read as the derived allele, the score is for telling the sites apart
+        derived = evaluate.score(truth, probability, np.array([True, True]))
+        assert derived["r2"] > both["r2"]
 
     def test_score_classes(self):
         rng = np.random.default_rng(1)

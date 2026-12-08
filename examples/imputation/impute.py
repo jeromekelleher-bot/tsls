@@ -43,6 +43,17 @@ def typed_haplotypes(truth, typed):
     return H
 
 
+def individual_rows(num_haplotypes, num_individuals):
+    """
+    Return the rows of both haplotypes of the specified number of
+    individuals, spread evenly over the haplotypes, which are in pairs.
+    """
+    individuals = np.linspace(
+        0, num_haplotypes // 2, num_individuals, endpoint=False
+    ).astype(int)
+    return np.sort(np.concatenate([2 * individuals, 2 * individuals + 1]))
+
+
 def floats(text):
     return [float(value) for value in text.split(",")]
 
@@ -70,10 +81,10 @@ def cli():
 @click.option("--scales", default="1,100,10000", show_default=True)
 @click.option("--mismatches", default="1e-4,1e-3,1e-2", show_default=True)
 @click.option(
-    "--num-haplotypes",
-    default=20,
+    "--num-individuals",
+    default=10,
     show_default=True,
-    help="The number of target haplotypes, spread evenly over the targets",
+    help="The number of target individuals, spread evenly over the targets",
 )
 @click.option("--first-site", default=20_000, show_default=True)
 @click.option("--num-sites", default=14_000, show_default=True)
@@ -86,7 +97,7 @@ def grid(
     output,
     scales,
     mismatches,
-    num_haplotypes,
+    num_individuals,
     first_site,
     num_sites,
     threads,
@@ -94,7 +105,7 @@ def grid(
     margin,
 ):
     """
-    Impute some of the haplotypes over some of the sites with each
+    Impute some of the targets over some of the sites with each
     recombination scale and mismatch probability, and write a row for each
     to the OUTPUT csv file: the mean log likelihood and leave-one-out score
     per haplotype (see posterior.impute), which need no truth, and the
@@ -102,15 +113,15 @@ def grid(
     """
     panel, _, truth, _, typed, panel_count = prepare.load_dataset(dataset)
     end = first_site + num_sites
-    rows = np.linspace(0, len(truth), num_haplotypes, endpoint=False).astype(int)
-    # Keep the haplotypes of an individual together, for the dosage
-    rows = np.unique(np.concatenate([rows - rows % 2, rows - rows % 2 + 1]))
+    rows = individual_rows(len(truth), num_individuals)
     ts = posterior.cut_sites(panel, first_site, end)
     truth = truth[rows, first_site:end]
     typed = typed[first_site:end]
     panel_count = panel_count[first_site:end]
     H = typed_haplotypes(truth, typed)
-    print(f"{len(rows)} haplotypes, {num_sites} sites, {np.sum(typed)} typed")
+    print(
+        f"{len(rows)} haplotypes, {num_sites} sites, {np.sum(typed)} typed", flush=True
+    )
     results = []
     for scale in floats(scales):
         r = recombination(genetic_map, ts.sites_position, scale)
@@ -138,6 +149,9 @@ def grid(
                     "r2": scores.r2["all"],
                     "r2 2-5": scores.r2["2-5"],
                     "r2 6-20": scores.r2["6-20"],
+                    "r2 21 to 1%": scores.r2["21 to 1%"],
+                    "r2 1-5%": scores.r2["1-5%"],
+                    "r2 5-50%": scores.r2["5-50%"],
                     "wrong": scores.wrong["all"],
                     "forward values": stats["forward_values"] / stats["sites"],
                     "backward values": stats["backward_values"] / stats["sites"],
@@ -155,7 +169,7 @@ def grid(
 @click.option("--scale", required=True, type=float)
 @click.option("--mismatch", required=True, type=float)
 @click.option("--margins", default="0,500,1000,2000,4000", show_default=True)
-@click.option("--num-haplotypes", default=4, show_default=True)
+@click.option("--num-individuals", default=2, show_default=True)
 @click.option("--first-site", default=20_000, show_default=True)
 @click.option("--num-sites", default=18_000, show_default=True)
 @threads_option
@@ -166,7 +180,7 @@ def margins(
     scale,
     mismatch,
     margins,
-    num_haplotypes,
+    num_individuals,
     first_site,
     num_sites,
     threads,
@@ -178,7 +192,7 @@ def margins(
     """
     panel, _, truth, _, typed, _ = prepare.load_dataset(dataset)
     end = first_site + num_sites
-    rows = np.linspace(0, len(truth), num_haplotypes, endpoint=False).astype(int)
+    rows = individual_rows(len(truth), num_individuals)
     ts = posterior.cut_sites(panel, first_site, end)
     H = typed_haplotypes(truth[rows, first_site:end], typed[first_site:end])
     r = recombination(genetic_map, ts.sites_position, scale)
