@@ -604,7 +604,8 @@ class Hmm(_tsls.Hmm):
             ``probabilities[j, a]`` is the probability that site ``j`` was
             copied from a node with allele ``a`` of ``index.alleles[j]``.
             It has a column for each allele of the site with the most
-            alleles (``max(index.num_alleles)``), and each row sums to 1.
+            alleles (``max(index.num_alleles)``). Each row sums to 1 up to
+            rounding, so a probability can be a little below 0 or above 1.
             ``normalisation_factor`` is the array that
             :meth:`forward_matrix` gives for the haplotype: the sum of its
             logs is the log likelihood.
