@@ -586,6 +586,36 @@ class Hmm(_tsls.Hmm):
         )
         return CompressedMatrix(self.index.ts, *arrays)
 
+    def allele_probabilities(self, h, recombination, mismatch):
+        """
+        Return the probability that each site of a haplotype was copied
+        from a node with each allele, given the alleles of the haplotype.
+        This is the sum, over the nodes with the allele at the site, of the
+        product of their forward and backward values, computed without
+        storing either matrix. Sites at which the haplotype is
+        :data:`tsls.MISSING_DATA` cost little: a haplotype with alleles at
+        few of the sites is much faster than one with alleles at all of
+        them.
+
+        :param h: The haplotype.
+        :param recombination: The recombination probability at each site.
+        :param mismatch: The probability of each alternative allele at each site.
+        :return: A tuple ``(probabilities, normalisation_factor)``.
+            ``probabilities[j, a]`` is the probability that site ``j`` was
+            copied from a node with allele ``a`` of ``index.alleles[j]``.
+            It has a column for each allele of the site with the most
+            alleles (``max(index.num_alleles)``), and each row sums to 1.
+            ``normalisation_factor`` is the array that
+            :meth:`forward_matrix` gives for the haplotype: the sum of its
+            logs is the log likelihood.
+        :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
+        """
+        return super().allele_probabilities(
+            h,
+            _site_rate(recombination, self.index.ts.num_sites),
+            _site_rate(mismatch, self.index.ts.num_sites),
+        )
+
 
 class MatchingManager:
     """

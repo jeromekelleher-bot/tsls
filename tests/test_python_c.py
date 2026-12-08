@@ -385,7 +385,13 @@ def run_method(hmm, method, h, recombination=RATE, mismatch=RATE, **kwargs):
     return getattr(hmm, method)(*args, **kwargs)
 
 
-METHODS = ["viterbi", "viterbi_matrix", "forward_matrix", "backward_matrix"]
+METHODS = [
+    "viterbi",
+    "viterbi_matrix",
+    "forward_matrix",
+    "backward_matrix",
+    "allele_probabilities",
+]
 VITERBI_METHODS = ["viterbi", "viterbi_matrix"]
 MATRIX_METHODS = ["forward_matrix", "backward_matrix"]
 STATISTICS = [
@@ -503,6 +509,8 @@ class TestHmm:
             hmm.forward_matrix(h, RATE, RATE)
         with pytest.raises(SystemError, match="not initialised"):
             hmm.backward_matrix(h, RATE, RATE, np.ones(NUM_SITES))
+        with pytest.raises(SystemError, match="not initialised"):
+            hmm.allele_probabilities(h, RATE, RATE)
         for name in STATISTICS:
             with pytest.raises(SystemError, match="not initialised"):
                 getattr(hmm, name)
@@ -853,7 +861,9 @@ class TestHmm:
                 for a, b in zip(result, expected):
                     np.testing.assert_array_equal(a, b)
 
-    @pytest.mark.parametrize("method", ["viterbi", "viterbi_matrix", "forward_matrix"])
+    @pytest.mark.parametrize(
+        "method", ["viterbi", "viterbi_matrix", "forward_matrix", "allele_probabilities"]
+    )
     def test_match_impossible(self, method):
         # No node has G at the first site, and there is no mismatch
         hmm = _tsls.Hmm(acgt_index())
@@ -996,6 +1006,75 @@ class TestHmm:
         with pytest.raises(TypeError):
             getattr(hmm, method)(*args, 0.5)
 
+    def test_allele_probabilities(self):
+        hmm = _tsls.Hmm(example_index())
+        h = haplotype(NODE_HAPLOTYPES[1])
+        result = hmm.allele_probabilities(h, RATE, RATE)
+        assert isinstance(result, tuple)
+        assert len(result) == 2
+        probabilities, norm = result
+        # A column for each allele of the site with the most alleles
+        assert probabilities.dtype == np.float64
+        assert probabilities.shape == (NUM_SITES, 3)
+        assert np.all(probabilities[[0, 2], 2] == 0)
+        np.testing.assert_allclose(np.sum(probabilities, axis=1), 1)
+        # Node 1 is the most likely, so its alleles are
+        assert list(np.argmax(probabilities, axis=1)) == NODE_HAPLOTYPES[1]
+        assert norm.dtype == np.float64
+        assert norm.shape == (NUM_SITES,)
+        np.testing.assert_allclose(norm, hmm.forward_matrix(h, RATE, RATE)[0])
+
+    def test_allele_probabilities_no_data(self):
+        # Every node is in the tree, so with no alleles they are equally
+        # likely, and the probability of an allele is the fraction of the
+        # nodes that have it
+        hmm = _tsls.Hmm(example_index())
+        h = haplotype([_tsls.MISSING_DATA] * NUM_SITES)
+        probabilities, norm = hmm.allele_probabilities(h, RATE, RATE)
+        states = np.array(ALL_NODE_HAPLOTYPES)
+        for allele in range(3):
+            np.testing.assert_allclose(
+                probabilities[:, allele], np.mean(states == allele, axis=0), atol=1e-12
+            )
+        # The sites have 2, 3 and 2 alleles
+        np.testing.assert_allclose(norm, 1 - np.array([1, 2, 1]) * RATE)
+
+    def test_allele_probabilities_keywords(self):
+        hmm = _tsls.Hmm(example_index())
+        h = haplotype(NODE_HAPLOTYPES[1])
+        expected = hmm.allele_probabilities(h, RATE, RATE)
+        result = hmm.allele_probabilities(haplotype=h, recombination=RATE, mismatch=RATE)
+        for a, b in zip(result, expected):
+            np.testing.assert_array_equal(a, b)
+
+    def test_allele_probabilities_arguments(self):
+        hmm = _tsls.Hmm(example_index())
+        args = [haplotype(NODE_HAPLOTYPES[1]), RATE, RATE]
+        for k in range(len(args)):
+            with pytest.raises(TypeError):
+                hmm.allele_probabilities(*args[:k])
+        with pytest.raises(TypeError):
+            hmm.allele_probabilities(*args, np.ones(NUM_SITES))
+        # The sites are not a window, and there is no pruning
+        for name in ["start", "end", "prune_threshold", "normalisation_factor"]:
+            with pytest.raises(TypeError):
+                hmm.allele_probabilities(*args, **{name: 0})
+
+    def test_allele_probabilities_release_memory(self):
+        # The working memory of a run is kept for the next, and freed with
+        # the traceback. It is not part of the total memory.
+        hmm = _tsls.Hmm(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        total_memory = hmm.total_memory
+        expected = hmm.allele_probabilities(h, RATE, RATE)
+        assert hmm.total_memory == total_memory
+        for _ in range(2):
+            hmm._release_memory()
+            for other in [NODE_HAPLOTYPES[5], NODE_HAPLOTYPES[0]]:
+                result = hmm.allele_probabilities(haplotype(other), RATE, RATE)
+            for a, b in zip(result, expected):
+                np.testing.assert_array_equal(a, b)
+
     @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
     def test_backward_matrix_normalisation_factor_size(self, size):
         hmm = _tsls.Hmm(example_index())
@@ -1073,6 +1152,27 @@ class TestHmm:
             for j, parent in enumerate(parents):
                 expected = [(0,), (1,), SAME_HAPLOTYPE[5], (None,)][(j + k) % 4]
                 assert parent in expected
+
+    def test_allele_probabilities_threads(self):
+        index = example_index()
+        haplotypes = [haplotype(h) for h in NODE_HAPLOTYPES.values()]
+        hmm = _tsls.Hmm(index)
+        expected = [hmm.allele_probabilities(h, RATE, RATE)[0] for h in haplotypes]
+
+        def run(k):
+            hmm = _tsls.Hmm(index)
+            results = []
+            for j in range(200):
+                h = haplotypes[(j + k) % len(haplotypes)]
+                results.append(hmm.allele_probabilities(h, RATE, RATE)[0])
+            return results
+
+        with concurrent.futures.ThreadPoolExecutor(4) as executor:
+            results = list(executor.map(run, range(8)))
+        for k, probabilities in enumerate(results):
+            assert len(probabilities) == 200
+            for j, result in enumerate(probabilities):
+                np.testing.assert_array_equal(result, expected[(j + k) % 3])
 
 
 class TestModule:

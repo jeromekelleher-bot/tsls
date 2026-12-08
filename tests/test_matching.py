@@ -276,6 +276,27 @@ def make_matcher(ts):
     return tsls.Hmm(tsls.Index(ts, alleles=ALLELES), extended_checks=True)
 
 
+def check_allele_probabilities(am, h, rho, mu, A, F, B, c, *, rtol=1e-12):
+    """
+    Check the allele probabilities and normalisation factors of the Hmm for
+    the haplotype against the forward and backward values F and B and the
+    normalisation factors c of the reference: the probability of an allele at
+    a site is the sum of F * B over the nodes that have it.
+    """
+    Q, norm = am.allele_probabilities(h, rho, mu)
+    num_alleles = int(np.max(am.index.num_alleles))
+    assert Q.dtype == np.float64
+    assert Q.shape == (len(A), num_alleles)
+    assert norm.dtype == np.float64
+    np.testing.assert_allclose(norm, c, rtol=rtol)
+    expected = np.zeros_like(Q)
+    for allele in range(num_alleles):
+        expected[:, allele] = np.sum(np.where(A == allele, F * B, 0), axis=1)
+    np.testing.assert_allclose(Q, expected, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(np.sum(Q, axis=1), 1)
+    return Q
+
+
 def assert_matches_equal(match1, match2):
     """
     Check that two ViterbiMatches have the same path and matched haplotype.
@@ -363,6 +384,7 @@ class TestAgainstReference:
             )
             np.testing.assert_allclose(bm.decode(), B, rtol=1e-12, atol=1e-300)
             np.testing.assert_allclose(np.sum(F * B, axis=1), 1)
+            check_allele_probabilities(am, h, rho, mu, A, F, B, c)
 
 
 class TestViterbiPaths:
@@ -1267,6 +1289,7 @@ def check_against_reference(ts, h, rho, mu, *, rtol=1e-12):
     B = reference.backward(A, present, continuous, h, rho_a, mu_a, len(ALLELES), n, c)
     np.testing.assert_allclose(bm.decode(), B, rtol=rtol, atol=1e-300)
     np.testing.assert_allclose(np.sum(F * B, axis=1), 1)
+    check_allele_probabilities(am, h, rho, mu, A, F, B, c, rtol=rtol)
     return path
 
 
@@ -2033,6 +2056,168 @@ class TestIndexTables:
             np.testing.assert_array_equal(fm1.decode(), fm2.decode())
 
 
+def mostly_missing(H, seed, fractions=(0.5, 0.9, 1)):
+    """
+    Return the haplotypes with each of the specified fractions of their
+    sites missing, at random.
+    """
+    rng = np.random.default_rng(seed)
+    result = []
+    for h in H:
+        for fraction in fractions:
+            h = np.array(h, dtype=np.int8)
+            h[rng.random(len(h)) < fraction] = tsls.MISSING_DATA
+            result.append(h)
+    return result
+
+
+def check_allele_probabilities_against_reference(ts, h, rho, mu, alleles=ALLELES):
+    """
+    Check the allele probabilities of the haplotype against the reference
+    implementation, with a rate for every site or one for all of them, and
+    one list of alleles for every site or a list for each.
+    """
+    per_site = not isinstance(alleles[0], str)
+    index = tsls.Index(ts, alleles=padded(alleles) if per_site else alleles)
+    A, present, continuous = reference.node_states(ts, alleles)
+    m = ts.num_sites
+    rho_a = np.broadcast_to(rho, m)
+    mu_a = np.broadcast_to(mu, m)
+    args = (A, present, continuous, h, rho_a, mu_a, index.num_alleles, ts.num_nodes)
+    F, c = reference.forward(*args)
+    B = reference.backward(*args, c)
+    am = tsls.Hmm(index, extended_checks=True)
+    return check_allele_probabilities(am, h, rho, mu, A, F, B, c, rtol=1e-9)
+
+
+class TestAlleleProbabilities:
+    """
+    Hmm.allele_probabilities for haplotypes that are mostly missing, as when
+    imputing: the sites with no allele are not passes over the nodes. The
+    tests against the reference implementation above check it for haplotypes
+    with alleles at most of their sites.
+    """
+
+    @pytest.mark.parametrize(("rho", "mu"), PARAMS)
+    def test_examples(self, example, rho, mu):
+        ts, A, present, _ = example
+        for h in mostly_missing(queries(ts, A, present)[:4], 1):
+            check_allele_probabilities_against_reference(ts, h, rho, mu)
+
+    @pytest.mark.parametrize("seed", [1, 2, 3])
+    @pytest.mark.parametrize("num_trees_hint", [0, 6, 30])
+    def test_wright_fisher(self, seed, num_trees_hint):
+        ts = wright_fisher_ts(seed, num_trees_hint=num_trees_hint)
+        A, present, _ = reference.node_states(ts, ALLELES)
+        rng = np.random.default_rng(seed)
+        m = ts.num_sites
+        rates = [
+            (0.02, 0.01),
+            (10 ** rng.uniform(-4, -0.5, size=m), 10 ** rng.uniform(-3, -1, size=m)),
+            # The scale of the values moves fast between the sites with
+            # alleles, or not at all
+            (0.9, 0.19),
+            (1e-8, 1e-8),
+            (1, 0.01),
+            (0, 0.01),
+        ]
+        for h in mostly_missing(noisy_queries(ts, A, present, seed)[:2], seed):
+            for rho, mu in rates:
+                check_allele_probabilities_against_reference(ts, h, rho, mu)
+
+    @pytest.mark.parametrize("seed", [1, 2])
+    def test_per_site_alleles(self, example, seed):
+        # The alleles are numbered as the Index numbers them, and a site
+        # has no probability of an allele that is not in its list
+        ts, _, _, _ = example
+        lists = random_site_alleles(ts, seed)
+        num_alleles = np.array([len(row) for row in lists])
+        rng = np.random.default_rng(seed)
+        for fraction in [0, 0.7]:
+            h = (rng.random(ts.num_sites) * num_alleles).astype(np.int8)
+            h[rng.random(ts.num_sites) < fraction] = tsls.MISSING_DATA
+            Q = check_allele_probabilities_against_reference(
+                ts, h, 0.02, 0.01, alleles=lists
+            )
+            assert Q.shape[1] == np.max(num_alleles)
+            for j, row in enumerate(lists):
+                assert np.all(Q[j, len(row) :] == 0)
+
+    def test_no_data(self):
+        # With no alleles, and every node in the tree at every site, the
+        # nodes are equally likely
+        ts = single_tree_ts()
+        A, present, _ = reference.node_states(ts, ALLELES)
+        assert np.all(present)
+        am = make_matcher(ts)
+        h = np.full(ts.num_sites, tsls.MISSING_DATA, dtype=np.int8)
+        Q, norm = am.allele_probabilities(h, 0.1, 0.01)
+        for allele in range(len(ALLELES)):
+            np.testing.assert_allclose(
+                Q[:, allele], np.mean(A == allele, axis=1), atol=1e-12
+            )
+        np.testing.assert_allclose(norm, 1 - (len(ALLELES) - 1) * 0.01)
+
+    def test_observed_allele(self):
+        # With little mismatch, a site is copied from a node with the
+        # allele of the haplotype
+        ts = two_tree_ts()
+        A, present, _ = reference.node_states(ts, ALLELES)
+        am = make_matcher(ts)
+        for h in queries(ts, A, present)[:3]:
+            Q, _ = am.allele_probabilities(h, 0.01, 1e-6)
+            assert np.all(Q[np.arange(ts.num_sites), h] > 0.999)
+
+    def test_log_likelihood(self, example):
+        ts, A, present, _ = example
+        am = make_matcher(ts)
+        for h in mostly_missing(queries(ts, A, present)[:2], 2, [0, 0.8]):
+            _, norm = am.allele_probabilities(h, 0.02, 0.01)
+            log_likelihood = am.forward_matrix(h, 0.02, 0.01).log_likelihood
+            assert np.sum(np.log(norm)) == pytest.approx(log_likelihood)
+
+    def test_repeated_runs(self):
+        # The working memory of a run is used by the runs after it, and
+        # freed with the traceback
+        ts = wright_fisher_ts(5, num_trees_hint=12)
+        A, present, _ = reference.node_states(ts, ALLELES)
+        am = make_matcher(ts)
+        H = mostly_missing(noisy_queries(ts, A, present, 5)[:3], 5)
+        first = [am.allele_probabilities(h, 0.02, 0.01) for h in H]
+        am.viterbi(H[0], 0.02, 0.01)
+        am._release_memory()
+        for h, expected in zip(reversed(H), reversed(first)):
+            for x, y in zip(am.allele_probabilities(h, 0.02, 0.01), expected):
+                np.testing.assert_array_equal(x, y)
+
+    def test_match_impossible(self):
+        # No node has "-" at the first site, and there is no mismatch
+        ts = two_tree_ts()
+        am = make_matcher(ts)
+        h = np.full(ts.num_sites, tsls.MISSING_DATA, dtype=np.int8)
+        h[0] = ALLELES.index("-")
+        with pytest.raises(tsls.MatchImpossible):
+            am.allele_probabilities(h, 0.01, 0)
+        Q, _ = am.allele_probabilities(h, 0.01, 0.01)
+        np.testing.assert_allclose(np.sum(Q, axis=1), 1)
+
+    def test_bad_haplotype(self):
+        ts = two_tree_ts()
+        am = make_matcher(ts)
+        h = np.zeros(ts.num_sites, dtype=np.int8)
+        with pytest.raises(ValueError, match="haplotype"):
+            am.allele_probabilities(h[:-1], 0.01, 0.01)
+        h[1] = len(ALLELES)
+        with pytest.raises(ValueError, match="Haplotype allele"):
+            am.allele_probabilities(h, 0.01, 0.01)
+
+    def test_no_sites(self):
+        am = tsls.Hmm(tsls.Index(no_sites_ts()))
+        Q, norm = am.allele_probabilities(np.zeros(0, dtype=np.int8), 0.01, 0.01)
+        assert Q.shape == (0, 0)
+        assert norm.shape == (0,)
+
+
 def test_match_outside_window_is_missing():
     ts = two_tree_ts()
     m = ts.num_sites
@@ -2172,8 +2357,10 @@ def test_parameters_change(name):
             vm = hmm.viterbi_matrix(h, rho, mu, **matrix_options)
             fm = hmm.forward_matrix(h, rho, mu)
             bm = hmm.backward_matrix(h, rho, mu, fm.normalisation_factor)
-            results.append((match, vm, fm, bm))
-        (match1, vm1, fm1, bm1), (match2, vm2, fm2, bm2) = results
+            results.append((match, vm, fm, bm, hmm.allele_probabilities(h, rho, mu)))
+        (match1, vm1, fm1, bm1, ap1), (match2, vm2, fm2, bm2, ap2) = results
+        for x, y in zip(ap1, ap2):
+            np.testing.assert_array_equal(x, y)
         assert_matches_equal(match1, match2)
         assert_matches_equal(vm1, vm2)
         assert match1.mean_traceback_size == match2.mean_traceback_size
@@ -2204,6 +2391,11 @@ def test_scalar_rates(name):
             bm1 = am.backward_matrix(h, rho_a, mu_a, fm1.normalisation_factor)
             bm2 = am.backward_matrix(h, rho, mu, fm2.normalisation_factor)
             np.testing.assert_array_equal(bm1.values, bm2.values)
+            for x, y in zip(
+                am.allele_probabilities(h, rho_a, mu_a),
+                am.allele_probabilities(h, rho, mu),
+            ):
+                np.testing.assert_array_equal(x, y)
 
 
 def test_missing_data_value():
