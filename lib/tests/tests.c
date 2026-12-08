@@ -926,9 +926,9 @@ is_close(double a, double b)
 
 /* A tree sequence with its index and dense reference, and HMMs that process
  * Viterbi sites in each of the ways there are: with the default settings
- * (numbering the trees that span many sites), numbering every tree, and
- * processing every site in full. */
-enum { HMM_DEFAULT, HMM_INDEXED, HMM_FULL, NUM_HMMS };
+ * (numbering the trees that span many sites), with every tree numbered so
+ * that sites are sparse wherever they can be, and with every site dense. */
+enum { HMM_DEFAULT, HMM_SPARSE, HMM_DENSE, NUM_HMMS };
 
 typedef struct {
     tsk_treeseq_t ts;
@@ -957,10 +957,10 @@ fixture_init(fixture_t *self)
         CU_ASSERT_EQUAL_FATAL(ret, 0);
         self->num_sparse_sites[j] = 0;
     }
-    ret = tsls_hmm_set_sparse_min_sites(&self->hmm[HMM_INDEXED], 1);
+    ret = tsls_hmm_set_sparse_min_sites(&self->hmm[HMM_SPARSE], 1);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    /* No tree has this many sites, so every site is processed in full */
-    ret = tsls_hmm_set_sparse_min_sites(&self->hmm[HMM_FULL], INT_MAX);
+    /* No tree has this many sites, so every site is dense */
+    ret = tsls_hmm_set_sparse_min_sites(&self->hmm[HMM_DENSE], INT_MAX);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
 }
 
@@ -1154,13 +1154,13 @@ check_viterbi_window(fixture_t *self, const tsls_hmm_params_t *params, tsk_id_t 
         CU_ASSERT(level < CHECK_OPTIMAL || is_close(value, optimum));
         self->num_sparse_sites[j] += self->hmm[j].num_sparse_sites;
     }
-    CU_ASSERT_EQUAL(self->hmm[HMM_FULL].num_sparse_sites, 0);
-    /* Storing the values processes every site in full */
+    CU_ASSERT_EQUAL(self->hmm[HMM_DENSE].num_sparse_sites, 0);
+    /* Storing the values processes every site densely */
     fixture_matrix_alloc(self, &matrix);
     value = check_viterbi_path(
-        self, &self->hmm[HMM_INDEXED], params, start, end, h, &matrix);
+        self, &self->hmm[HMM_SPARSE], params, start, end, h, &matrix);
     CU_ASSERT(level < CHECK_OPTIMAL || is_close(value, optimum));
-    CU_ASSERT_EQUAL(self->hmm[HMM_INDEXED].num_sparse_sites, 0);
+    CU_ASSERT_EQUAL(self->hmm[HMM_SPARSE].num_sparse_sites, 0);
     if (level >= CHECK_EXACT) {
         check_viterbi_matrix(self, params, start, end, h, &matrix);
     }
@@ -1326,7 +1326,7 @@ test_against_dense(void)
                 random_rates(&rng, m, rho_values, mu_values);
                 check_all(&fixture, &params, h);
             }
-            CU_ASSERT(fixture.num_sparse_sites[HMM_INDEXED] > 0);
+            CU_ASSERT(fixture.num_sparse_sites[HMM_SPARSE] > 0);
             if (num_trees_hint[j] == 0) {
                 CU_ASSERT_EQUAL(tsk_treeseq_get_num_trees(&fixture.ts), 1);
                 CU_ASSERT(fixture.num_sparse_sites[HMM_DEFAULT] > 0);
@@ -2058,7 +2058,7 @@ check_sparse_script(tsk_size_t num_sites, tsk_size_t num_mutations,
     fixture_init(&fixture);
     check_fixture(&fixture, seed);
     /* Sites are processed sparsely when every tree is numbered */
-    CU_ASSERT(fixture.num_sparse_sites[HMM_INDEXED] > 0);
+    CU_ASSERT(fixture.num_sparse_sites[HMM_SPARSE] > 0);
     CU_ASSERT_EQUAL(fixture.num_sparse_sites[HMM_DEFAULT], 0);
     fixture_free(&fixture);
 }
@@ -2182,7 +2182,7 @@ test_sparse_many_nodes(void)
         build_star_ts(&fixture.ts, num_leaves[j]);
         fixture_init(&fixture);
         check_fixture(&fixture, 7 + j);
-        CU_ASSERT(fixture.num_sparse_sites[HMM_INDEXED] > 0);
+        CU_ASSERT(fixture.num_sparse_sites[HMM_SPARSE] > 0);
         fixture_free(&fixture);
     }
 }
@@ -2309,7 +2309,7 @@ test_missing_data(void)
             h[j] = TSLS_MISSING_DATA;
         }
         check_all(&fixture, &params, h);
-        CU_ASSERT(fixture.num_sparse_sites[HMM_INDEXED] > 0);
+        CU_ASSERT(fixture.num_sparse_sites[HMM_SPARSE] > 0);
         fixture_free(&fixture);
     }
 }
@@ -2371,7 +2371,7 @@ test_statistics(void)
     tsls_compressed_matrix_t fm, bm;
     fixture_t fixture;
     tsls_hmm_t *sparse = &fixture.hmm[HMM_DEFAULT];
-    tsls_hmm_t *full = &fixture.hmm[HMM_FULL];
+    tsls_hmm_t *dense = &fixture.hmm[HMM_DENSE];
     uint64_t rng = 23;
     double m;
     int j;
@@ -2392,40 +2392,41 @@ test_statistics(void)
     }
 
     /* The roots have values at every site. Sparse sites update fewer nodes
-     * than sites processed in full, which update every node with a
-     * value. */
+     * than dense sites, which update every node with a value. */
     check_viterbi_path(&fixture, sparse, &params, 0, (tsk_id_t) m, h, NULL);
-    check_viterbi_path(&fixture, full, &params, 0, (tsk_id_t) m, h, NULL);
+    check_viterbi_path(&fixture, dense, &params, 0, (tsk_id_t) m, h, NULL);
     CU_ASSERT(sparse->num_sparse_sites > 0);
     CU_ASSERT(tsls_hmm_get_mean_num_values(sparse) >= 1);
-    CU_ASSERT(tsls_hmm_get_mean_num_values(full) >= 1);
-    CU_ASSERT(tsls_hmm_get_mean_num_updated(full) >= tsls_hmm_get_mean_num_values(full));
+    CU_ASSERT(tsls_hmm_get_mean_num_values(dense) >= 1);
     CU_ASSERT(
-        tsls_hmm_get_mean_num_updated(sparse) < tsls_hmm_get_mean_num_updated(full));
+        tsls_hmm_get_mean_num_updated(dense) >= tsls_hmm_get_mean_num_values(dense));
+    CU_ASSERT(
+        tsls_hmm_get_mean_num_updated(sparse) < tsls_hmm_get_mean_num_updated(dense));
     CU_ASSERT_EQUAL(
         tsls_hmm_get_mean_traceback_size(sparse), tsls_hmm_get_mean_num_values(sparse));
     CU_ASSERT(tsls_hmm_get_mean_delta_size(sparse) > 0);
-    CU_ASSERT(tsls_hmm_get_mean_delta_size(full) > 0);
+    CU_ASSERT(tsls_hmm_get_mean_delta_size(dense) > 0);
     CU_ASSERT_EQUAL(sparse->stats_num_sites, fixture.num_sites);
     CU_ASSERT((double) sparse->stats_max_values >= tsls_hmm_get_mean_num_values(sparse));
 
     /* The means are over the sites of the window */
-    check_viterbi_path(&fixture, full, &params, 10, 20, h, NULL);
-    CU_ASSERT_EQUAL(full->stats_num_sites, 10);
+    check_viterbi_path(&fixture, dense, &params, 10, 20, h, NULL);
+    CU_ASSERT_EQUAL(dense->stats_num_sites, 10);
     CU_ASSERT_EQUAL(
-        tsls_hmm_get_mean_num_values(full), (double) full->stats_total_values / 10);
+        tsls_hmm_get_mean_num_values(dense), (double) dense->stats_total_values / 10);
 
     /* Forward and backward update the nodes whose values they store */
     fixture_matrix_alloc(&fixture, &fm);
     fixture_matrix_alloc(&fixture, &bm);
-    ret = tsls_hmm_forward(full, &params, h, &fm);
+    ret = tsls_hmm_forward(dense, &params, h, &fm);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    CU_ASSERT_EQUAL(tsls_hmm_get_mean_num_updated(full),
+    CU_ASSERT_EQUAL(tsls_hmm_get_mean_num_updated(dense),
         (double) tsls_compressed_matrix_get_total_values(&fm) / m);
-    CU_ASSERT(tsls_hmm_get_mean_num_values(full) <= tsls_hmm_get_mean_num_updated(full));
-    ret = tsls_hmm_backward(full, &params, h, fm.normalisation_factor, &bm);
+    CU_ASSERT(
+        tsls_hmm_get_mean_num_values(dense) <= tsls_hmm_get_mean_num_updated(dense));
+    ret = tsls_hmm_backward(dense, &params, h, fm.normalisation_factor, &bm);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    CU_ASSERT_EQUAL(tsls_hmm_get_mean_num_updated(full),
+    CU_ASSERT_EQUAL(tsls_hmm_get_mean_num_updated(dense),
         (double) tsls_compressed_matrix_get_total_values(&bm) / m);
     tsls_compressed_matrix_free(&fm);
     tsls_compressed_matrix_free(&bm);

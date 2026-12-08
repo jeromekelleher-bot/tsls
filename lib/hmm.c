@@ -22,6 +22,14 @@
  * are then set to DBL_MIN; in all the algorithms, values below DBL_MIN are
  * set to it, so that no value underflows to zero.
  *
+ * A site is processed in one of two ways. Dense processing visits every
+ * node with a value, and is what the forward and backward algorithms always
+ * do. Sparse processing, in Viterbi only, visits just the nodes that
+ * mismatch at the site, which it finds from a numbering of the tree: a tree
+ * is numbered if it has at least sparse_min_sites sites, and a site of a
+ * numbered tree is sparse when it can be and dense otherwise (see
+ * tsls_hmm_process_site_viterbi_sparse).
+ *
  * When a node enters the tree it gets the value 0, and so it can only be
  * reached by recombination. When a node leaves the tree, the probability
  * of continuing from it is only the probability of recombination. So a node
@@ -970,7 +978,7 @@ tsls_hmm_clear_params(tsls_hmm_t *self)
 /* Number a tree for sparse sites (see tsls_hmm_number_tree) if at least
  * this many of its remaining sites could be sparse; 1 numbers every tree
  * with a site left after the first, and a value larger than the number of
- * sites numbers none, so that every site is processed in full. */
+ * sites numbers none, so that every site is dense. */
 int
 tsls_hmm_set_sparse_min_sites(tsls_hmm_t *self, int min_sites)
 {
@@ -1686,8 +1694,9 @@ tsls_hmm_push_ceiling(tsls_hmm_t *self, tsk_id_t site, double ceiling)
     return pse;
 }
 
-/* Process a Viterbi site, in costs (see docs/likelihood_model.md). With
- * C* the best cost after the previous site, each node's cost becomes
+/* Process a dense Viterbi site, visiting every node with a value, in costs
+ * (see docs/likelihood_model.md). With C* the best cost after the previous
+ * site, each node's cost becomes
  *
  *     min(C, C* + switch_cost) + emission cost,
  *
@@ -1698,7 +1707,7 @@ tsls_hmm_push_ceiling(tsls_hmm_t *self, tsk_id_t site, double ceiling)
  * skip_dead is true, nodes too costly to matter at the next site don't
  * change (see below), so the values stored are not all exact. */
 static int WARN_UNUSED
-tsls_hmm_process_site_viterbi(tsls_hmm_t *self, const tsk_id_t site,
+tsls_hmm_process_site_viterbi_dense(tsls_hmm_t *self, const tsk_id_t site,
     const tsls_allele_t state, bool skip_dead, tsls_compressed_matrix_t *output)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
@@ -1955,7 +1964,7 @@ out:
 }
 
 /*===================================================================
- * Indexed trees
+ * Sparse Viterbi sites
  *===================================================================
  */
 
@@ -2038,7 +2047,7 @@ cmp_mutation_range(const void *a, const void *b)
     return (x->order > y->order) - (x->order < y->order);
 }
 
-/* Number the part of the current tree that indexed sites need, from the
+/* Number the part of the current tree that sparse sites need, from the
  * first site of the tree's sites that remain, site, in preorder (see
  * tsls_hmm_t), and sort each remaining site's mutation ranges.
  *
@@ -2293,10 +2302,10 @@ tsls_hmm_flag_at(const tsls_hmm_t *self, tsk_id_t u, tsk_id_t site)
     return L->value >= self->ceiling[site] && self->ceiling_pse[site] <= L->site;
 }
 
-/* Remove u from the list of an indexed tree, given its nearest listed
+/* Remove u from the list of a numbered tree, given its nearest listed
  * ancestor. */
 static void
-tsls_hmm_unlist_indexed(tsls_hmm_t *self, tsk_id_t u, tsk_id_t ancestor)
+tsls_hmm_unlist_numbered(tsls_hmm_t *self, tsk_id_t u, tsk_id_t ancestor)
 {
     tsk_id_t *restrict L_nodes = self->likelihood_nodes;
     const int j = self->list_position[u];
@@ -2332,7 +2341,7 @@ tsls_hmm_coalesce_nodes(
                 tsls_hmm_deferred_cost(self, L[u].value, L[u].site),
                 tsls_hmm_deferred_cost(self, L[a].value, L[a].site))
             && tsls_hmm_flag_at(self, u, site) == tsls_hmm_flag_at(self, a, site)) {
-            tsls_hmm_unlist_indexed(self, u, a);
+            tsls_hmm_unlist_numbered(self, u, a);
         }
     }
 }
@@ -2341,7 +2350,7 @@ tsls_hmm_coalesce_nodes(
  * nearest listed ancestor, in a preorder sweep of the listed bits with a
  * stack of the listed ancestors. */
 static void
-tsls_hmm_compact_indexed(tsls_hmm_t *self, tsk_id_t site)
+tsls_hmm_compact_numbered(tsls_hmm_t *self, tsk_id_t site)
 {
     const tsls_likelihood_t *restrict L = self->likelihood;
     const int32_t *restrict preorder = self->preorder;
@@ -2374,7 +2383,7 @@ tsls_hmm_compact_indexed(tsls_hmm_t *self, tsk_id_t site)
                         tsls_hmm_deferred_cost(self, L[a].value, L[a].site))
                     && tsls_hmm_flag_at(self, u, site)
                            == tsls_hmm_flag_at(self, a, site)) {
-                    tsls_hmm_unlist_indexed(self, u, a);
+                    tsls_hmm_unlist_numbered(self, u, a);
                     continue;
                 }
             }
@@ -2386,23 +2395,24 @@ tsls_hmm_compact_indexed(tsls_hmm_t *self, tsk_id_t site)
     self->compact_size = self->num_likelihood_nodes;
 }
 
-/* Process a Viterbi site of a numbered tree, touching only the listed nodes
- * that mismatch, if the best node matches; otherwise, or if matching isn't
- * free, the site is processed in full. Returns 1 if the site was processed
- * here and 0 if it must be processed in full.
+/* Process a sparse Viterbi site of a numbered tree, updating only the listed
+ * nodes that mismatch, if the best node matches; otherwise, or if matching
+ * isn't free, the site is dense. Returns 1 if the site was processed here
+ * and 0 if it must be processed densely.
  *
  * A node's state gives its cost as the cost it last changed to, lowered by
  * any smaller ceiling since, which is its cost if it matches (see
- * tsls_hmm_process_site_viterbi). If the best node matches, the best cost is
- * the same as at the previous site: its cost is at most the ceiling, and
- * the costs of the other nodes can only rise. So only the mismatching nodes
- * change: those in the segments of the site's mutation ranges with alleles
- * other than the query's. A node with a mutation at the site whose match
- * differs from its parent's gets its own state first, as a copy of the
- * state it inherits. The touched nodes are coalesced at this site and the
- * next, and the whole list when it has grown enough. */
+ * tsls_hmm_process_site_viterbi_dense). If the best node matches, the best
+ * cost is the same as at the previous site: its cost is at most the
+ * ceiling, and the costs of the other nodes can only rise. So only the
+ * mismatching nodes change: those in the segments of the site's mutation
+ * ranges with alleles other than the query's. A node with a mutation at the
+ * site whose match differs from its parent's gets its own state first, as a
+ * copy of the state it inherits. The touched nodes are coalesced at this
+ * site and the next, and the whole list when it has grown enough. */
 static int WARN_UNUSED
-tsls_hmm_process_site_indexed(tsls_hmm_t *self, tsk_id_t site, tsls_allele_t state)
+tsls_hmm_process_site_viterbi_sparse(
+    tsls_hmm_t *self, tsk_id_t site, tsls_allele_t state)
 {
     int ret = 0;
     tsls_likelihood_t *restrict L = self->likelihood;
@@ -2498,7 +2508,7 @@ tsls_hmm_process_site_indexed(tsls_hmm_t *self, tsk_id_t site, tsls_allele_t sta
                     matched = tsls_hmm_deferred_cost(self, L[u].value, L[u].site);
                     if (matched >= dead && matched > best) {
                         /* Dead: the matching cost serves (see
-                         * tsls_hmm_process_site_viterbi) */
+                         * tsls_hmm_process_site_viterbi_dense) */
                         continue;
                     }
                     tree[u].recombination_required
@@ -2526,7 +2536,7 @@ tsls_hmm_process_site_indexed(tsls_hmm_t *self, tsk_id_t site, tsls_allele_t sta
     self->touched = tmp;
     self->num_prev_touched = self->num_touched;
     if (self->num_likelihood_nodes > self->compact_size + self->compact_size / 2 + 16) {
-        tsls_hmm_compact_indexed(self, site);
+        tsls_hmm_compact_numbered(self, site);
         self->num_prev_touched = 0;
     }
     self->currents_stale = true;
@@ -2585,7 +2595,7 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     first_site = direction > 0 ? start : end - 1;
     /* Viterbi costs start at 0 as of the site before the first, and a node
      * is pruned if its value relative to the best is below prune (see
-     * tsls_hmm_process_site_viterbi) */
+     * tsls_hmm_process_site_viterbi_dense) */
     self->last_site = first_site - 1;
     self->end_site = end;
     if (mode == MODE_VITERBI) {
@@ -2646,7 +2656,8 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
             tsls_hmm_next_stamp(self);
             handled = 0;
             if (self->tree_numbered) {
-                handled = tsls_hmm_process_site_indexed(self, site, haplotype[site]);
+                handled
+                    = tsls_hmm_process_site_viterbi_sparse(self, site, haplotype[site]);
             }
             if (handled < 0) {
                 ret = handled;
@@ -2654,7 +2665,7 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
                 if (self->currents_stale) {
                     tsls_hmm_refresh_currents(self);
                 }
-                ret = tsls_hmm_process_site_viterbi(
+                ret = tsls_hmm_process_site_viterbi_dense(
                     self, site, haplotype[site], skip_dead, output);
                 if (ret == 0 && self->tree_numbered) {
                     tsls_hmm_set_list_index(self);
@@ -2712,10 +2723,10 @@ tsls_hmm_undo_traceback_entries(tsls_hmm_t *self, const tsls_traceback_delta_t *
  *
  * The flag at site j of the path's node u, whether the path switched into
  * it at j, is C >= ceiling[j] where C is u's cost after site j - 1 (and the
- * tree transitions before j), as tsls_hmm_process_site_viterbi computes
- * it. u inherits the state of its nearest listed ancestor r after site j:
- * any node merged into r at j had the same flag. r's state before j is
- * restored by undoing the site's own changes, and gives C as the cost it
+ * tree transitions before j), as tsls_hmm_process_site_viterbi_dense
+ * computes it. u inherits the state of its nearest listed ancestor r after
+ * site j: any node merged into r at j had the same flag. r's state before j
+ * is restored by undoing the site's own changes, and gives C as the cost it
  * last changed to, at a site s, lowered by any smaller ceiling since: so
  * the flag is C >= ceiling[j] and no ceiling after s and before j is
  * smaller than ceiling[j] (ceiling_pse[j] <= s). */

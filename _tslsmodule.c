@@ -534,7 +534,7 @@ out:
 /* Run the Viterbi algorithm, returning (path_length, left, right, parent,
  * matched_haplotype), followed, if with_matrix, by the compressed matrix of
  * normalised Viterbi values with flags. Storing the values processes every
- * site in full, so only a run without them takes sparse_min_sites. */
+ * site densely, so only a run without them takes sparse_min_sites. */
 static PyObject *
 Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
 {
