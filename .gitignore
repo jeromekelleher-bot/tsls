@@ -232,6 +232,10 @@ benchmarking/data/
 benchmarking/results/
 benchmarking/callgrind/
 
+# Example data and results
+examples/*/data/
+examples/*/results/
+
 # Downloaded by meson for the C tests
 lib/subprojects/packagecache/
 lib/subprojects/tskit-*/

@@ -4,6 +4,7 @@
 prune .github
 prune benchmarking
 prune docs
+prune examples
 prune verification
 prune lib/subprojects
 prune lib/tests
