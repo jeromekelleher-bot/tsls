@@ -1,7 +1,7 @@
 /* Tests of the C library. Every case in the library is run here, apart
  * from failures to allocate memory, and the results are checked against a
- * dense implementation of the model (as in the Python tests, which test the
- * algorithms on a wider range of examples). */
+ * matrix-based reference implementation of the model (as in the Python
+ * tests, which test the algorithms on a wider range of examples). */
 
 #include "tsls.h"
 
@@ -275,8 +275,8 @@ test_forest_matching(void)
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT(tsls_compressed_matrix_get_total_values(&fm) > 0);
 
-    /* The Python tests check the values against a dense implementation;
-     * here we just check that the outputs are populated. */
+    /* The Python tests check the values against a matrix-based
+     * implementation; here we just check that the outputs are populated. */
     for (j = 0; j < 4; j++) {
         CU_ASSERT(fm.normalisation_factor[j] > 0);
         total = 0;
@@ -621,17 +621,18 @@ build_wf_ts(tsk_treeseq_t *ts, uint64_t seed, double num_trees_hint)
 }
 
 /*===================================================================
- * Dense reference
+ * Matrix-based reference
  *===================================================================
  */
 
-/* A dense implementation of the Li and Stephens HMM over all the nodes of a
- * tree sequence, as a reference (see tests/dense.py). The states at a site
- * are the nodes in the tree there (those with a parent or a child). A node
- * can only be copied from one site to the next without recombination if it
- * is in every tree from the tree of the previous site to the tree of this
- * one. The trees are found from the edge table, and the states are encoded
- * as ACGT. Arrays are indexed by site * num_nodes + node. */
+/* A matrix-based implementation of the Li and Stephens HMM, with a value
+ * for every node of a tree sequence at every site, as a reference (see
+ * tests/dense.py). The states at a site are the nodes in the tree there
+ * (those with a parent or a child). A node can only be copied from one site
+ * to the next without recombination if it is in every tree from the tree of
+ * the previous site to the tree of this one. The trees are found from the
+ * edge table, and the states are encoded as ACGT. Arrays are indexed by
+ * site * num_nodes + node. */
 typedef struct {
     tsk_size_t num_sites;
     tsk_size_t num_nodes;
@@ -641,9 +642,9 @@ typedef struct {
     tsls_allele_t *allele;
     bool *present;
     bool *continuous;
-} dense_t;
+} reference_t;
 
-#define DENSE_NUM_ALLELES 4
+#define REFERENCE_NUM_ALLELES 4
 
 /* Find the parent of each node in the tree at position x, and whether each
  * node is in the tree. */
@@ -668,7 +669,7 @@ tree_at(const tsk_treeseq_t *ts, double x, tsk_id_t *parent, bool *in_tree)
 }
 
 static void
-dense_init(dense_t *self, const tsk_treeseq_t *ts)
+reference_init(reference_t *self, const tsk_treeseq_t *ts)
 {
     const tsk_size_t N = tsk_treeseq_get_num_nodes(ts);
     const tsk_size_t m = tsk_treeseq_get_num_sites(ts);
@@ -732,7 +733,7 @@ dense_init(dense_t *self, const tsk_treeseq_t *ts)
 }
 
 static void
-dense_free(dense_t *self)
+reference_free(reference_t *self)
 {
     free(self->parent);
     free(self->allele);
@@ -741,10 +742,10 @@ dense_free(dense_t *self)
 }
 
 static double
-dense_emission(tsls_allele_t node_state, tsls_allele_t state, double mu)
+reference_emission(tsls_allele_t node_state, tsls_allele_t state, double mu)
 {
     if (state == TSLS_MISSING_DATA || node_state == state) {
-        return 1 - (DENSE_NUM_ALLELES - 1) * mu;
+        return 1 - (REFERENCE_NUM_ALLELES - 1) * mu;
     }
     return mu;
 }
@@ -755,8 +756,8 @@ dense_emission(tsls_allele_t node_state, tsls_allele_t state, double mu)
  * each site, normalised by the maximum, are stored in it, and the maximum
  * values in c. */
 static double
-dense_viterbi(const dense_t *self, const tsls_hmm_params_t *params, tsk_id_t start,
-    tsk_id_t end, const tsls_allele_t *h, double *V, double *c)
+reference_viterbi(const reference_t *self, const tsls_hmm_params_t *params,
+    tsk_id_t start, tsk_id_t end, const tsls_allele_t *h, double *V, double *c)
 {
     const tsk_size_t N = self->num_nodes;
     const double n = (double) N;
@@ -778,7 +779,7 @@ dense_viterbi(const dense_t *self, const tsls_hmm_params_t *params, tsk_id_t sta
         for (u = 0; u < N; u++) {
             x = continuous[u] ? v[u] : 0;
             x = TSK_MAX(x * (1 - rho + rho / n), rho / n);
-            x *= dense_emission(
+            x *= reference_emission(
                 self->allele[(tsk_size_t) j * N + u], h[j], params->mismatch_rate[j]);
             v[u] = present[u] ? x : 0;
             max = TSK_MAX(max, v[u]);
@@ -799,11 +800,11 @@ dense_viterbi(const dense_t *self, const tsls_hmm_params_t *params, tsk_id_t sta
 }
 
 /* Returns the log likelihood of the specified path (the node copied at each
- * site of [start, end)) under the model of dense_viterbi. Copying the same
+ * site of [start, end)) under the model of reference_viterbi. Copying the same
  * node at consecutive sites is a switch if the node is not in the tree over
  * the whole interval between them. */
 static double
-dense_path_log_likelihood(const dense_t *self, const tsls_hmm_params_t *params,
+reference_path_log_likelihood(const reference_t *self, const tsls_hmm_params_t *params,
     tsk_id_t start, tsk_id_t end, const tsls_allele_t *h, const tsk_id_t *path)
 {
     const tsk_size_t N = self->num_nodes;
@@ -823,7 +824,7 @@ dense_path_log_likelihood(const dense_t *self, const tsls_hmm_params_t *params,
             p_t = rho / n;
         }
         log_likelihood += log(
-            p_t * dense_emission(self->allele[k], h[j], params->mismatch_rate[j]));
+            p_t * reference_emission(self->allele[k], h[j], params->mismatch_rate[j]));
     }
     return log_likelihood;
 }
@@ -834,7 +835,7 @@ dense_path_log_likelihood(const dense_t *self, const tsls_hmm_params_t *params,
  * redistributes the total over the states at the previous site, including
  * the nodes that are no longer in the tree. */
 static void
-dense_forward(const dense_t *self, const tsls_hmm_params_t *params,
+reference_forward(const reference_t *self, const tsls_hmm_params_t *params,
     const tsls_allele_t *h, double *F, double *c)
 {
     const tsk_size_t N = self->num_nodes;
@@ -858,7 +859,7 @@ dense_forward(const dense_t *self, const tsls_hmm_params_t *params,
             k = j * N + u;
             f[u] = self->continuous[k] ? f[u] : 0;
             f[u] = (f[u] * (1 - rho) + rho / n * total)
-                   * dense_emission(self->allele[k], h[j], params->mismatch_rate[j]);
+                   * reference_emission(self->allele[k], h[j], params->mismatch_rate[j]);
             f[u] = self->present[k] ? f[u] : 0;
             sum += f[u];
         }
@@ -875,7 +876,7 @@ dense_forward(const dense_t *self, const tsls_hmm_params_t *params,
 /* Compute the backward probabilities B, scaled by the forward
  * normalisation factors c. */
 static void
-dense_backward(const dense_t *self, const tsls_hmm_params_t *params,
+reference_backward(const reference_t *self, const tsls_hmm_params_t *params,
     const tsls_allele_t *h, const double *c, double *B)
 {
     const tsk_size_t N = self->num_nodes;
@@ -903,7 +904,8 @@ dense_backward(const dense_t *self, const tsls_hmm_params_t *params,
             k = j * N + u;
             B[k] = b[u];
             if (self->present[k]) {
-                b[u] *= dense_emission(self->allele[k], h[j], params->mismatch_rate[j]);
+                b[u] *= reference_emission(
+                    self->allele[k], h[j], params->mismatch_rate[j]);
             } else {
                 b[u] = 0;
             }
@@ -914,7 +916,7 @@ dense_backward(const dense_t *self, const tsls_hmm_params_t *params,
 }
 
 /*===================================================================
- * Checking against the dense reference
+ * Checking against the matrix-based reference
  *===================================================================
  */
 
@@ -924,7 +926,7 @@ is_close(double a, double b)
     return fabs(a - b) <= 1e-9 * TSK_MAX(fabs(a), fabs(b)) + 1e-300;
 }
 
-/* A tree sequence with its index and dense reference, and HMMs that process
+/* A tree sequence with its index and reference, and HMMs that process
  * Viterbi sites in each of the ways there are: with the default settings
  * (numbering the trees that span many sites), with every tree numbered so
  * that sites are sparse wherever they can be, and with every site dense. */
@@ -933,7 +935,7 @@ enum { HMM_DEFAULT, HMM_SPARSE, HMM_DENSE, NUM_HMMS };
 typedef struct {
     tsk_treeseq_t ts;
     tsls_index_t index;
-    dense_t dense;
+    reference_t reference;
     tsls_hmm_t hmm[NUM_HMMS];
     tsk_size_t num_sites;
     tsk_size_t num_nodes;
@@ -951,7 +953,7 @@ fixture_init(fixture_t *self)
     self->num_nodes = tsk_treeseq_get_num_nodes(&self->ts);
     ret = index_init_acgt(&self->index, &self->ts);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    dense_init(&self->dense, &self->ts);
+    reference_init(&self->reference, &self->ts);
     for (j = 0; j < NUM_HMMS; j++) {
         ret = tsls_hmm_alloc(&self->hmm[j], &self->index, TSLS_EXTENDED_CHECKS);
         CU_ASSERT_EQUAL_FATAL(ret, 0);
@@ -972,7 +974,7 @@ fixture_free(fixture_t *self)
     for (j = 0; j < NUM_HMMS; j++) {
         tsls_hmm_free(&self->hmm[j]);
     }
-    dense_free(&self->dense);
+    reference_free(&self->reference);
     tsls_index_free(&self->index);
     tsk_treeseq_free(&self->ts);
 }
@@ -996,8 +998,8 @@ decode_site(const fixture_t *self, const tsls_compressed_matrix_t *matrix,
     tsk_size_t site, double *values)
 {
     const tsk_size_t N = self->num_nodes;
-    const tsk_id_t *parent = self->dense.parent + site * N;
-    const bool *present = self->dense.present + site * N;
+    const tsk_id_t *parent = self->reference.parent + site * N;
+    const bool *present = self->reference.present + site * N;
     double *listed = test_malloc(N * sizeof(double));
     tsk_size_t num_bad = 0;
     tsk_size_t k, u;
@@ -1038,8 +1040,8 @@ decode_site(const fixture_t *self, const tsls_compressed_matrix_t *matrix,
 /* Run Viterbi over the sites [start, end) and check the path: its segments
  * tile the window, its nodes are in the tree at each site, and the matched
  * haplotype is the alleles of its nodes. If matrix is not NULL, the values
- * are stored in it. Returns the log likelihood of the path under the dense
- * model. */
+ * are stored in it. Returns the log likelihood of the path under the
+ * reference model. */
 static double
 check_viterbi_path(const fixture_t *self, tsls_hmm_t *hmm,
     const tsls_hmm_params_t *params, tsk_id_t start, tsk_id_t end,
@@ -1048,7 +1050,7 @@ check_viterbi_path(const fixture_t *self, tsls_hmm_t *hmm,
     int ret;
     const tsk_size_t N = self->num_nodes;
     const tsk_size_t m = self->num_sites;
-    const dense_t *dense = &self->dense;
+    const reference_t *reference = &self->reference;
     tsls_allele_t *match = test_malloc(m * sizeof(tsls_allele_t));
     double *left = test_malloc(m * sizeof(double));
     double *right = test_malloc(m * sizeof(double));
@@ -1063,9 +1065,9 @@ check_viterbi_path(const fixture_t *self, tsls_hmm_t *hmm,
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_FATAL(path_length >= 1 && path_length <= (size_t) (end - start));
     /* The segments are listed from right to left */
-    CU_ASSERT_EQUAL(
-        right[0], end == (tsk_id_t) m ? dense->sequence_length : dense->position[end]);
-    CU_ASSERT_EQUAL(left[path_length - 1], start == 0 ? 0 : dense->position[start]);
+    CU_ASSERT_EQUAL(right[0],
+        end == (tsk_id_t) m ? reference->sequence_length : reference->position[end]);
+    CU_ASSERT_EQUAL(left[path_length - 1], start == 0 ? 0 : reference->position[start]);
     for (k = 0; k < path_length; k++) {
         CU_ASSERT(left[k] < right[k]);
         if (k > 0) {
@@ -1074,16 +1076,17 @@ check_viterbi_path(const fixture_t *self, tsls_hmm_t *hmm,
     }
     k = path_length - 1;
     for (j = start; j < end; j++) {
-        while (dense->position[j] >= right[k]) {
+        while (reference->position[j] >= right[k]) {
             CU_ASSERT_FATAL(k > 0);
             k--;
         }
         path[j] = parent[k];
         CU_ASSERT_FATAL(0 <= path[j] && path[j] < (tsk_id_t) N);
         CU_ASSERT_EQUAL(
-            match[j], dense->allele[(tsk_size_t) j * N + (tsk_size_t) path[j]]);
+            match[j], reference->allele[(tsk_size_t) j * N + (tsk_size_t) path[j]]);
     }
-    log_likelihood = dense_path_log_likelihood(dense, params, start, end, h, path);
+    log_likelihood
+        = reference_path_log_likelihood(reference, params, start, end, h, path);
     free(match);
     free(left);
     free(right);
@@ -1093,7 +1096,7 @@ check_viterbi_path(const fixture_t *self, tsls_hmm_t *hmm,
 }
 
 /* Check the values stored by Viterbi for the sites [start, end) against
- * the dense implementation. */
+ * the reference implementation. */
 static void
 check_viterbi_matrix(fixture_t *self, const tsls_hmm_params_t *params, tsk_id_t start,
     tsk_id_t end, const tsls_allele_t *h, const tsls_compressed_matrix_t *matrix)
@@ -1106,7 +1109,7 @@ check_viterbi_matrix(fixture_t *self, const tsls_hmm_params_t *params, tsk_id_t 
     tsk_size_t num_different = 0;
     tsk_size_t j, k, u;
 
-    dense_viterbi(&self->dense, params, start, end, h, V, c);
+    reference_viterbi(&self->reference, params, start, end, h, V, c);
     for (j = 0; j < m; j++) {
         if (j < (tsk_size_t) start || j >= (tsk_size_t) end) {
             /* Nothing is stored outside the window */
@@ -1130,9 +1133,9 @@ check_viterbi_matrix(fixture_t *self, const tsls_hmm_params_t *params, tsk_id_t 
 }
 
 /* How much to check of a Viterbi run: that the paths are valid; also that
- * they have the same likelihood, that of the best path (flooring and pruning
- * can lose it); and also that the values stored are those of the dense
- * implementation (flooring and pruning change them). */
+ * they have the same likelihood, that of the best path (pruning can lose
+ * it); and also that the values stored are those of the reference
+ * implementation (pruning changes them). */
 enum { CHECK_VALID, CHECK_OPTIMAL, CHECK_EXACT };
 
 /* Run Viterbi over the sites [start, end) with each of the HMMs, and with
@@ -1147,7 +1150,7 @@ check_viterbi_window(fixture_t *self, const tsls_hmm_params_t *params, tsk_id_t 
     int j;
 
     if (level >= CHECK_OPTIMAL) {
-        optimum = dense_viterbi(&self->dense, params, start, end, h, NULL, NULL);
+        optimum = reference_viterbi(&self->reference, params, start, end, h, NULL, NULL);
     }
     for (j = 0; j < NUM_HMMS; j++) {
         value = check_viterbi_path(self, &self->hmm[j], params, start, end, h, NULL);
@@ -1174,7 +1177,7 @@ check_viterbi(fixture_t *self, const tsls_hmm_params_t *params, const tsls_allel
 }
 
 /* Run the forward and backward algorithms and check the matrices against
- * the dense implementation. */
+ * the reference implementation. */
 static void
 check_forward_backward(
     fixture_t *self, const tsls_hmm_params_t *params, const tsls_allele_t *h)
@@ -1199,8 +1202,8 @@ check_forward_backward(
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_hmm_backward(hmm, params, h, fm.normalisation_factor, &bm);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    dense_forward(&self->dense, params, h, F, c);
-    dense_backward(&self->dense, params, h, c, B);
+    reference_forward(&self->reference, params, h, F, c);
+    reference_backward(&self->reference, params, h, c, B);
     for (j = 0; j < m; j++) {
         CU_ASSERT(is_close(fm.normalisation_factor[j], c[j]));
         CU_ASSERT_EQUAL(bm.normalisation_factor[j], fm.normalisation_factor[j]);
@@ -1227,7 +1230,7 @@ check_forward_backward(
     free(backward);
 }
 
-/* Check all three algorithms against the dense implementation. */
+/* Check all three algorithms against the reference implementation. */
 static void
 check_all(fixture_t *self, const tsls_hmm_params_t *params, const tsls_allele_t *h)
 {
@@ -1242,14 +1245,14 @@ make_query(const fixture_t *self, uint64_t *rng, tsls_allele_t *h)
 {
     const tsk_size_t N = self->num_nodes;
     const tsk_size_t m = self->num_sites;
-    const dense_t *dense = &self->dense;
+    const reference_t *reference = &self->reference;
     tsk_id_t *always = test_malloc(N * sizeof(tsk_id_t));
     tsk_size_t num_always = 0;
     tsk_size_t j, k, u, v, x, num_changed, num_missing;
 
     for (u = 0; u < N; u++) {
         j = 0;
-        while (j < m && dense->present[j * N + u]) {
+        while (j < m && reference->present[j * N + u]) {
             j++;
         }
         if (j == m) {
@@ -1262,11 +1265,11 @@ make_query(const fixture_t *self, uint64_t *rng, tsls_allele_t *h)
     v = (tsk_size_t) always[rng_below(rng, num_always)];
     x = rng_below(rng, m);
     for (j = 0; j < m; j++) {
-        h[j] = dense->allele[j * N + (j < x ? u : v)];
+        h[j] = reference->allele[j * N + (j < x ? u : v)];
     }
     num_changed = rng_below(rng, 4);
     for (k = 0; k < num_changed; k++) {
-        h[rng_below(rng, m)] = (tsls_allele_t) rng_below(rng, DENSE_NUM_ALLELES);
+        h[rng_below(rng, m)] = (tsls_allele_t) rng_below(rng, REFERENCE_NUM_ALLELES);
     }
     num_missing = rng_below(rng, 3);
     for (k = 0; k < num_missing; k++) {
@@ -1301,7 +1304,7 @@ constant_rates(tsk_size_t num_sites, double rho_value, double mu_value, double *
 }
 
 static void
-test_against_dense(void)
+test_against_reference(void)
 {
     const double num_trees_hint[] = { 0, 3, 12 };
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
@@ -1354,7 +1357,7 @@ check_queries(fixture_t *self, const tsls_hmm_params_t *params, uint64_t seed, i
     int allele;
 
     CU_ASSERT_FATAL(m <= MAX_TEST_SITES);
-    for (allele = TSLS_MISSING_DATA; allele < DENSE_NUM_ALLELES; allele++) {
+    for (allele = TSLS_MISSING_DATA; allele < REFERENCE_NUM_ALLELES; allele++) {
         for (j = 0; j < m; j++) {
             h[j] = (tsls_allele_t) allele;
         }
@@ -1362,7 +1365,7 @@ check_queries(fixture_t *self, const tsls_hmm_params_t *params, uint64_t seed, i
         check_forward_backward(self, params, h);
     }
     for (k = 0; k < TSK_MIN(m, 8); k++) {
-        for (allele = TSLS_MISSING_DATA; allele < DENSE_NUM_ALLELES; allele++) {
+        for (allele = TSLS_MISSING_DATA; allele < REFERENCE_NUM_ALLELES; allele++) {
             for (j = 0; j < m; j++) {
                 h[j] = j == k ? (tsls_allele_t) allele : 0;
             }
@@ -1372,7 +1375,7 @@ check_queries(fixture_t *self, const tsls_hmm_params_t *params, uint64_t seed, i
     }
     for (u = 0; u < num_node_queries; u++) {
         for (j = 0; j < m; j++) {
-            h[j] = self->dense.allele[j * N + (N - 1 - u)];
+            h[j] = self->reference.allele[j * N + (N - 1 - u)];
         }
         check_viterbi_window(self, params, 0, end, h, level);
         check_forward_backward(self, params, h);
@@ -2656,7 +2659,7 @@ main(int argc, char **argv)
         { "test_forest_matching", test_forest_matching },
         { "test_bad_inputs", test_bad_inputs },
         { "test_params_change", test_params_change },
-        { "test_against_dense", test_against_dense },
+        { "test_against_reference", test_against_reference },
         { "test_blockalloc", test_blockalloc },
         { "test_free_zeroed", test_free_zeroed },
         { "test_many_alleles", test_many_alleles },
