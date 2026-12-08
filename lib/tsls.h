@@ -35,8 +35,8 @@
 /* Matcher flags */
 #define TSLS_EXTENDED_CHECKS (1 << 0)
 
-/* The default for tsls_hmm_set_index_min_sites */
-#define TSLS_DEFAULT_INDEX_MIN_SITES 16
+/* The default for tsls_hmm_set_sparse_min_sites */
+#define TSLS_DEFAULT_SPARSE_MIN_SITES 16
 
 typedef int8_t tsls_allele_t;
 
@@ -295,7 +295,7 @@ typedef struct {
     uint32_t current_stamp;
     /* Indexed trees (see tsls_hmm_number_tree and
      * tsls_hmm_process_site_indexed). A tree is numbered if it has at least
-     * index_min_sites sites left. Then preorder[u] is the position of u in
+     * sparse_min_sites sites left. Then preorder[u] is the position of u in
      * a preorder traversal of the part of the tree that the sites need (-1
      * for other nodes), the numbered nodes in u's subtree are the range
      * [preorder[u], subtree_end[u]), preorder_node is the inverse, and
@@ -307,7 +307,7 @@ typedef struct {
      * segments of the preorder positions. */
     bool tree_numbered;
     tsk_id_t tree_end_site;
-    int index_min_sites;
+    int sparse_min_sites;
     int32_t num_numbered;
     int32_t *preorder;
     int32_t *subtree_end;
@@ -369,7 +369,7 @@ int tsls_index_init(tsls_index_t *self, const tsk_treeseq_t *tree_sequence,
 int tsls_index_free(tsls_index_t *self);
 
 int tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int flags);
-int tsls_hmm_set_index_min_sites(tsls_hmm_t *self, int min_sites);
+int tsls_hmm_set_sparse_min_sites(tsls_hmm_t *self, int min_sites);
 int tsls_hmm_free(tsls_hmm_t *self);
 double tsls_hmm_get_mean_num_values(const tsls_hmm_t *self);
 double tsls_hmm_get_mean_num_updated(const tsls_hmm_t *self);

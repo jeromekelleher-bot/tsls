@@ -39,8 +39,8 @@ def load_reference(path):
 @click.option("--queries", "query_ids", default="0,40,80,120,160,199")
 @click.option("--missing", is_flag=True, help="Use all-missing haplotypes")
 @click.option("--repeats", type=int, default=1)
-@click.option("--index-min-sites", type=int, default=None)
-def main(genetic_map, mu, query_ids, missing, repeats, index_min_sites):
+@click.option("--sparse-min-sites", type=int, default=None)
+def main(genetic_map, mu, query_ids, missing, repeats, sparse_min_sites):
     ts = load_reference(f"{WORKLOAD}/reference.trees")
     H, positions, _ = queries.load_queries(WORKLOAD)
     m = ts.num_sites
@@ -60,7 +60,7 @@ def main(genetic_map, mu, query_ids, missing, repeats, index_min_sites):
             hmm = tsls.Hmm(reference)
             before = time.perf_counter()
             match = hmm.viterbi(
-                h, r, mu_array, start, end, index_min_sites=index_min_sites
+                h, r, mu_array, start, end, sparse_min_sites=sparse_min_sites
             )
             seconds = time.perf_counter() - before
             left, matched = match.left, match.matched_haplotype

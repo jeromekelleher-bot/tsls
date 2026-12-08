@@ -957,10 +957,10 @@ fixture_init(fixture_t *self)
         CU_ASSERT_EQUAL_FATAL(ret, 0);
         self->num_sparse_sites[j] = 0;
     }
-    ret = tsls_hmm_set_index_min_sites(&self->hmm[HMM_INDEXED], 1);
+    ret = tsls_hmm_set_sparse_min_sites(&self->hmm[HMM_INDEXED], 1);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     /* No tree has this many sites, so every site is processed in full */
-    ret = tsls_hmm_set_index_min_sites(&self->hmm[HMM_FULL], INT_MAX);
+    ret = tsls_hmm_set_sparse_min_sites(&self->hmm[HMM_FULL], INT_MAX);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
 }
 
@@ -1748,14 +1748,14 @@ test_bad_arguments(void)
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
     tsls_compressed_matrix_free(&matrix);
 
-    ret = tsls_hmm_set_index_min_sites(&hmm, 0);
+    ret = tsls_hmm_set_sparse_min_sites(&hmm, 0);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PARAM_VALUE);
-    ret = tsls_hmm_set_index_min_sites(&hmm, -1);
+    ret = tsls_hmm_set_sparse_min_sites(&hmm, -1);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PARAM_VALUE);
-    CU_ASSERT_EQUAL(hmm.index_min_sites, 16);
-    ret = tsls_hmm_set_index_min_sites(&hmm, 1);
+    CU_ASSERT_EQUAL(hmm.sparse_min_sites, 16);
+    ret = tsls_hmm_set_sparse_min_sites(&hmm, 1);
     CU_ASSERT_EQUAL(ret, 0);
-    CU_ASSERT_EQUAL(hmm.index_min_sites, 1);
+    CU_ASSERT_EQUAL(hmm.sparse_min_sites, 1);
 
     /* The HMM still works after the errors: node 1 is copied */
     run_viterbi(&hmm, &params, 0, 4, h, &result);

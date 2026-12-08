@@ -236,7 +236,7 @@ PARAMS = [(1e-2, 1e-2), (0.2, 0.05), (1e-4, 1e-3)]
 # switch odds q (the recombination of an engine that does not divide by n,
 # as sc2ts uses)
 RATES = ["probability", "odds"]
-# An index_min_sites that no tree reaches, so that Viterbi processes every
+# An sparse_min_sites that no tree reaches, so that Viterbi processes every
 # site in full
 FULL = 2**31 - 1
 
@@ -547,7 +547,7 @@ class TestInterface:
             "recombination",
             "mismatch",
             "prune_threshold",
-            "index_min_sites",
+            "sparse_min_sites",
             # Removed options
             "sparse",
             "count_distinct",
@@ -768,7 +768,9 @@ class TestViterbiMatrix:
             np.testing.assert_allclose(vm.decode(), V, rtol=1e-12, atol=1e-300)
             # The same path as viterbi processing every site in full, as
             # viterbi_matrix does
-            assert_matches_equal(match, am.viterbi(h, rho_a, mu_a, index_min_sites=FULL))
+            assert_matches_equal(
+                match, am.viterbi(h, rho_a, mu_a, sparse_min_sites=FULL)
+            )
 
     def test_traceback_lists(self):
         ts = two_tree_ts()
@@ -896,8 +898,8 @@ class TestSparse:
         for h in noisy_queries(ts, A, present, seed):
             values = []
             matches = []
-            for index_min_sites in [None, FULL]:
-                match = am.viterbi(h, rho, mu, index_min_sites=index_min_sites)
+            for sparse_min_sites in [None, FULL]:
+                match = am.viterbi(h, rho, mu, sparse_min_sites=sparse_min_sites)
                 path = path_by_site(ts, match.left, match.right, match.parent)
                 np.testing.assert_array_equal(
                     match.matched_haplotype, A[np.arange(m), path]
@@ -929,9 +931,9 @@ class TestSparse:
         for h in noisy_queries(ts, A, present, seed)[:2]:
             for start, end in [(0, 30), (10, 50), (25, 60), (59, 60)]:
                 values = []
-                for index_min_sites in [None, FULL]:
+                for sparse_min_sites in [None, FULL]:
                     match = am.viterbi(
-                        h, rho, mu, start, end, index_min_sites=index_min_sites
+                        h, rho, mu, start, end, sparse_min_sites=sparse_min_sites
                     )
                     path = path_by_site(
                         ts, match.left, match.right, match.parent, start, end
@@ -994,7 +996,7 @@ class TestSparse:
             for start, end in [(0, m), (m // 2, m), (m // 2 + 3, m - 2)]:
                 # A new HMM, so the first tree numbered is one of these
                 am = make_matcher(ts)
-                match = am.viterbi(h, rho, mu, start, end, index_min_sites=1)
+                match = am.viterbi(h, rho, mu, start, end, sparse_min_sites=1)
                 path = path_by_site(
                     ts, match.left, match.right, match.parent, start, end
                 )
@@ -1012,8 +1014,8 @@ class TestSparse:
         am = make_matcher(ts)
         for h in noisy_queries(ts, A, present, 1):
             values = []
-            for index_min_sites in [None, FULL]:
-                match = am.viterbi(h, rho, mu, index_min_sites=index_min_sites)
+            for sparse_min_sites in [None, FULL]:
+                match = am.viterbi(h, rho, mu, sparse_min_sites=sparse_min_sites)
                 path = path_by_site(ts, match.left, match.right, match.parent)
                 values.append(
                     dense.path_log_likelihood(
@@ -1051,8 +1053,8 @@ class TestSparse:
         match = am.viterbi(h, 0.02, 0.01, prune_threshold=1e-3)
         assert match.num_sparse_sites > 0
 
-    def test_index_min_sites(self):
-        # A tree is numbered if it has at least index_min_sites sites, and
+    def test_sparse_min_sites(self):
+        # A tree is numbered if it has at least sparse_min_sites sites, and
         # its sites can then be sparse
         ts = wright_fisher_ts(0, num_trees_hint=10)
         num_tree_sites = sorted(len(list(tree.sites())) for tree in ts.trees())
@@ -1060,7 +1062,7 @@ class TestSparse:
         h = np.zeros(ts.num_sites, dtype=np.int8)
         am = tsls.Hmm(tsls.Index(ts, alleles=ALLELES))
         counts = [
-            am.viterbi(h, 0.02, 0.01, index_min_sites=x).num_sparse_sites
+            am.viterbi(h, 0.02, 0.01, sparse_min_sites=x).num_sparse_sites
             for x in [1, 16, 39, 40, FULL]
         ]
         assert counts[0] > counts[1] > 0
@@ -1069,28 +1071,28 @@ class TestSparse:
         # The default is 16, whatever the run before used
         assert am.viterbi(h, 0.02, 0.01).num_sparse_sites == counts[1]
 
-    @pytest.mark.parametrize("index_min_sites", [0, -1])
-    def test_bad_index_min_sites(self, index_min_sites):
+    @pytest.mark.parametrize("sparse_min_sites", [0, -1])
+    def test_bad_sparse_min_sites(self, sparse_min_sites):
         ts = single_tree_ts()
         am = make_matcher(ts)
         h = np.zeros(ts.num_sites, dtype=np.int8)
         with pytest.raises(ValueError, match="Bad parameter value"):
-            am.viterbi(h, 0.01, 0.01, index_min_sites=index_min_sites)
+            am.viterbi(h, 0.01, 0.01, sparse_min_sites=sparse_min_sites)
         # The Hmm can still be used
         am.viterbi(h, 0.01, 0.01)
 
-    def test_index_min_sites_is_viterbi_only(self):
+    def test_sparse_min_sites_is_viterbi_only(self):
         # The other algorithms process every site in full
         ts = single_tree_ts()
         am = make_matcher(ts)
         h = np.zeros(ts.num_sites, dtype=np.int8)
         norm = np.ones(ts.num_sites)
-        with pytest.raises(TypeError, match="index_min_sites"):
-            am.viterbi_matrix(h, 0.01, 0.01, index_min_sites=1)
-        with pytest.raises(TypeError, match="index_min_sites"):
-            am.forward_matrix(h, 0.01, 0.01, index_min_sites=1)
-        with pytest.raises(TypeError, match="index_min_sites"):
-            am.backward_matrix(h, 0.01, 0.01, norm, index_min_sites=1)
+        with pytest.raises(TypeError, match="sparse_min_sites"):
+            am.viterbi_matrix(h, 0.01, 0.01, sparse_min_sites=1)
+        with pytest.raises(TypeError, match="sparse_min_sites"):
+            am.forward_matrix(h, 0.01, 0.01, sparse_min_sites=1)
+        with pytest.raises(TypeError, match="sparse_min_sites"):
+            am.backward_matrix(h, 0.01, 0.01, norm, sparse_min_sites=1)
 
     @pytest.mark.parametrize("seed", range(4))
     @pytest.mark.parametrize("num_trees_hint", [0, 3])
@@ -1105,7 +1107,7 @@ class TestSparse:
         am = make_matcher(ts)
         num_sparse_sites = 0
         for h in noisy_queries(ts, A, present, seed):
-            match = am.viterbi(h, rho, mu, index_min_sites=1)
+            match = am.viterbi(h, rho, mu, sparse_min_sites=1)
             path = path_by_site(ts, match.left, match.right, match.parent)
             np.testing.assert_array_equal(match.matched_haplotype, A[np.arange(m), path])
             args = (A, present, continuous, h, rho, mu, len(ALLELES), ts.num_nodes)
@@ -1130,8 +1132,8 @@ class TestPerSiteRates:
 
     @pytest.mark.parametrize("seed", range(6))
     @pytest.mark.parametrize("num_trees_hint", [0, 2, 10])
-    @pytest.mark.parametrize("index_min_sites", [None, FULL])
-    def test_optimal(self, seed, num_trees_hint, index_min_sites):
+    @pytest.mark.parametrize("sparse_min_sites", [None, FULL])
+    def test_optimal(self, seed, num_trees_hint, sparse_min_sites):
         ts = wright_fisher_ts(seed, num_trees_hint=num_trees_hint)
         A, present, continuous = dense.node_states(ts, ALLELES)
         m = ts.num_sites
@@ -1139,7 +1141,7 @@ class TestPerSiteRates:
         am = make_matcher(ts)
         num_sparse_sites = 0
         for h in noisy_queries(ts, A, present, seed):
-            match = am.viterbi(h, rho, mu, index_min_sites=index_min_sites)
+            match = am.viterbi(h, rho, mu, sparse_min_sites=sparse_min_sites)
             path = path_by_site(ts, match.left, match.right, match.parent)
             np.testing.assert_array_equal(match.matched_haplotype, A[np.arange(m), path])
             args = (A, present, continuous, h, rho, mu, len(ALLELES), ts.num_nodes)
@@ -1148,7 +1150,7 @@ class TestPerSiteRates:
             assert value == pytest.approx(optimum, rel=1e-9)
             num_sparse_sites += match.num_sparse_sites
         # Sparse sites don't depend on the rates being the same at every site
-        if index_min_sites is None and num_trees_hint == 0:
+        if sparse_min_sites is None and num_trees_hint == 0:
             assert num_sparse_sites > 0
 
     @pytest.mark.parametrize("name", list(EXAMPLES))
@@ -1205,7 +1207,7 @@ class TestNodeStatistics:
         am = tsls.Hmm(tsls.Index(ts, alleles=ALLELES))
         for h in noisy_queries(ts, A, present, 1):
             sparse = am.viterbi(h, 0.02, 0.01)
-            full = am.viterbi(h, 0.02, 0.01, index_min_sites=FULL)
+            full = am.viterbi(h, 0.02, 0.01, sparse_min_sites=FULL)
             assert full.num_sparse_sites == 0
             if sparse.num_sparse_sites > 0:
                 assert sparse.mean_num_updated < full.mean_num_updated
@@ -2128,12 +2130,12 @@ def rate_parameters(m):
     return [
         (0.02, 0.01, {}),
         (10 ** rng.uniform(-4, -0.5, size=m), 0.05, {}),
-        (0.2, 10 ** rng.uniform(-3, -1, size=m), {"index_min_sites": 1}),
+        (0.2, 10 ** rng.uniform(-3, -1, size=m), {"sparse_min_sites": 1}),
         (0.02, 0.01, {}),
         (0.05, 0.02, {"prune_threshold": 0.2}),
         (0.05, 0.02, {}),
-        (0.05, 0.02, {"index_min_sites": FULL}),
-        (0.05, 0.02, {"prune_threshold": 1e-2, "index_min_sites": 1}),
+        (0.05, 0.02, {"sparse_min_sites": FULL}),
+        (0.05, 0.02, {"prune_threshold": 1e-2, "sparse_min_sites": 1}),
         (0.5, 0.2, {}),
     ]
 
