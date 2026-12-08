@@ -29,7 +29,6 @@ def _allele_probabilities(
     edges_child,
     insertion_order,
     removal_order,
-    nodes_time,
     sites_position,
     ancestral_allele,
     mutation_offsets,
@@ -51,19 +50,25 @@ def _allele_probabilities(
     parent = np.full(num_nodes, -1, dtype=np.int32)
     # The number of nodes in the subtree below each node, including itself
     size = np.ones(num_nodes, dtype=np.int64)
-    # The site at which each node last had a forward value, a backward
-    # value, and was listed, so that nothing is cleared between sites.
-    in_f = np.full(num_nodes, -1, dtype=np.int64)
-    in_b = np.full(num_nodes, -1, dtype=np.int64)
+    # The nodes with a forward or a backward value at a site, and the nodes
+    # of its mutations, are listed. in_list is the site at which each node
+    # was last listed, so that nothing is cleared between sites, and slot
+    # is its place in the list. The rest of the state is per place.
     in_list = np.full(num_nodes, -1, dtype=np.int64)
+    slot = np.zeros(num_nodes, dtype=np.int32)
+    node = np.zeros(num_nodes, dtype=np.int32)
+    has_f = np.zeros(num_nodes, dtype=np.bool_)
+    has_b = np.zeros(num_nodes, dtype=np.bool_)
     f_value = np.zeros(num_nodes)
     b_value = np.zeros(num_nodes)
-    # For the listed nodes: the nearest listed ancestor, the probability
-    # below the node, and the number of nodes below its listed children.
-    ancestor = np.full(num_nodes, -1, dtype=np.int32)
+    # The nearest listed ancestor, the number of listed children that have
+    # not been added to the node yet, the probability below the node, and
+    # the number of nodes below its listed children.
+    ancestor = np.zeros(num_nodes, dtype=np.int32)
+    pending = np.zeros(num_nodes, dtype=np.int32)
     mass = np.zeros(num_nodes)
     size_below = np.zeros(num_nodes, dtype=np.int64)
-    listed = np.zeros(num_nodes, dtype=np.int32)
+    stack = np.zeros(num_nodes, dtype=np.int32)
 
     j = 0
     k = 0
@@ -95,72 +100,111 @@ def _allele_probabilities(
             right = min(right, edges_right[removal_order[k]])
 
         while site < num_sites and sites_position[site] < right:
-            # List the nodes with a forward or a backward value, and the
-            # nodes of the mutations. A node with no parent and no children
-            # is not in the tree, and is not a copying state.
+            # List the nodes. A node with no parent and no children is not
+            # in the tree, and is not a copying state.
             n = 0
             for i in range(f_offsets[site], f_offsets[site + 1]):
                 u = f_nodes[i]
                 if parent[u] == -1 and size[u] == 1:
                     continue
-                in_f[u] = site
-                f_value[u] = f_values[i]
                 if in_list[u] != site:
                     in_list[u] = site
-                    listed[n] = u
+                    slot[u] = n
+                    node[n] = u
+                    has_f[n] = False
+                    has_b[n] = False
                     n += 1
+                f_value[slot[u]] = f_values[i]
+                has_f[slot[u]] = True
             for i in range(b_offsets[site], b_offsets[site + 1]):
                 u = b_nodes[i]
                 if parent[u] == -1 and size[u] == 1:
                     continue
-                in_b[u] = site
-                b_value[u] = b_values[i]
                 if in_list[u] != site:
                     in_list[u] = site
-                    listed[n] = u
+                    slot[u] = n
+                    node[n] = u
+                    has_f[n] = False
+                    has_b[n] = False
                     n += 1
+                b_value[slot[u]] = b_values[i]
+                has_b[slot[u]] = True
             for m in range(mutation_offsets[site], mutation_offsets[site + 1]):
                 u = mutations_node[m]
                 if parent[u] == -1 and size[u] == 1:
                     continue
                 if in_list[u] != site:
                     in_list[u] = site
-                    listed[n] = u
+                    slot[u] = n
+                    node[n] = u
+                    has_f[n] = False
+                    has_b[n] = False
                     n += 1
-            # A parent is older than its children, so in order of time the
-            # ancestors of a node come after it.
-            order = np.argsort(nodes_time[listed[:n]])
 
-            # From the oldest: find the nearest listed ancestor of each
-            # node, and take its values where the node has none.
-            for i in range(n - 1, -1, -1):
-                u = listed[order[i]]
-                a = parent[u]
+            # Find the nearest listed ancestor of each listed node
+            for s in range(n):
+                pending[s] = 0
+                mass[s] = 0
+                size_below[s] = 0
+            for s in range(n):
+                a = parent[node[s]]
                 while a != -1 and in_list[a] != site:
                     a = parent[a]
-                ancestor[u] = a
-                if in_f[u] != site:
-                    if a == -1:
-                        raise ValueError("Node in tree with no forward value")
-                    f_value[u] = f_value[a]
-                if in_b[u] != site:
-                    if a == -1:
-                        raise ValueError("Node in tree with no backward value")
-                    b_value[u] = b_value[a]
-                mass[u] = 0
-                size_below[u] = 0
-
-            # From the youngest: the nodes below a node that are not below
-            # one of its listed children have its values.
-            for i in range(n):
-                u = listed[order[i]]
-                mass[u] += f_value[u] * b_value[u] * (size[u] - size_below[u])
-                a = ancestor[u]
                 if a == -1:
-                    total[site] += mass[u]
+                    ancestor[s] = -1
                 else:
-                    mass[a] += mass[u]
+                    ancestor[s] = slot[a]
+                    pending[slot[a]] += 1
+
+            # A node with no value has the value of its nearest listed
+            # ancestor that has one, as do the nodes between them.
+            for s in range(n):
+                a = s
+                while a != -1 and not has_f[a]:
+                    a = ancestor[a]
+                if a == -1:
+                    raise ValueError("Node in tree with no forward value")
+                value = f_value[a]
+                a = s
+                while not has_f[a]:
+                    f_value[a] = value
+                    has_f[a] = True
+                    a = ancestor[a]
+                a = s
+                while a != -1 and not has_b[a]:
+                    a = ancestor[a]
+                if a == -1:
+                    raise ValueError("Node in tree with no backward value")
+                value = b_value[a]
+                a = s
+                while not has_b[a]:
+                    b_value[a] = value
+                    has_b[a] = True
+                    a = ancestor[a]
+
+            # Sum the probability below each listed node, from the leaves
+            # of the listed nodes upwards: the nodes below a node that are
+            # not below one of its listed children have its values.
+            top = 0
+            for s in range(n):
+                if pending[s] == 0:
+                    stack[top] = s
+                    top += 1
+            while top > 0:
+                top -= 1
+                s = stack[top]
+                u = node[s]
+                mass[s] += f_value[s] * b_value[s] * (size[u] - size_below[s])
+                a = ancestor[s]
+                if a == -1:
+                    total[site] += mass[s]
+                else:
+                    mass[a] += mass[s]
                     size_below[a] += size[u]
+                    pending[a] -= 1
+                    if pending[a] == 0:
+                        stack[top] = a
+                        top += 1
 
             # The nodes below a mutation have its allele, apart from the
             # nodes below the mutations under it.
@@ -169,12 +213,13 @@ def _allele_probabilities(
                 u = mutations_node[m]
                 if parent[u] == -1 and size[u] == 1:
                     continue
-                P[site, mutations_allele[m]] += mass[u]
+                below = mass[slot[u]]
+                P[site, mutations_allele[m]] += below
                 p = mutations_parent[m]
                 if p == -1:
-                    ancestral -= mass[u]
+                    ancestral -= below
                 else:
-                    P[site, mutations_allele[p]] -= mass[u]
+                    P[site, mutations_allele[p]] -= below
             P[site, ancestral_allele[site]] += ancestral
             site += 1
         left = right
@@ -215,7 +260,6 @@ def tree_arrays(index):
         tables.edges.child,
         tables.indexes.edge_insertion_order,
         tables.indexes.edge_removal_order,
-        tables.nodes.time,
         sites.position,
         ancestral_allele,
         mutation_offsets,
