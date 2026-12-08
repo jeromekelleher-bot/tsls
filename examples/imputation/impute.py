@@ -1,6 +1,6 @@
 """
 Impute the untyped alleles of the targets of a dataset (see prepare.py)
-with the forward and backward matrices of tsls.
+with the forward and backward algorithms of tsls.
 
 The recombination probability at a site is 1 - exp(-scale * d), where d is
 the genetic distance from the site before it, in Morgans. tsls divides a
@@ -74,10 +74,11 @@ threads_option = click.option(
 )
 method_option = click.option(
     "--method",
-    type=click.Choice(["sweep", "matrices"]),
-    default="sweep",
+    type=click.Choice(["library", "sweep", "matrices"]),
+    default="library",
     show_default=True,
-    help="Sum the probabilities in two passes over the sites (sweep.py), or "
+    help="Sum the probabilities in two passes over the sites, with tsls's "
+    "Hmm.allele_probabilities (library) or its prototype (sweep.py), or "
     "from the forward and backward matrices of tsls",
 )
 

@@ -32,6 +32,12 @@ def check(ts, h, *, recombination=1e-2, mismatch=1e-2, alleles=None):
     np.testing.assert_allclose(Q, expected, rtol=1e-7, atol=1e-10)
     dense = dense_allele_probabilities(index, forward, backward)
     np.testing.assert_allclose(Q, dense, rtol=1e-7, atol=1e-10)
+    # The same two passes in the C library
+    library, factor = hmm.allele_probabilities(h, recombination, mismatch)
+    np.testing.assert_allclose(factor, state[0], rtol=1e-9)
+    width = library.shape[1]
+    np.testing.assert_allclose(library, Q[:, :width], rtol=1e-7, atol=1e-10)
+    assert np.all(Q[:, width:] == 0)
     return Q, state
 
 
@@ -261,10 +267,13 @@ class TestImpute:
                 num_threads=num_threads,
                 method=method,
             )
-            for method in ["matrices", "sweep"]
+            for method in ["matrices", "sweep", "library"]
         ]
-        for matrices, swept in zip(results[0][:3], results[1][:3]):
-            np.testing.assert_allclose(swept, matrices, rtol=1e-6, atol=1e-7)
+        for result in results[1:]:
+            for matrices, swept in zip(results[0][:3], result[:3]):
+                np.testing.assert_allclose(swept, matrices, rtol=1e-6, atol=1e-7)
+        assert results[2][3]["sites"] == results[0][3]["sites"]
+        assert results[2][3]["forward_time"] > 0
         stats = results[1][3]
         num_sites = results[0][3]["sites"]
         assert stats["sites"] == num_sites
@@ -273,23 +282,25 @@ class TestImpute:
         assert stats["backward_values"] == 0
         assert stats["sum_time"] == 0
 
-    def test_specified_alleles(self):
+    @pytest.mark.parametrize("method", ["sweep", "library"])
+    def test_specified_alleles(self, method):
         ts = simulate(4, mutation_rate=5e-4)
         alleles = ("A", "C", "G", "T")
         H = np.array([mosaic(ts, seed, alleles=alleles) for seed in range(2)])
         r = np.full(ts.num_sites, 1e-2)
         P, _, _, _ = posterior.impute(
-            ts, H, r, 1e-9, alleles=alleles, window_size=50, method="sweep"
+            ts, H, r, 1e-9, alleles=alleles, window_size=50, method=method
         )
         assert P.shape == (2, ts.num_sites, 4)
         np.testing.assert_array_equal(np.argmax(P, axis=2), H)
 
-    def test_all_missing_has_likelihood_one(self):
+    @pytest.mark.parametrize("method", ["sweep", "library"])
+    def test_all_missing_has_likelihood_one(self, method):
         ts = many_trees(5)
         H = np.full((1, ts.num_sites), tsls.MISSING_DATA)
         r = np.full(ts.num_sites, 0.01)
         _, log_likelihood, log_leave_one_out, _ = posterior.impute(
-            ts, H, r, 0.01, method="sweep"
+            ts, H, r, 0.01, method=method
         )
         np.testing.assert_allclose(log_likelihood, 0, atol=1e-9)
         assert log_leave_one_out[0] == 0
