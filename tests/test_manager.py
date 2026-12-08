@@ -19,7 +19,7 @@ from test_matching import (
     two_tree_ts,
 )
 
-import dense
+import reference
 import tsls
 
 NUM_THREADS = [0, 1, 4]
@@ -33,7 +33,7 @@ def viterbi_work(ts, repeats=4):
     Return a list of (key, haplotype, recombination, mismatch, options)
     items of work, with different parameters for consecutive items.
     """
-    A, present, _ = dense.node_states(ts, ALLELES)
+    A, present, _ = reference.node_states(ts, ALLELES)
     H = queries(ts, A, present) * repeats
     parameters = rate_parameters(ts.num_sites)
     work = []

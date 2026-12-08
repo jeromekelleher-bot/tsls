@@ -627,7 +627,7 @@ build_wf_ts(tsk_treeseq_t *ts, uint64_t seed, double num_trees_hint)
 
 /* A matrix-based implementation of the Li and Stephens HMM, with a value
  * for every node of a tree sequence at every site, as a reference (see
- * tests/dense.py). The states at a site are the nodes in the tree there
+ * tests/reference.py). The states at a site are the nodes in the tree there
  * (those with a parent or a child). A node can only be copied from one site
  * to the next without recombination if it is in every tree from the tree of
  * the previous site to the tree of this one. The trees are found from the

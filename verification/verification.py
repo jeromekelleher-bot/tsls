@@ -44,7 +44,7 @@ from matplotlib import pyplot as plt
 import tsls
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tests"))
-import dense
+import reference
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ def node_states(ts):
     present[j, u] is True if node u is in the tree (has a parent or a child)
     at site j, and continuous[j, u] is True if node u is in every tree
     between site j - 1 and site j. This is the vectorised equivalent of
-    dense.node_states.
+    reference.node_states.
     """
     N = ts.num_nodes
     A = ts.genotype_matrix(
@@ -847,9 +847,9 @@ class Numerics(Test):
         ax2.legend()
         self.savefig(fig, "normalisation")
 
-    def test_dense_agreement_random_args(self):
+    def test_reference_agreement_random_args(self):
         """
-        Compare the engine with the dense implementation used in the unit tests
+        Compare the engine with the reference implementation used in the unit tests
         on many small random ARGs with random parameters.
         """
         rng = np.random.default_rng(1234)
@@ -865,7 +865,7 @@ class Numerics(Test):
             )
             if ts.num_sites == 0:
                 continue
-            A, present, continuous = dense.node_states(ts, list(ALLELES))
+            A, present, continuous = reference.node_states(ts, list(ALLELES))
             rho = 10 ** rng.uniform(-4, -0.5)
             mu = 10 ** rng.uniform(-3, np.log10(0.2))
             weight_by_n = bool(rng.integers(0, 2))
@@ -881,10 +881,10 @@ class Numerics(Test):
             for h in [A[:, u].copy(), h_random, h_missing]:
                 fm = am.forward_matrix(h)
                 bm = am.backward_matrix(h, fm.normalisation_factor)
-                F, c = dense.forward(
+                F, c = reference.forward(
                     A, present, continuous, h, rho_a, mu_a, NUM_ALLELES, n
                 )
-                B = dense.backward(
+                B = reference.backward(
                     A, present, continuous, h, rho_a, mu_a, NUM_ALLELES, n, c
                 )
 
@@ -892,10 +892,10 @@ class Numerics(Test):
                     return np.max(np.abs(x - y) / np.maximum(np.abs(y), 1e-200))
 
                 path, _ = viterbi(am, ts, h)
-                optimum = dense.viterbi_log_likelihood(
+                optimum = reference.viterbi_log_likelihood(
                     A, present, continuous, h, rho_a, mu_a, NUM_ALLELES, n
                 )
-                value = dense.path_log_likelihood(
+                value = reference.path_log_likelihood(
                     A, present, continuous, h, rho_a, mu_a, NUM_ALLELES, n, path
                 )
                 rows.append(
@@ -906,7 +906,7 @@ class Numerics(Test):
                     }
                 )
         df = pd.DataFrame(rows)
-        self.save_csv(df, "dense_agreement")
+        self.save_csv(df, "reference_agreement")
         logger.info(f"\n{df.describe()}")
         fig, axes = plt.subplots(1, 3, figsize=(14, 4))
         for ax, column in zip(axes, ["forward_error", "backward_error", "viterbi_gap"]):
@@ -915,7 +915,7 @@ class Numerics(Test):
             ax.set_xlabel(f"log10 {column} (floored at -18)")
             ax.set_ylabel("Count")
         axes[2].set_title("Viterbi optimum - path")
-        self.savefig(fig, "dense_agreement")
+        self.savefig(fig, "reference_agreement")
 
     def test_weight_by_n(self):
         """

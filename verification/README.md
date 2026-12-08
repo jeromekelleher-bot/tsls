@@ -75,8 +75,8 @@ about one recombination, with `weight_by_n=False`).
 - **`test_posterior_normalisation`** shows Σ_u F·B, which should be 1 at
   every site, and the forward log-likelihood per site, along sequences
   with up to about 10⁴ sites.
-- **`test_dense_agreement_random_args`** compares the engine with the
-  dense reference (`tsls/tests/dense.py`) on many small random ARGs with
-  random parameters. Errors should be around machine precision.
+- **`test_reference_agreement_random_args`** compares the engine with the
+  matrix-based reference (`tsls/tests/reference.py`) on many small random
+  ARGs with random parameters. Errors should be around machine precision.
 - **`test_weight_by_n`** compares threading with `weight_by_n` on and off,
   with the same per-node switching ratio.

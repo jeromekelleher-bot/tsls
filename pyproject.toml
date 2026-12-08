@@ -139,5 +139,5 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["_tsls", "dense", "tsls"]
+known-first-party = ["_tsls", "reference", "tsls"]
 known-third-party = ["numpy", "pytest", "tskit"]
