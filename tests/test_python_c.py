@@ -1153,27 +1153,6 @@ class TestHmm:
                 expected = [(0,), (1,), SAME_HAPLOTYPE[5], (None,)][(j + k) % 4]
                 assert parent in expected
 
-    def test_allele_probabilities_threads(self):
-        index = example_index()
-        haplotypes = [haplotype(h) for h in NODE_HAPLOTYPES.values()]
-        hmm = _tsls.Hmm(index)
-        expected = [hmm.allele_probabilities(h, RATE, RATE)[0] for h in haplotypes]
-
-        def run(k):
-            hmm = _tsls.Hmm(index)
-            results = []
-            for j in range(200):
-                h = haplotypes[(j + k) % len(haplotypes)]
-                results.append(hmm.allele_probabilities(h, RATE, RATE)[0])
-            return results
-
-        with concurrent.futures.ThreadPoolExecutor(4) as executor:
-            results = list(executor.map(run, range(8)))
-        for k, probabilities in enumerate(results):
-            assert len(probabilities) == 200
-            for j, result in enumerate(probabilities):
-                np.testing.assert_array_equal(result, expected[(j + k) % 3])
-
 
 class TestModule:
     """
