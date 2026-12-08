@@ -14,8 +14,9 @@ The probabilities are computed in two ways, which agree to 10⁻¹¹:
 
 - **from the matrices** (`posterior.py`), at 14 s and 5 GB for a
   haplotype;
-- **in two passes that store neither matrix** (`sweep.py`), at 0.8 s and
-  80 MB. See [Summing without the matrices](#summing-without-the-matrices).
+- **in two passes that store neither matrix** (`sweep.py`), at 0.35 s
+  and 40 MB. See
+  [Summing without the matrices](#summing-without-the-matrices).
 
 **Status:** the rates were chosen and scored on 10 of the 100 target
 individuals, with the matrices. The run of all 100 (`impute.py run`) is
@@ -110,6 +111,10 @@ rests on the untyped sites, which are 98.7% of the sites here.
   terms lose precision as P moves away from 1, so the site is then
   treated as a typed site is. Here it never happens between two typed
   sites, and once in the 20,000 sites for a haplotype with none.
+- **The state is as large as the tree.** A node has a slot while it is
+  in the tree, and everything about it is stored by slot: 20,000 to
+  23,000 of them, for the 439,257 nodes. The slot of a node that leaves
+  goes to the next node that enters.
 
 The passes are compiled with numba, and hold a value for every node in
 the tree rather than a compressed list. They are tested against the
@@ -223,7 +228,7 @@ is given. With `--method matrices` each thread holds the matrices of one
 haplotype, which peak at about 5 GB on this dataset. On a machine with 15
 GB, `grid` ran with 2 threads, and `run` with 2 threads came within 4 GB
 of the limit and was stopped. With the sweep, `run` with 4 threads took
-0.7 GB.
+23 s and 0.65 GB.
 
 ## Results
 
@@ -255,7 +260,7 @@ haplotypes.
   exact mosaics of the ancestors (see the leak above), so no mismatches
   are needed. A higher mismatch stores more values and takes longer.
 - **The sweep gives the same row.** At a scale of 10,000 and a mismatch of
-  10⁻⁴ it has the same scores to the digits shown, in 15 s rather than
+  10⁻⁴ it has the same scores to the digits shown, in 5 s rather than
   161 s.
 
 ### Accuracy
@@ -326,11 +331,11 @@ thread unless they say otherwise.
 
 | | matrices | sweep |
 |:---|---:|---:|
-| forward | 4.3 s | 0.17 s |
-| backward | 3.9 s | 0.63 s |
+| forward | 4.3 s | 0.10 s |
+| backward | 3.9 s | 0.25 s |
 | sums | 5.6 s | in the backward pass |
 | values stored | 175 million | 1.2 million |
-| memory | 5.4 GB | 80 MB |
+| memory | 5.4 GB | 40 MB |
 | largest difference in a probability | | 7 × 10⁻¹² |
 
 ### Of the matrices
@@ -366,39 +371,40 @@ thread unless they say otherwise.
 
 ### Of the sweep
 
-- **Typed sites are four fifths of the time.** A haplotype with every
-  site missing takes 0.02 s forward and 0.14 s backward, which is the
-  cost of the changes to the tree. The 258 typed sites add 0.14 s and
-  0.46 s: 0.6 ms and 1.8 ms each, for 20,000 nodes.
+- **Typed sites are three quarters of the time.** A haplotype with every
+  site missing takes 0.01 s forward and 0.07 s backward, which is the
+  cost of the changes to the tree. The 258 typed sites add 0.09 s and
+  0.18 s: 0.35 ms and 0.7 ms each, for 20,000 nodes.
 - **The walks to the root are the rest.** An edge is inserted 10.8 times
   per site, 47 nodes from the root on average, and each walk updates
   four sums.
-- **It is bound by memory, not by the processor.** The arrays have an
-  entry for each of the 439,257 nodes, of which 20,000 are in the tree:
-  63 MB for a haplotype, against a cache of 16 MB. With 4 threads a
-  haplotype takes 1.5 to 2.2 s, and so does each of 4 processes run at
-  once. All 200 haplotypes took 112 s on 4 threads.
-- **Beagle is still 50 times faster:** 3 s for all 200 haplotypes, which
+- **Beagle is still 25 times faster:** 3 s for all 200 haplotypes, which
   is 0.015 s each. It runs its HMM on the 258 typed sites and
   interpolates between them. The sweep's four sums are that
   interpolation done exactly, for nodes that come and go.
 - **It is not in tsls.** The passes are numba in this example, with their
   own copy of the model.
 
+All 200 haplotypes take 23 s on 4 threads: 0.35 s each on one thread,
+0.37 s on two and 0.42 s on four.
+
+**Storing the state by slot mattered as much as the method.** The first
+version had an entry for every node of the tree sequence in each array:
+63 MB for a haplotype, against a cache of 16 MB. It took 0.8 s for a
+haplotype on one thread and 1.5 to 2.2 s on four, as did each of four
+processes run at once, and 112 s for all 200.
+
 What would make it faster, most promising first:
 
-1. **Arrays over the nodes in the tree, not all the nodes.** 20,000
-   entries fit in the cache, which should help every pass, and the
-   threads most.
-2. **Touch only the smaller side at a typed site.** The nodes whose
+1. **Touch only the smaller side at a typed site.** The nodes whose
    allele matches all take the same map, as at a missing site, so only
    the others need a new value: the nodes below the mutation, or the
    rest, whichever is fewer. The forward pass would then store the old
    values of those nodes alone.
-3. **Share the tree between haplotypes.** The changes to the tree and the
+2. **Share the tree between haplotypes.** The changes to the tree and the
    walks are the same for every haplotype, so a batch could take them
    together, with a vector of sums at each node.
-4. **Keep fewer snapshots.** All of chr20p would store about 380 MB for a
+3. **Keep fewer snapshots.** All of chr20p would store about 380 MB for a
    haplotype. Every k-th typed site could be kept, and the forward pass
    run again between them.
 
