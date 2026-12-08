@@ -19,7 +19,7 @@ from test_matching import (
     wright_fisher_ts,
 )
 
-import dense
+import reference
 import tsls
 
 A_NUM = len(ALLELES)
@@ -106,7 +106,7 @@ class TestConversions:
         ts = EXAMPLES["two_trees"]()
         mu4 = 0.0125
         mu5 = tsls.mismatch_probability(tsls.mismatch_odds(mu4, 4), 5)
-        A, present, _ = dense.node_states(ts, ALLELES)
+        A, present, _ = reference.node_states(ts, ALLELES)
         results = []
         for alleles, mu in [(ALLELES[:4], mu4), (ALLELES, mu5)]:
             hmm = tsls.Hmm(tsls.Index(ts, alleles=alleles))
@@ -165,9 +165,9 @@ class TestModelEquivalence:
     at each site.
     """
 
-    def test_dense(self, name, q):
+    def test_reference(self, name, q):
         ts = EXAMPLES[name]()
-        A, present, continuous = dense.node_states(ts, ALLELES)
+        A, present, continuous = reference.node_states(ts, ALLELES)
         m = ts.num_sites
         n = ts.num_nodes
         q_a = np.full(m, q)
@@ -175,25 +175,25 @@ class TestModelEquivalence:
         mu = np.full(m, 0.02)
         for h in queries(ts, A, present):
             args = (A, present, continuous, h)
-            F1, c1 = dense.forward(*args, q_a, mu, A_NUM, 1)
-            F, c = dense.forward(*args, r_a, mu, A_NUM, n)
+            F1, c1 = reference.forward(*args, q_a, mu, A_NUM, 1)
+            F, c = reference.forward(*args, r_a, mu, A_NUM, n)
             np.testing.assert_allclose(F1, F, rtol=1e-10, atol=1e-300)
             # The factor is (1 - q) / (1 - r) at each site, and n at the
             # first site for the uniform start.
             factor = (1 - q_a) / (1 - r_a)
             factor[0] *= n
             np.testing.assert_allclose(c1 / c, factor, rtol=1e-10)
-            B1 = dense.backward(*args, q_a, mu, A_NUM, 1, c1)
-            B = dense.backward(*args, r_a, mu, A_NUM, n, c)
+            B1 = reference.backward(*args, q_a, mu, A_NUM, 1, c1)
+            B = reference.backward(*args, r_a, mu, A_NUM, n, c)
             np.testing.assert_allclose(B1, B, rtol=1e-10, atol=1e-300)
-            V1, _ = dense.viterbi_matrix(*args, q_a, mu, A_NUM, 1)
-            V, _ = dense.viterbi_matrix(*args, r_a, mu, A_NUM, n)
+            V1, _ = reference.viterbi_matrix(*args, q_a, mu, A_NUM, 1)
+            V, _ = reference.viterbi_matrix(*args, r_a, mu, A_NUM, n)
             np.testing.assert_allclose(V1, V, rtol=1e-10, atol=1e-300)
 
     def test_engine_paths(self, name, q):
         # The engine with r finds paths that are optimal in the n = 1 model
         ts = EXAMPLES[name]()
-        A, present, continuous = dense.node_states(ts, ALLELES)
+        A, present, continuous = reference.node_states(ts, ALLELES)
         m = ts.num_sites
         q_a = np.full(m, q)
         mu = np.full(m, 0.02)
@@ -203,8 +203,10 @@ class TestModelEquivalence:
             match = am.viterbi(h, r, mu)
             path = path_by_site(ts, match.left, match.right, match.parent)
             args = (A, present, continuous, h, q_a, mu, A_NUM, 1)
-            value = dense.path_log_likelihood(*args, path)
-            assert value == pytest.approx(dense.viterbi_log_likelihood(*args), rel=1e-9)
+            value = reference.path_log_likelihood(*args, path)
+            assert value == pytest.approx(
+                reference.viterbi_log_likelihood(*args), rel=1e-9
+            )
 
 
 @pytest.mark.parametrize("name", list(EXAMPLES))
@@ -213,14 +215,14 @@ def test_viterbi_values_are_odds(name, rho, mu):
     # The normalised Viterbi value of each node is exp(-(C - min C)), where C
     # is the cost of the best path to it in the odds
     ts = EXAMPLES[name]()
-    A, present, continuous = dense.node_states(ts, ALLELES)
+    A, present, continuous = reference.node_states(ts, ALLELES)
     m = ts.num_sites
     n = ts.num_nodes
     rho_a = np.full(m, rho)
     mu_a = np.full(m, mu)
     for h in queries(ts, A, present):
         args = (A, present, continuous, h, rho_a, mu_a, A_NUM, n)
-        V, _ = dense.viterbi_matrix(*args)
+        V, _ = reference.viterbi_matrix(*args)
         C = viterbi_costs(*args)
         expected = np.exp(-(C - np.min(C, axis=1)[:, None]))
         np.testing.assert_allclose(V, expected, rtol=1e-9, atol=1e-300)
@@ -242,7 +244,7 @@ class TestPruneThreshold:
         # The threshold for the numbers of mismatches and switches of an
         # optimal path finds an optimal path.
         ts = wright_fisher_ts(seed, num_trees_hint=num_trees_hint)
-        A, present, continuous = dense.node_states(ts, ALLELES)
+        A, present, continuous = reference.node_states(ts, ALLELES)
         m = ts.num_sites
         n = ts.num_nodes
         rho = tsls.recombination_probability(np.full(m, 1e-5), n)
@@ -250,7 +252,7 @@ class TestPruneThreshold:
         num_sparse_sites = 0
         for h in noisy_queries(ts, A, present, seed):
             args = (A, present, continuous, h, rho, mu, A_NUM, n)
-            optimum = dense.viterbi_log_likelihood(*args)
+            optimum = reference.viterbi_log_likelihood(*args)
             path, match, _ = self.run(ts, h, rho, mu, 0, sparse_min_sites)
             _, k, s = path_log_odds(continuous, h, match, path, rho, mu, A_NUM, n)
             t = tsls.path_threshold(
@@ -259,7 +261,7 @@ class TestPruneThreshold:
             path, match, result = self.run(ts, h, rho, mu, t, sparse_min_sites)
             num_sparse_sites += result.num_sparse_sites
             np.testing.assert_array_equal(match, A[np.arange(m), path])
-            value = dense.path_log_likelihood(*args, path)
+            value = reference.path_log_likelihood(*args, path)
             assert value == pytest.approx(optimum, rel=1e-9)
         if sparse_min_sites is None and num_trees_hint == 0:
             assert num_sparse_sites > 0
@@ -270,7 +272,7 @@ class TestPruneThreshold:
         # Whatever the threshold, if the path found has odds of at least the
         # threshold, it is optimal.
         ts = wright_fisher_ts(seed, num_trees_hint=2)
-        A, present, continuous = dense.node_states(ts, ALLELES)
+        A, present, continuous = reference.node_states(ts, ALLELES)
         m = ts.num_sites
         n = ts.num_nodes
         rho = tsls.recombination_probability(np.full(m, 1e-4), n)
@@ -278,7 +280,7 @@ class TestPruneThreshold:
         num_certified = 0
         for h in noisy_queries(ts, A, present, seed):
             args = (A, present, continuous, h, rho, mu, A_NUM, n)
-            optimum = dense.viterbi_log_likelihood(*args)
+            optimum = reference.viterbi_log_likelihood(*args)
             for k in range(6):
                 t = tsls.path_threshold(k, mu, A_NUM)
                 path, match, _ = self.run(ts, h, rho, mu, t, sparse_min_sites)
@@ -287,7 +289,7 @@ class TestPruneThreshold:
                 )
                 if log_odds >= np.log(t):
                     num_certified += 1
-                    value = dense.path_log_likelihood(*args, path)
+                    value = reference.path_log_likelihood(*args, path)
                     assert value == pytest.approx(optimum, rel=1e-9)
         assert num_certified > 0
 
@@ -325,7 +327,7 @@ class TestPruneThreshold:
 
     def test_zero_is_unpruned(self):
         ts = wright_fisher_ts(0, num_trees_hint=2)
-        A, present, _ = dense.node_states(ts, ALLELES)
+        A, present, _ = reference.node_states(ts, ALLELES)
         m = ts.num_sites
         rho = np.full(m, 0.02)
         mu = np.full(m, 0.01)

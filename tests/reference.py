@@ -1,6 +1,7 @@
 """
-A dense implementation of the Li and Stephens HMM over all the nodes of a
-tree sequence, used as a reference for the tree-based engine.
+A matrix-based implementation of the Li and Stephens HMM, with a value for
+every node of a tree sequence at every site, used as a reference for the
+tree-based engine.
 
 The states at a site are the nodes in the tree at that site (nodes with a
 parent or at least one child). We can only continue copying a node from one
