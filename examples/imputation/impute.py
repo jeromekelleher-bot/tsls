@@ -69,7 +69,16 @@ threads_option = click.option(
     "--threads",
     default=0,
     show_default=True,
-    help="Each thread holds the matrices of a haplotype: about 135 KB per site",
+    help="With the matrices, each thread holds those of a haplotype: about "
+    "135 KB per site",
+)
+method_option = click.option(
+    "--method",
+    type=click.Choice(["sweep", "matrices"]),
+    default="sweep",
+    show_default=True,
+    help="Sum the probabilities in two passes over the sites (sweep.py), or "
+    "from the forward and backward matrices of tsls",
 )
 
 
@@ -96,6 +105,7 @@ def cli():
     help="Take the sample nodes out of the panel, leaving tsinfer's ancestors",
 )
 @threads_option
+@method_option
 def grid(
     dataset,
     genetic_map,
@@ -105,6 +115,7 @@ def grid(
     num_individuals,
     ancestors_only,
     threads,
+    method,
 ):
     """
     Impute some of the targets with each recombination scale and mismatch
@@ -127,7 +138,13 @@ def grid(
         for mismatch in floats(mismatches):
             before = time.perf_counter()
             P, log_likelihood, log_leave_one_out, stats = posterior.impute(
-                ts, H, r, mismatch, window_size=ts.num_sites, num_threads=threads
+                ts,
+                H,
+                r,
+                mismatch,
+                window_size=ts.num_sites,
+                num_threads=threads,
+                method=method,
             )
             elapsed = time.perf_counter() - before
             scores = evaluate.score_classes(
@@ -165,6 +182,7 @@ def grid(
 @click.option("--margins", default="0,1000,2000,4000,8000", show_default=True)
 @click.option("--num-individuals", default=2, show_default=True)
 @threads_option
+@method_option
 def margins(
     dataset,
     genetic_map,
@@ -174,6 +192,7 @@ def margins(
     margins,
     num_individuals,
     threads,
+    method,
 ):
     """
     Compare the probabilities from windows of sites with each margin with
@@ -184,7 +203,13 @@ def margins(
     H = typed_haplotypes(truth[rows], typed)
     r = recombination(genetic_map, panel.sites_position, scale)
     whole, whole_ll, _, _ = posterior.impute(
-        panel, H, r, mismatch, window_size=panel.num_sites, num_threads=threads
+        panel,
+        H,
+        r,
+        mismatch,
+        window_size=panel.num_sites,
+        num_threads=threads,
+        method=method,
     )
     results = []
     for margin in [int(value) for value in margins.split(",")]:
@@ -196,6 +221,7 @@ def margins(
             window_size=window_size,
             margin=margin,
             num_threads=threads,
+            method=method,
         )
         difference = np.abs(P - whole)
         results.append(
@@ -218,7 +244,8 @@ def margins(
 @click.option("--scale", required=True, type=float)
 @click.option("--mismatch", required=True, type=float)
 @threads_option
-def run(dataset, genetic_map, output, scale, mismatch, threads):
+@method_option
+def run(dataset, genetic_map, output, scale, mismatch, threads, method):
     """
     Impute all the target haplotypes, with all the sites in one window, and
     write the probability of the derived allele of each at each site to the
@@ -230,7 +257,13 @@ def run(dataset, genetic_map, output, scale, mismatch, threads):
     r = recombination(genetic_map, panel.sites_position, scale)
     before = time.perf_counter()
     P, log_likelihood, log_leave_one_out, stats = posterior.impute(
-        panel, H, r, mismatch, window_size=panel.num_sites, num_threads=threads
+        panel,
+        H,
+        r,
+        mismatch,
+        window_size=panel.num_sites,
+        num_threads=threads,
+        method=method,
     )
     stats["elapsed_time"] = time.perf_counter() - before
     # The largest resident memory of the process, which Linux gives in KiB
@@ -238,7 +271,13 @@ def run(dataset, genetic_map, output, scale, mismatch, threads):
     # The typed alleles are observed, so they should be the more probable
     observed = truth[:, typed] == 1
     stats["typed_agreement"] = float(np.mean((P[:, typed, 1] > 0.5) == observed))
-    stats.update(scale=scale, mismatch=mismatch, threads=threads, haplotypes=len(H))
+    stats.update(
+        scale=scale,
+        mismatch=mismatch,
+        threads=threads,
+        haplotypes=len(H),
+        method=method,
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
         output,
