@@ -203,10 +203,8 @@ typedef struct {
     /* The recombination and mismatch probabilities at each site */
     const double *recombination_rate;
     const double *mismatch_rate;
-    /* After normalisation at each site, values below this are set to it */
-    double likelihood_threshold;
     /* In Viterbi, give the nodes whose normalised values are below this the
-     * value likelihood_threshold. A node with a value below t has odds less
+     * smallest value, DBL_MIN. A node with a value below t has odds less
      * than t of being on an optimal path rather than the best node at the
      * site, so any path whose odds relative to the best path are at least t
      * is kept (see docs/likelihood_model.md). 0 turns it off. */
@@ -277,8 +275,9 @@ typedef struct {
      * least that are treated as equivalent (see
      * tsls_hmm_equivalent_costs), and infinity otherwise */
     double dead_cost;
-    /* The cost above the best at which a node is pruned, and the cost of
-     * likelihood_threshold above the best (infinite if they are 0) */
+    /* The cost above the best at which a node is pruned (infinite if the
+     * prune threshold is 0), and the most that a node can cost above the
+     * best: that of the value DBL_MIN */
     double prune_cost;
     double floor_cost;
     double *ceiling;
