@@ -20,7 +20,8 @@ import prepare
 # allele: (label, least count, least frequency), either of which is None.
 # A class ends where the next one starts.
 CLASSES = [
-    ("0-1", 0, None),
+    ("0", 0, None),
+    ("1", 1, None),
     ("2-5", 2, None),
     ("6-20", 6, None),
     ("21 to 1%", 21, None),
@@ -61,8 +62,11 @@ def score(truth, probability, minor_is_derived):
     haplotype (two for each individual, together) and a column for each
     site. minor_is_derived says which allele is the minor one at each site.
 
-    - r2: the squared correlation of the true and imputed number of
-      derived alleles of each individual, over all individuals and sites.
+    - r2: the squared correlation of the true and imputed number of minor
+      alleles of each individual, over all individuals and sites. With the
+      minor allele, sites of a similar frequency have a similar mean, so
+      the score is for telling the individuals apart at a site, not the
+      sites.
     - wrong: the fraction of alleles that are not the more probable one.
     - minor: the number of minor alleles among the true alleles.
     - found: the fraction of them that are the more probable allele.
@@ -70,17 +74,17 @@ def score(truth, probability, minor_is_derived):
     """
     num_sites = truth.shape[1]
     num_individuals = truth.shape[0] // 2
-    dosage = probability.reshape(num_individuals, 2, num_sites).sum(axis=1)
-    true_dosage = truth.reshape(num_individuals, 2, num_sites).sum(axis=1)
-    guess = probability > 0.5
     is_minor = (truth == 1) == minor_is_derived
-    guess_minor = guess == minor_is_derived
+    minor_probability = np.where(minor_is_derived, probability, 1 - probability)
+    dosage = minor_probability.reshape(num_individuals, 2, num_sites).sum(axis=1)
+    true_dosage = is_minor.reshape(num_individuals, 2, num_sites).sum(axis=1)
+    guess_minor = minor_probability > 0.5
     num_minor = int(np.sum(is_minor))
     num_guessed = int(np.sum(guess_minor))
     both = int(np.sum(is_minor & guess_minor))
     return {
         "r2": r_squared(true_dosage, dosage),
-        "wrong": float(np.mean(guess != (truth == 1))) if truth.size > 0 else np.nan,
+        "wrong": float(np.mean(guess_minor != is_minor)) if truth.size > 0 else np.nan,
         "minor": num_minor,
         "found": both / num_minor if num_minor > 0 else np.nan,
         "right": both / num_guessed if num_guessed > 0 else np.nan,
