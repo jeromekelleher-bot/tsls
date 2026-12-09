@@ -12,14 +12,13 @@ that take their value from each.
 """
 
 import concurrent.futures
+import threading
 import time
 
 import numba
 import numpy as np
 import tskit
 import tsls
-
-import sweep
 
 
 @numba.njit(nogil=True, cache=True)
@@ -383,48 +382,42 @@ def _matrix_probabilities(hmm, arrays, h, r, mismatch):
     )
 
 
-def _sweep_probabilities(arrays, num_alleles, h, r, mismatch):
+def _sweep_probabilities(sweep, h, r, mismatch):
     """
-    As _matrix_probabilities, from the two passes of sweep.py. The sums
-    are taken in the backward pass, which stores no values.
-    """
-    before = time.perf_counter()
-    state = sweep.forward(arrays, num_alleles, h, r, mismatch)
-    forward_time = time.perf_counter() - before
-    before = time.perf_counter()
-    Q, total = sweep.allele_probabilities(arrays, num_alleles, h, r, mismatch, state)
-    backward_time = time.perf_counter() - before
-    snap_values = state[10]
-    return Q, total, state[0], (forward_time, backward_time, 0.0), (len(snap_values), 0)
-
-
-def _library_probabilities(hmm, h, r, mismatch):
-    """
-    As _matrix_probabilities, from Hmm.allele_probabilities, which is the
-    two passes of sweep.py in the C library. Its time is given as that of
-    the forward pass, and it does not say how many values it stored.
+    As _matrix_probabilities, from the tsls.Sweep, which sums the
+    probabilities in two passes without storing either matrix. Its time is
+    given as that of the forward algorithm, and it does not say how many
+    values it stored.
     """
     before = time.perf_counter()
-    Q, normalisation_factor = hmm.allele_probabilities(h, r, mismatch)
+    Q, normalisation_factor = sweep.allele_probabilities(h, r, mismatch)
     elapsed = time.perf_counter() - before
     return Q, np.sum(Q, axis=1), normalisation_factor, (elapsed, 0.0, 0.0), (0, 0)
 
 
 def _run(function, work, index, method, num_threads):
     """
-    Return an iterator over the values of function(hmm, item) for the
-    items of work, run in the specified number of threads. The library and
-    the matrices need a tsls.Hmm each, and the sweep needs none.
+    Return an iterator over the values of function(worker, item) for the
+    items of work, run in the specified number of threads. The worker of a
+    thread is its tsls.Hmm for the matrices, and its tsls.Sweep otherwise.
     """
-    if method != "sweep":
+    if method == "matrices":
         with tsls.MatchingManager(index, num_threads=num_threads) as manager:
             yield from manager.run(function, work)
     elif num_threads == 0:
+        sweep = tsls.Sweep(index)
         for item in work:
-            yield function(None, item)
+            yield function(sweep, item)
     else:
+        local = threading.local()
+
+        def run(item):
+            if not hasattr(local, "sweep"):
+                local.sweep = tsls.Sweep(index)
+            return function(local.sweep, item)
+
         with concurrent.futures.ThreadPoolExecutor(num_threads) as executor:
-            futures = [executor.submit(function, None, item) for item in work]
+            futures = [executor.submit(run, item) for item in work]
             for future in concurrent.futures.as_completed(futures):
                 yield future.result()
 
@@ -447,11 +440,10 @@ def impute(
 
     The forward and backward algorithms run on every site, in windows of
     window_size sites with margin more sites on each side, whose values
-    are discarded. With the method "matrices" they are those of tsls, and
-    the probabilities are summed from the forward and backward matrices.
-    With "sweep" they are the two passes of sweep.py, which give the same
-    probabilities without the matrices, and with "library" they are
-    Hmm.allele_probabilities, which is those two passes in tsls.
+    are discarded. With the method "matrices" the probabilities are summed
+    from the forward and backward matrices of a tsls.Hmm. With "sweep"
+    they are those of a tsls.Sweep, which gives the same probabilities
+    without storing the matrices.
 
     - P[j, k, a] is the probability that haplotype j has allele a at site
       k, given its observed alleles (see emitted_probabilities).
@@ -467,10 +459,8 @@ def impute(
     - stats is a dictionary of the totals over the runs: the time in
       seconds of the forward and backward algorithms and of the allele
       probabilities, the number of forward and backward values stored,
-      and the number of sites they were stored for. The sweep sums the
-      probabilities in its backward pass, and stores no backward values.
-      The library gives one time, as the forward time, and no numbers of
-      values.
+      and the number of sites they were stored for. The sweep gives one
+      time, as the forward time, and no numbers of values.
 
     :param tskit.TreeSequence ts: The tree sequence.
     :param H: The haplotypes: an int8 array with a row for each one.
@@ -479,10 +469,10 @@ def impute(
     :param float mismatch: The mismatch probability, which is above zero.
     :param alleles: The alleles of the tsls.Index. The default is tskit's
         numbering.
-    :param str method: "matrices", "sweep" or "library".
+    :param str method: "matrices" or "sweep".
     """
-    if method not in ("matrices", "sweep", "library"):
-        raise ValueError("The method is matrices, sweep or library")
+    if method not in ("matrices", "sweep"):
+        raise ValueError("The method is matrices or sweep")
     H = np.asarray(H, dtype=np.int8)
     num_haplotypes = H.shape[0]
     log_likelihood = np.zeros(num_haplotypes)
@@ -514,21 +504,18 @@ def impute(
         # The forward likelihood of a haplotype with every site missing
         nothing = np.full(cut_end - cut_start, tsls.MISSING_DATA, dtype=np.int8)
         if method == "sweep":
-            factor = sweep.forward(arrays, window_num_alleles, nothing, r, mismatch)[0]
-        elif method == "library":
-            factor = tsls.Hmm(index).allele_probabilities(nothing, r, mismatch)[1]
+            factor = tsls.Sweep(index).allele_probabilities(nothing, r, mismatch)[1]
         else:
             matrix = tsls.Hmm(index).forward_matrix(nothing, r, mismatch)
             factor = matrix.normalisation_factor
         log_survival = np.sum(np.log(factor[core]))
 
         def run(
-            hmm,
+            worker,
             j,
             arrays=arrays,
             r=r,
             core=core,
-            window_num_alleles=window_num_alleles,
             num_alleles=num_alleles,
             log_match=log_match,
             log_survival=log_survival,
@@ -537,11 +524,9 @@ def impute(
         ):
             h = np.ascontiguousarray(H[j, cut_start:cut_end])
             if method == "sweep":
-                result = _sweep_probabilities(arrays, window_num_alleles, h, r, mismatch)
-            elif method == "library":
-                result = _library_probabilities(hmm, h, r, mismatch)
+                result = _sweep_probabilities(worker, h, r, mismatch)
             else:
-                result = _matrix_probabilities(hmm, arrays, h, r, mismatch)
+                result = _matrix_probabilities(worker, arrays, h, r, mismatch)
             Q, total, normalisation_factor, times, values = result
             if not np.allclose(total, 1, rtol=1e-6):
                 raise ValueError("Copying probabilities do not sum to 1")

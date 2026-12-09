@@ -1,6 +1,7 @@
 """
-Tests for the allele probabilities of sweep.py, against those from the
-matrices of tsls (posterior.py) and from the dense matrices.
+Tests for the allele probabilities of tsls.Sweep, against those from the
+matrices of tsls (posterior.py) and from the dense matrices, and for
+imputation with them.
 """
 
 import msprime
@@ -11,7 +12,6 @@ import tsls
 from test_posterior import dense_allele_probabilities, mosaic, simulate
 
 import posterior
-import sweep
 
 
 def check(ts, h, *, recombination=1e-2, mismatch=1e-2, alleles=None):
@@ -22,23 +22,18 @@ def check(ts, h, *, recombination=1e-2, mismatch=1e-2, alleles=None):
     backward = hmm.backward_matrix(
         h, recombination, mismatch, forward.normalisation_factor
     )
-    state = sweep.forward(arrays, index.num_alleles, h, recombination, mismatch)
-    np.testing.assert_allclose(state[0], forward.normalisation_factor, rtol=1e-9)
-    Q, total = sweep.allele_probabilities(
-        arrays, index.num_alleles, h, recombination, mismatch, state
-    )
-    np.testing.assert_allclose(total, 1, rtol=1e-9)
+    Q, factor = tsls.Sweep(index).allele_probabilities(h, recombination, mismatch)
+    np.testing.assert_allclose(factor, forward.normalisation_factor, rtol=1e-9)
+    np.testing.assert_allclose(np.sum(Q, axis=1), 1, rtol=1e-9)
     expected, _ = posterior.allele_probabilities(arrays, forward, backward)
-    np.testing.assert_allclose(Q, expected, rtol=1e-7, atol=1e-10)
+    # The matrices have a column for each allele that can be specified
+    width = Q.shape[1]
+    assert width == np.max(index.num_alleles)
+    np.testing.assert_allclose(Q, expected[:, :width], rtol=1e-7, atol=1e-10)
+    assert np.all(expected[:, width:] == 0)
     dense = dense_allele_probabilities(index, forward, backward)
-    np.testing.assert_allclose(Q, dense, rtol=1e-7, atol=1e-10)
-    # The same two passes in the C library
-    library, factor = hmm.allele_probabilities(h, recombination, mismatch)
-    np.testing.assert_allclose(factor, state[0], rtol=1e-9)
-    width = library.shape[1]
-    np.testing.assert_allclose(library, Q[:, :width], rtol=1e-7, atol=1e-10)
-    assert np.all(Q[:, width:] == 0)
-    return Q, state
+    np.testing.assert_allclose(Q, dense[:, :width], rtol=1e-7, atol=1e-10)
+    return Q
 
 
 def many_trees(seed, *, num_samples=20):
@@ -87,17 +82,14 @@ class TestAlleleProbabilities:
     @pytest.mark.parametrize("missing", [0.0, 0.2, 0.9, 0.99, 1.0])
     def test_missing_data(self, missing):
         ts = simulate(4, model=msprime.BinaryMutationModel())
-        h = mosaic(ts, 4, missing=missing)
-        _, state = check(ts, h)
-        is_break = state[3]
-        assert np.all(is_break[h != tsls.MISSING_DATA])
+        check(ts, mosaic(ts, 4, missing=missing))
 
     @pytest.mark.parametrize("seed", range(1, 4))
     def test_specified_alleles(self, seed):
         ts = simulate(seed, mutation_rate=1e-3)
         alleles = ("A", "C", "G", "T")
         h = mosaic(ts, seed, alleles=alleles, missing=0.7, noise=0.05)
-        Q, _ = check(ts, h, mismatch=1e-3, alleles=alleles)
+        Q = check(ts, h, mismatch=1e-3, alleles=alleles)
         assert Q.shape == (ts.num_sites, 4)
 
     @pytest.mark.parametrize("seed", range(1, 4))
@@ -167,17 +159,18 @@ class TestTreeChanges:
         ts = many_trees(seed)
         assert ts.num_trees > 300
         h = mosaic(ts, seed, missing=missing, noise=0.02)
-        _, state = check(ts, h, mismatch=1e-3)
-        leave_node = state[12]
-        assert len(leave_node) > 300
+        check(ts, h, mismatch=1e-3)
 
     @pytest.mark.parametrize("seed", range(1, 4))
     def test_nodes_leave_and_come_back(self, seed):
         ts = many_trees(seed, num_samples=40)
+        # Some node is in the trees of two intervals, and not in between
+        child = ts.edges_child
+        order = np.lexsort((ts.edges_left, child))
+        same = child[order][1:] == child[order][:-1]
+        assert np.any(same & (ts.edges_left[order][1:] > ts.edges_right[order][:-1]))
         h = mosaic(ts, seed, missing=0.98)
-        _, state = check(ts, h, recombination=1e-3, mismatch=1e-4)
-        leave_node = state[12]
-        assert np.max(np.bincount(leave_node)) > 1
+        check(ts, h, recombination=1e-3, mismatch=1e-4)
 
     @pytest.mark.parametrize(
         ["first", "last"], [(0, None), (5, -5), (None, -1), (100, 101)]
@@ -190,8 +183,7 @@ class TestTreeChanges:
             if site is not None:
                 typed[site] = True
         h[~typed] = tsls.MISSING_DATA
-        _, state = check(ts, h, recombination=1e-3)
-        np.testing.assert_array_equal(state[3], typed)
+        check(ts, h, recombination=1e-3)
 
     def test_one_site(self):
         ts = many_trees(1)
@@ -207,39 +199,25 @@ class TestTreeChanges:
         check(ts, mosaic(ts, 3, missing=0.95))
 
 
-class TestFrames:
-    def test_frame_is_reset_before_it_drifts(self):
+class TestScaling:
+    def test_no_alleles_and_much_recombination(self):
+        # The values of the nodes come together until they cannot be told
+        # apart, over many sites
         ts = simulate(2, model=msprime.BinaryMutationModel())
         h = np.full(ts.num_sites, tsls.MISSING_DATA, dtype=np.int8)
-        _, state = check(ts, h, recombination=0.05)
-        frame_P = state[1]
-        is_break = state[3]
-        assert 0 < np.sum(is_break) < 0.05 * ts.num_sites
-        assert np.min(frame_P) >= sweep.SMALL_FRAME
-        assert np.max(frame_P) <= sweep.LARGE_FRAME
+        check(ts, h, recombination=0.05)
 
-    def test_values_are_stored_at_the_breaks_only(self):
+    def test_few_alleles_and_little_recombination(self):
         ts = many_trees(4)
         h = mosaic(ts, 4, missing=0.95)
-        _, state = check(ts, h, recombination=1e-3)
-        is_break = state[3]
-        snap_start = state[7]
-        snap_end = state[8]
-        stored = snap_end - snap_start
-        np.testing.assert_array_equal(is_break, h != tsls.MISSING_DATA)
-        assert np.all(stored[:-1][is_break] > 0)
-        assert np.all(stored[:-1][~is_break] == 0)
-        # The values after the last site, which is not a break
-        assert not is_break[-1]
-        assert stored[-1] > 0
+        assert h[-1] == tsls.MISSING_DATA
+        check(ts, h, recombination=1e-3)
 
     def test_impossible_haplotype(self):
         ts = simulate(2, model=msprime.BinaryMutationModel())
-        index = tsls.Index(ts)
-        arrays = posterior.tree_arrays(index)
         h = mosaic(ts, 2, noise=0.2)
-        with pytest.raises(ValueError, match="likelihood of zero"):
-            sweep.forward(arrays, index.num_alleles, h, 0.0, 0.0)
+        with pytest.raises(tsls.MatchImpossible):
+            tsls.Sweep(tsls.Index(ts)).allele_probabilities(h, 0.0, 0.0)
 
 
 class TestImpute:
@@ -267,40 +245,36 @@ class TestImpute:
                 num_threads=num_threads,
                 method=method,
             )
-            for method in ["matrices", "sweep", "library"]
+            for method in ["matrices", "sweep"]
         ]
-        for result in results[1:]:
-            for matrices, swept in zip(results[0][:3], result[:3]):
-                np.testing.assert_allclose(swept, matrices, rtol=1e-6, atol=1e-7)
-        assert results[2][3]["sites"] == results[0][3]["sites"]
-        assert results[2][3]["forward_time"] > 0
+        for matrices, swept in zip(results[0][:3], results[1][:3]):
+            np.testing.assert_allclose(swept, matrices, rtol=1e-6, atol=1e-7)
         stats = results[1][3]
-        num_sites = results[0][3]["sites"]
-        assert stats["sites"] == num_sites
-        # Values are stored for the sites with alleles, and none backward
-        assert 0 < stats["forward_values"] < results[0][3]["forward_values"] / 5
-        assert stats["backward_values"] == 0
+        assert stats["sites"] == results[0][3]["sites"]
+        # The sweep gives one time, and does not count its values
+        assert stats["forward_time"] > 0
+        assert stats["backward_time"] == 0
         assert stats["sum_time"] == 0
+        assert stats["forward_values"] == 0
+        assert stats["backward_values"] == 0
 
-    @pytest.mark.parametrize("method", ["sweep", "library"])
-    def test_specified_alleles(self, method):
+    def test_specified_alleles(self):
         ts = simulate(4, mutation_rate=5e-4)
         alleles = ("A", "C", "G", "T")
         H = np.array([mosaic(ts, seed, alleles=alleles) for seed in range(2)])
         r = np.full(ts.num_sites, 1e-2)
         P, _, _, _ = posterior.impute(
-            ts, H, r, 1e-9, alleles=alleles, window_size=50, method=method
+            ts, H, r, 1e-9, alleles=alleles, window_size=50, method="sweep"
         )
         assert P.shape == (2, ts.num_sites, 4)
         np.testing.assert_array_equal(np.argmax(P, axis=2), H)
 
-    @pytest.mark.parametrize("method", ["sweep", "library"])
-    def test_all_missing_has_likelihood_one(self, method):
+    def test_all_missing_has_likelihood_one(self):
         ts = many_trees(5)
         H = np.full((1, ts.num_sites), tsls.MISSING_DATA)
         r = np.full(ts.num_sites, 0.01)
         _, log_likelihood, log_leave_one_out, _ = posterior.impute(
-            ts, H, r, 0.01, method=method
+            ts, H, r, 0.01, method="sweep"
         )
         np.testing.assert_allclose(log_likelihood, 0, atol=1e-9)
         assert log_leave_one_out[0] == 0

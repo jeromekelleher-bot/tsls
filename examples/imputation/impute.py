@@ -74,12 +74,11 @@ threads_option = click.option(
 )
 method_option = click.option(
     "--method",
-    type=click.Choice(["library", "sweep", "matrices"]),
-    default="library",
+    type=click.Choice(["sweep", "matrices"]),
+    default="sweep",
     show_default=True,
-    help="Sum the probabilities in two passes over the sites, with tsls's "
-    "Hmm.allele_probabilities (library) or its prototype (sweep.py), or "
-    "from the forward and backward matrices of tsls",
+    help="Sum the probabilities with a tsls.Sweep, which stores neither "
+    "matrix, or from the forward and backward matrices of a tsls.Hmm",
 )
 
 
