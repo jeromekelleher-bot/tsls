@@ -172,3 +172,13 @@ path meets the budget, pruning values strictly below this bound preserves
 an optimum in exact arithmetic, provided flooring does not alter the
 competing path weights. The helper reduces the bound by a relative
 tolerance for rounding.
+
+## Tied Viterbi nodes
+
+With a seed, Viterbi draws the last node of the path and the predecessor
+at each switch. Among nodes attaining the best cost, each connected group
+in the tree has equal probability, regardless of its size. The copying
+node is the oldest node in that group. Both `all_nodes` and `tree_nodes`
+use the same switch probability for all predecessors at a given site.
+These local draws need not give every optimal path equal probability.
+The breakpoint ranges still describe the chosen pair of copying nodes.

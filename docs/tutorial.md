@@ -253,3 +253,7 @@ The results arrive in the order that the matches finish, so the function
 returns the number of the haplotype with its match. A haplotype is copied
 from a single node when the two samples have the same alleles after the
 switch.
+
+To explore equally scoring copying nodes, pass an integer `seed` to
+`hmm.viterbi`. Repeating the run with the same seed reproduces the path.
+Inspect `left_min` and `left_max` to see where each breakpoint can move.

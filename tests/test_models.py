@@ -93,16 +93,17 @@ def check_viterbi(
     args, forced = reference_arguments(
         states, hmm.model, h, rho, mu, start, end, num_alleles=hmm.index.num_alleles[0]
     )
-    match = hmm.viterbi(h, rho, mu, start, end, **kwargs)
-    path = path_by_site(ts, match.left, match.right, match.parent, start, end)
-    np.testing.assert_array_equal(
-        match.matched_haplotype[start:end], A[np.arange(start, end), path]
-    )
-    value = reference.path_log_likelihood(*args, path, forced=forced)
     optimum = reference.viterbi_log_likelihood(*args, forced=forced)
-    assert value == pytest.approx(optimum, rel=1e-9)
-    if ranges:
-        check_breakpoint_ranges(ts, match, args, start, forced=forced)
+    for seed in [123, None]:
+        match = hmm.viterbi(h, rho, mu, start, end, seed=seed, **kwargs)
+        path = path_by_site(ts, match.left, match.right, match.parent, start, end)
+        np.testing.assert_array_equal(
+            match.matched_haplotype[start:end], A[np.arange(start, end), path]
+        )
+        value = reference.path_log_likelihood(*args, path, forced=forced)
+        assert value == pytest.approx(optimum, rel=1e-9)
+        if ranges:
+            check_breakpoint_ranges(ts, match, args, start, forced=forced)
     return match
 
 
