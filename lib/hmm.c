@@ -567,6 +567,63 @@ tsls_index_get_edges(const tsls_index_t *self, const tsk_id_t *order)
                : self->removal_edges;
 }
 
+/* Count the nodes in the tree at each site: those on at least one edge
+ * there. */
+static int WARN_UNUSED
+tsls_index_count_tree_nodes(tsls_index_t *self)
+{
+    int ret = 0;
+    const double *restrict position = self->sites_position;
+    const tsls_edge_t *restrict edges;
+    /* The number of edges of the current tree that each node is on */
+    int32_t *restrict num_edges = calloc(self->num_nodes + 1, sizeof(*num_edges));
+    tsk_tree_position_t tp;
+    tsk_size_t num_tree_nodes = 0;
+    tsk_size_t site = 0;
+    tsk_id_t nodes[2];
+    tsk_id_t j;
+    int k;
+
+    tsk_tree_position_init(&tp, self->tree_sequence, 0);
+    if (num_edges == NULL) {
+        ret = TSLS_ERR_NO_MEMORY;
+        goto out;
+    }
+    while (tsk_tree_position_next(&tp)) {
+        edges = tsls_index_get_edges(self, tp.out.order);
+        for (j = tp.out.start; j != tp.out.stop; j += tp.direction) {
+            nodes[0] = edges[j].parent;
+            nodes[1] = edges[j].child;
+            for (k = 0; k < 2; k++) {
+                num_edges[nodes[k]]--;
+                if (num_edges[nodes[k]] == 0) {
+                    num_tree_nodes--;
+                }
+            }
+        }
+        edges = tsls_index_get_edges(self, tp.in.order);
+        for (j = tp.in.start; j != tp.in.stop; j += tp.direction) {
+            nodes[0] = edges[j].parent;
+            nodes[1] = edges[j].child;
+            for (k = 0; k < 2; k++) {
+                if (num_edges[nodes[k]] == 0) {
+                    num_tree_nodes++;
+                }
+                num_edges[nodes[k]]++;
+            }
+        }
+        while (site < self->num_sites && position[site] < tp.interval.right) {
+            self->num_tree_nodes[site] = num_tree_nodes;
+            site++;
+        }
+    }
+    assert(site == self->num_sites);
+out:
+    tsk_tree_position_free(&tp);
+    tsls_safe_free(num_edges);
+    return ret;
+}
+
 /* Returns true if the specified edge in the in range of a tree position
  * just seeked from null (see seek_tree_position) covers x. Edges in the
  * range all have left <= x in insertion order (a forward seek) and right > x
@@ -595,6 +652,7 @@ tsls_index_init(tsls_index_t *self, const tsk_treeseq_t *tree_sequence,
     self->num_alleles = malloc((self->num_sites + 1) * sizeof(*self->num_alleles));
     self->ancestral_state
         = malloc((self->num_sites + 1) * sizeof(*self->ancestral_state));
+    self->num_tree_nodes = malloc((self->num_sites + 1) * sizeof(*self->num_tree_nodes));
     self->site_mutations_offset
         = malloc((self->num_sites + 1) * sizeof(*self->site_mutations_offset));
     self->mutation_node = malloc((num_mutations + 1) * sizeof(*self->mutation_node));
@@ -606,9 +664,10 @@ tsls_index_init(tsls_index_t *self, const tsk_treeseq_t *tree_sequence,
     self->removal_edges
         = tsls_large_alloc((self->num_edges + 1) * sizeof(*self->removal_edges));
     if (self->num_alleles == NULL || self->ancestral_state == NULL
-        || self->site_mutations_offset == NULL || self->mutation_node == NULL
-        || self->mutation_parent == NULL || self->mutation_derived_state == NULL
-        || self->insertion_edges == NULL || self->removal_edges == NULL) {
+        || self->num_tree_nodes == NULL || self->site_mutations_offset == NULL
+        || self->mutation_node == NULL || self->mutation_parent == NULL
+        || self->mutation_derived_state == NULL || self->insertion_edges == NULL
+        || self->removal_edges == NULL) {
         ret = TSLS_ERR_NO_MEMORY;
         goto out;
     }
@@ -617,6 +676,7 @@ tsls_index_init(tsls_index_t *self, const tsk_treeseq_t *tree_sequence,
         goto out;
     }
     tsls_index_copy_edges(self);
+    ret = tsls_index_count_tree_nodes(self);
 out:
     return ret;
 }
@@ -626,6 +686,7 @@ tsls_index_free(tsls_index_t *self)
 {
     tsls_safe_free(self->num_alleles);
     tsls_safe_free(self->ancestral_state);
+    tsls_safe_free(self->num_tree_nodes);
     tsls_safe_free(self->site_mutations_offset);
     tsls_safe_free(self->mutation_node);
     tsls_safe_free(self->mutation_parent);

@@ -225,17 +225,15 @@ out:
     return ret;
 }
 
+/* Return a new int64 array of one of the index's counts for each site. */
 static PyObject *
-Index_get_num_alleles(Index *self, void *closure)
+Index_site_counts(Index *self, const tsk_size_t *counts)
 {
     PyArrayObject *array = NULL;
     npy_intp dims[1];
     int64_t *data;
     tsk_size_t j;
 
-    if (Index_check_state(self) != 0) {
-        goto out;
-    }
     dims[0] = (npy_intp) self->index->num_sites;
     array = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT64);
     if (array == NULL) {
@@ -243,15 +241,43 @@ Index_get_num_alleles(Index *self, void *closure)
     }
     data = PyArray_DATA(array);
     for (j = 0; j < self->index->num_sites; j++) {
-        data[j] = (int64_t) self->index->num_alleles[j];
+        data[j] = (int64_t) counts[j];
     }
 out:
     return (PyObject *) array;
 }
 
+static PyObject *
+Index_get_num_alleles(Index *self, void *closure)
+{
+    PyObject *ret = NULL;
+
+    if (Index_check_state(self) != 0) {
+        goto out;
+    }
+    ret = Index_site_counts(self, self->index->num_alleles);
+out:
+    return ret;
+}
+
+static PyObject *
+Index_get_num_tree_nodes(Index *self, void *closure)
+{
+    PyObject *ret = NULL;
+
+    if (Index_check_state(self) != 0) {
+        goto out;
+    }
+    ret = Index_site_counts(self, self->index->num_tree_nodes);
+out:
+    return ret;
+}
+
 static PyGetSetDef Index_getsetters[] = {
     { "num_alleles", (getter) Index_get_num_alleles, NULL,
         "The number of alleles at each site" },
+    { "num_tree_nodes", (getter) Index_get_num_tree_nodes, NULL,
+        "The number of nodes in the tree at each site" },
     { NULL } /* Sentinel */
 };
 

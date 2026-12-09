@@ -107,6 +107,14 @@ class TestIndex:
         num_alleles = index.num_alleles
         assert num_alleles.dtype == np.int64
         assert list(num_alleles) == [2, 3, 2]
+        num_tree_nodes = index.num_tree_nodes
+        assert num_tree_nodes.dtype == np.int64
+        assert list(num_tree_nodes) == [7, 7, 7]
+
+    def test_num_tree_nodes_changes(self):
+        # Each tree has three of the six nodes
+        index = _tsls.Index(tables_dict(disjoint_trees_ts()))
+        assert list(index.num_tree_nodes) == [3, 3]
 
     def test_path(self):
         index = _tsls.Index(tables_dict(example_ts()))
@@ -242,11 +250,15 @@ class TestIndex:
             index.__init__(tables)
         with pytest.raises(SystemError, match="not initialised"):
             _ = index.num_alleles
+        with pytest.raises(SystemError, match="not initialised"):
+            _ = index.num_tree_nodes
 
     def test_uninitialised(self):
         index = _tsls.Index.__new__(_tsls.Index)
         with pytest.raises(SystemError, match="not initialised"):
             _ = index.num_alleles
+        with pytest.raises(SystemError, match="not initialised"):
+            _ = index.num_tree_nodes
         with pytest.raises(SystemError, match="not initialised"):
             _tsls.Hmm(index)
         with pytest.raises(SystemError, match="not initialised"):
