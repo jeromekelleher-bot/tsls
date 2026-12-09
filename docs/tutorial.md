@@ -119,6 +119,14 @@ switch = np.searchsorted(ts.sites_position, match.left[0])
 print(np.array_equal(G[middle:switch, 3], G[middle:switch, 12]))
 ```
 
+The match gives the range of these sites. The switch can be at the position
+of any site from `match.left_min` to `match.left_max`, which includes the
+site we switched at:
+
+```{code-cell}
+print(match.left_min[0], "<=", ts.sites_position[middle], "<=", match.left_max[0])
+```
+
 When several paths are equally likely, the one that is returned is not
 specified.
 

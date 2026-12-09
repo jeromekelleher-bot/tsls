@@ -303,7 +303,14 @@ def assert_matches_equal(match1, match2):
     """
     Check that two ViterbiMatches have the same path and matched haplotype.
     """
-    for attr in ["left", "right", "parent", "matched_haplotype"]:
+    for attr in [
+        "left",
+        "right",
+        "parent",
+        "left_min",
+        "left_max",
+        "matched_haplotype",
+    ]:
         np.testing.assert_array_equal(getattr(match1, attr), getattr(match2, attr))
 
 
@@ -322,6 +329,36 @@ def path_by_site(ts, left, right, parent, start=0, end=None):
     np.testing.assert_array_equal(left[1:], right[:-1])
     segment = np.searchsorted(left, position[start:end], side="right") - 1
     return parent[segment]
+
+
+def check_breakpoint_ranges(ts, match, args, start=0):
+    """
+    Check the left_min and left_max of the ViterbiMatch against the
+    reference and return the number of breakpoints that can move, where
+    args are the arguments of the reference from A to n for the sites
+    matched, the first of which is start.
+    """
+    position = ts.sites_position
+    order = np.argsort(match.left)
+    left = match.left[order]
+    left_min = match.left_min[order]
+    left_max = match.left_max[order]
+    end = start + len(args[0])
+    path = path_by_site(ts, match.left, match.right, match.parent, start, end)
+    # The first site of each segment within the sites matched
+    bounds = list(np.searchsorted(position, left) - start) + [end - start]
+    bounds[0] = 0
+    assert left_min[0] == left[0]
+    assert left_max[0] == left[0]
+    num_moving = 0
+    for j in range(1, len(left)):
+        lo, hi = reference.breakpoint_range(
+            *args, path, bounds[j - 1], bounds[j], bounds[j + 1]
+        )
+        assert left_min[j] == position[start + lo]
+        assert left_max[j] == position[start + hi]
+        num_moving += lo != hi
+    return num_moving
 
 
 @pytest.fixture(scope="module", params=list(EXAMPLES))
@@ -362,6 +399,9 @@ class TestAgainstReference:
                 A, present, continuous, h, rho_a, mu_a, len(ALLELES), n
             )
             assert value == pytest.approx(optimum, rel=1e-9)
+            check_breakpoint_ranges(
+                ts, match, (A, present, continuous, h, rho_a, mu_a, len(ALLELES), n)
+            )
 
     def test_forward_backward(self, example, rate, rho, mu):
         ts, A, present, continuous = example
@@ -493,6 +533,254 @@ class TestViterbiPaths:
                     value = reference.path_log_likelihood(*args, path)
                     optimum = reference.viterbi_log_likelihood(*args)
                     assert value == pytest.approx(optimum, rel=1e-9)
+                    check_breakpoint_ranges(ts, match, args, start)
+
+
+def leaves_ts(haplotypes, edges=None, num_internal=0):
+    """
+    Return a tree sequence with a site at each of the positions 0, 1, ...,
+    in which node 0 is the root, nodes 1, 2, ... are leaves with the
+    specified haplotypes of 0s and 1s (0 is ancestral), and the next
+    num_internal nodes are between them in time, each younger than the one
+    before, and have no mutations. The edges are (left, right, parent,
+    child) tuples; by default each leaf is a child of the root everywhere.
+    """
+    m = len(haplotypes[0])
+    tables = tskit.TableCollection(sequence_length=m)
+    tables.nodes.add_row(time=2)
+    for _ in haplotypes:
+        tables.nodes.add_row(flags=tskit.NODE_IS_SAMPLE, time=0)
+    for j in range(num_internal):
+        tables.nodes.add_row(time=1 / (j + 1))
+    if edges is None:
+        edges = [(0, m, 0, j + 1) for j in range(len(haplotypes))]
+    for edge in edges:
+        tables.edges.add_row(*edge)
+    for j in range(m):
+        tables.sites.add_row(position=j, ancestral_state="0")
+        for k, haplotype in enumerate(haplotypes):
+            if haplotype[j] == 1:
+                tables.mutations.add_row(site=j, node=k + 1, derived_state="1")
+    return finalise(tables)
+
+
+class TestBreakpointRanges:
+    """
+    The range of positions that each breakpoint of the Viterbi path can
+    have, left_min and left_max, compared with moving the breakpoint a site
+    at a time in the reference.
+    """
+
+    # Node 1 is copied on the left and node 2 on the right. They differ at
+    # sites 2 and 9, where the query has the allele of node 1 and of node 2,
+    # so the breakpoint can be at any of the sites 3 to 9. At sites 0 and 6
+    # the query has an allele that neither has. The costs of nodes 1 and 2
+    # at site 6 are sums of the same terms in a different order, which
+    # rounding can make differ: Viterbi then puts the breakpoint at site 6
+    # rather than site 9.
+    LEFT = [0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 1, 1]
+    RIGHT = [0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1]
+    QUERY = [1, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1]
+    # The edges of each example, the number of internal nodes, and the
+    # first and last sites that the breakpoint can be at
+    TWO_PARENTS = {
+        "one_tree": (None, 0, (3, 9)),
+        # Node 4 moves at 5.5 and 7.5, so the trees change around site 6
+        "trees_change": (
+            [
+                (0, 12, 0, 1),
+                (0, 12, 0, 2),
+                (0, 12, 0, 3),
+                (0, 5.5, 3, 4),
+                (5.5, 7.5, 0, 4),
+                (7.5, 12, 3, 4),
+            ],
+            2,
+            (3, 9),
+        ),
+        # Node 1 is not in the tree from 7.5, so is last copied at site 7
+        "left_node_leaves": ([(0, 7.5, 0, 1), (0, 12, 0, 2)], 0, (3, 8)),
+        # Node 1 is not in the tree between sites 5 and 6, so copying it
+        # at both needs a switch
+        "left_node_gap": (
+            [(0, 5.2, 0, 1), (5.6, 12, 0, 1), (0, 12, 0, 2)],
+            0,
+            (3, 6),
+        ),
+        # Node 2 is not in the tree before 3.5, so is first copied at site 4
+        "right_node_enters": ([(0, 12, 0, 1), (3.5, 12, 0, 2)], 0, (4, 9)),
+        # Node 2 is not in the tree between sites 4 and 5
+        "right_node_gap": (
+            [(0, 12, 0, 1), (0, 4.2, 0, 2), (4.6, 12, 0, 2)],
+            0,
+            (5, 9),
+        ),
+    }
+
+    def two_parents(self, name):
+        edges, num_internal, expected = self.TWO_PARENTS[name]
+        ts = leaves_ts([self.LEFT, self.RIGHT], edges, num_internal)
+        return ts, np.array(self.QUERY, dtype=np.int8), expected
+
+    def rates(self, num):
+        rng = np.random.default_rng(1)
+        return zip(rng.uniform(0.05, 0.3, size=num), rng.uniform(1e-4, 1e-2, size=num))
+
+    @pytest.mark.parametrize("name", list(TWO_PARENTS))
+    @pytest.mark.parametrize("sparse_min_sites", [1, FULL])
+    def test_two_parents(self, name, sparse_min_sites):
+        ts, h, expected = self.two_parents(name)
+        A, present, continuous = reference.node_states(ts)
+        m = ts.num_sites
+        am = tsls.Hmm(tsls.Index(ts), extended_checks=True)
+        for rho, mu in self.rates(200):
+            match = am.viterbi(h, rho, mu, sparse_min_sites=sparse_min_sites)
+            assert list(match.parent) == [2, 1]
+            assert match.left_min[0] <= match.left[0] <= match.left_max[0]
+            assert (match.left_min[0], match.left_max[0]) == expected
+            args = (A, present, continuous, h, np.full(m, rho), np.full(m, mu), 2)
+            check_breakpoint_ranges(ts, match, (*args, ts.num_nodes))
+
+    @pytest.mark.parametrize("name", ["one_tree", "trees_change", "left_node_leaves"])
+    def test_breakpoint_not_last(self, name):
+        # Rounding puts the breakpoint before the last position it can
+        # have for some rates, and at the last for others
+        ts, h, expected = self.two_parents(name)
+        am = tsls.Hmm(tsls.Index(ts), extended_checks=True)
+        left = {am.viterbi(h, rho, mu).left[0] for rho, mu in self.rates(1000)}
+        assert left == {6, expected[1]}
+
+    def test_left_node_gap_breakpoint(self):
+        # The breakpoint is where the node on the left leaves the tree,
+        # though the nodes either side have the same alleles there
+        ts, h, _ = self.two_parents("left_node_gap")
+        am = tsls.Hmm(tsls.Index(ts), extended_checks=True)
+        match = am.viterbi(h, 0.2, 1e-3)
+        assert list(match.left) == [6, 0]
+        assert list(match.left_min) == [3, 0]
+        assert list(match.left_max) == [6, 0]
+
+    @pytest.mark.parametrize(
+        ("allele", "expected"),
+        [
+            # The query has the allele of the node on the left, of the node
+            # on the right, and no allele at site 3, where the nodes differ
+            (1, (4, 6)),
+            (0, (2, 3)),
+            (-1, (2, 6)),
+        ],
+    )
+    def test_missing_data(self, allele, expected):
+        ts = leaves_ts([[1, 1, 1, 1, 1, 1, 0, 1], [1, 0, 1, 0, 1, 1, 1, 1]])
+        A, present, continuous = reference.node_states(ts)
+        m = ts.num_sites
+        h = np.array([1, 1, 1, allele, 1, 1, 1, 1], dtype=np.int8)
+        am = tsls.Hmm(tsls.Index(ts), extended_checks=True)
+        match = am.viterbi(h, 0.2, 1e-3)
+        assert list(match.parent) == [2, 1]
+        assert (match.left_min[0], match.left_max[0]) == expected
+        args = (A, present, continuous, h, np.full(m, 0.2), np.full(m, 1e-3), 2)
+        check_breakpoint_ranges(ts, match, (*args, ts.num_nodes))
+
+    def test_both_mismatch(self):
+        # At site 3 the nodes either side of the breakpoint have different
+        # alleles, and the query has a third: both mismatch, so the
+        # breakpoint can be either side of the site
+        tables = tskit.Tree.generate_star(2, span=8).tree_sequence.dump_tables()
+        left = "CCCCCCAC"
+        right = "CACGCCCC"
+        add_mutations(
+            tables,
+            [
+                (j, "A", [(u, x) for u, x in [(0, left[j]), (1, right[j])] if x != "A"])
+                for j in range(8)
+            ],
+        )
+        ts = finalise(tables)
+        A, present, continuous = reference.node_states(ts, ACGT)
+        m = ts.num_sites
+        h = np.array([ACGT.index(x) for x in "CCCTCCCC"], dtype=np.int8)
+        am = tsls.Hmm(tsls.Index(ts, alleles=ACGT), extended_checks=True)
+        match = am.viterbi(h, 0.2, 1e-3)
+        assert list(match.parent) == [1, 0]
+        assert (match.left_min[0], match.left_max[0]) == (2, 6)
+        args = (A, present, continuous, h, np.full(m, 0.2), np.full(m, 1e-3), 4)
+        check_breakpoint_ranges(ts, match, (*args, ts.num_nodes))
+
+    def test_rates_change(self):
+        # Moving the breakpoint to a site with a different recombination
+        # rate changes the likelihood
+        ts, h, _ = self.two_parents("one_tree")
+        A, present, continuous = reference.node_states(ts)
+        m = ts.num_sites
+        mu = np.full(m, 1e-3)
+        am = tsls.Hmm(tsls.Index(ts), extended_checks=True)
+        for change, expected in [(5, (5, 9)), (8, (8, 9)), (4, (4, 9))]:
+            rho = np.where(np.arange(m) < change, 0.1, 0.2)
+            match = am.viterbi(h, rho, mu)
+            assert list(match.parent) == [2, 1]
+            assert (match.left_min[0], match.left_max[0]) == expected
+            args = (A, present, continuous, h, rho, mu, 2, ts.num_nodes)
+            check_breakpoint_ranges(ts, match, args)
+
+    def test_one_segment(self):
+        ts, _, _ = self.two_parents("one_tree")
+        am = tsls.Hmm(tsls.Index(ts), extended_checks=True)
+        match = am.viterbi(np.array(self.LEFT, dtype=np.int8), 0.1, 1e-3, 2, 11)
+        assert list(match.parent) == [1]
+        assert list(match.left) == [2]
+        assert list(match.left_min) == [2]
+        assert list(match.left_max) == [2]
+
+    def test_window(self):
+        ts, h, _ = self.two_parents("one_tree")
+        am = tsls.Hmm(tsls.Index(ts), extended_checks=True)
+        match = am.viterbi(h, 0.2, 1e-3, 1, 11)
+        assert list(match.parent) == [2, 1]
+        assert list(match.left_min) == [3, 1]
+        assert list(match.left_max) == [9, 1]
+
+    def test_matrix(self):
+        ts, h, expected = self.two_parents("one_tree")
+        am = tsls.Hmm(tsls.Index(ts), extended_checks=True)
+        for rho, mu in self.rates(20):
+            match = am.viterbi_matrix(h, rho, mu)
+            assert (match.left_min[0], match.left_max[0]) == expected
+
+    @pytest.mark.parametrize("seed", range(6))
+    @pytest.mark.parametrize("num_trees_hint", [2, 10])
+    def test_pruned(self, seed, num_trees_hint):
+        # A pruned path need not be the most likely, and its breakpoints
+        # have ranges all the same
+        ts = wright_fisher_ts(seed, num_trees_hint=num_trees_hint)
+        A, present, continuous = reference.node_states(ts, ALLELES)
+        m = ts.num_sites
+        rho = model_rho(ts, np.full(m, 0.02), "odds")
+        mu = np.full(m, 0.01)
+        am = make_matcher(ts)
+        for h in noisy_queries(ts, A, present, seed):
+            match = am.viterbi(h, rho, mu, prune_threshold=0.5)
+            args = (A, present, continuous, h, rho, mu, len(ALLELES), ts.num_nodes)
+            check_breakpoint_ranges(ts, match, args)
+
+    def test_breakpoints_move(self):
+        # Most breakpoints of the random examples can move
+        num_breakpoints = 0
+        num_moving = 0
+        for seed in range(6):
+            ts = wright_fisher_ts(seed, num_trees_hint=2)
+            A, present, continuous = reference.node_states(ts, ALLELES)
+            m = ts.num_sites
+            rho = model_rho(ts, np.full(m, 0.02), "odds")
+            mu = np.full(m, 0.01)
+            am = make_matcher(ts)
+            for h in noisy_queries(ts, A, present, seed):
+                match = am.viterbi(h, rho, mu)
+                args = (A, present, continuous, h, rho, mu, len(ALLELES))
+                num_moving += check_breakpoint_ranges(ts, match, (*args, ts.num_nodes))
+                num_breakpoints += len(match.left) - 1
+        assert num_breakpoints > 10
+        assert num_moving > num_breakpoints / 2
 
 
 class TestInterface:
@@ -930,11 +1218,9 @@ class TestSparse:
                 np.testing.assert_array_equal(
                     match.matched_haplotype, A[np.arange(m), path]
                 )
-                values.append(
-                    reference.path_log_likelihood(
-                        A, present, continuous, h, rho, mu, len(ALLELES), n, path
-                    )
-                )
+                args = (A, present, continuous, h, rho, mu, len(ALLELES), n)
+                values.append(reference.path_log_likelihood(*args, path))
+                check_breakpoint_ranges(ts, match, args)
                 matches.append(match)
             num_sparse_sites += matches[0].num_sparse_sites
             assert matches[1].num_sparse_sites == 0
@@ -968,11 +1254,9 @@ class TestSparse:
                     cont = continuous[start:end].copy()
                     cont[0] = present[start]
                     args = (*window, cont, h[start:end], rho[start:end], mu[start:end])
-                    values.append(
-                        reference.path_log_likelihood(
-                            *args, len(ALLELES), ts.num_nodes, path
-                        )
-                    )
+                    args = (*args, len(ALLELES), ts.num_nodes)
+                    values.append(reference.path_log_likelihood(*args, path))
+                    check_breakpoint_ranges(ts, match, args, start)
                 assert values[0] == pytest.approx(values[1], rel=1e-9)
 
     def test_many_mutations(self):
@@ -1045,23 +1329,11 @@ class TestSparse:
             for sparse_min_sites in [None, FULL]:
                 match = am.viterbi(h, rho, mu, sparse_min_sites=sparse_min_sites)
                 path = path_by_site(ts, match.left, match.right, match.parent)
-                values.append(
-                    reference.path_log_likelihood(
-                        A,
-                        present,
-                        continuous,
-                        h,
-                        rho,
-                        mu,
-                        len(ALLELES),
-                        ts.num_nodes,
-                        path,
-                    )
-                )
+                args = (A, present, continuous, h, rho, mu, len(ALLELES), ts.num_nodes)
+                values.append(reference.path_log_likelihood(*args, path))
+                check_breakpoint_ranges(ts, match, args)
             assert values[0] == pytest.approx(values[1], rel=1e-9)
-            optimum = reference.viterbi_log_likelihood(
-                A, present, continuous, h, rho, mu, len(ALLELES), ts.num_nodes
-            )
+            optimum = reference.viterbi_log_likelihood(*args)
             assert values[0] == pytest.approx(optimum, rel=1e-9)
 
     def test_matrix_is_full(self):
@@ -1178,6 +1450,7 @@ class TestPerSiteRates:
             value = reference.path_log_likelihood(*args, path)
             optimum = reference.viterbi_log_likelihood(*args)
             assert value == pytest.approx(optimum, rel=1e-9)
+            check_breakpoint_ranges(ts, match, args)
             num_sparse_sites += match.num_sparse_sites
         # Sparse sites don't depend on the rates being the same at every site
         if sparse_min_sites is None and num_trees_hint == 0:
@@ -1217,6 +1490,7 @@ class TestPerSiteRates:
             assert value == pytest.approx(
                 reference.viterbi_log_likelihood(*args), rel=1e-9
             )
+            check_breakpoint_ranges(ts, match, args)
 
 
 class TestNodeStatistics:
@@ -2319,6 +2593,9 @@ def test_viterbi_match():
     assert match.left.dtype == np.float64
     assert match.right.dtype == np.float64
     assert match.parent.dtype == np.int32
+    assert len(match.left_min) == len(match.left_max) == 2
+    assert match.left_min.dtype == np.float64
+    assert match.left_max.dtype == np.float64
     assert match.matched_haplotype.dtype == np.int8
     assert match.matched_haplotype.shape == (m,)
     assert (match.start, match.end) == (0, m)

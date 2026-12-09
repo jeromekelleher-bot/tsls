@@ -472,7 +472,7 @@ class TestHmm:
         for node, h in NODE_HAPLOTYPES.items():
             path_length, left, right, parent, matched = hmm.viterbi(
                 haplotype(h), RATE, RATE, 0, NUM_SITES
-            )
+            )[:5]
             assert path_length == 1
             assert left[0] == 0
             assert right[0] == 8
@@ -521,8 +521,8 @@ class TestHmm:
         hmm = _tsls.Hmm(example_index())
         result = hmm.viterbi(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
         assert isinstance(result, tuple)
-        assert len(result) == 5
-        path_length, left, right, parent, matched = result
+        assert len(result) == 7
+        path_length, left, right, parent, matched, left_min, left_max = result
         assert isinstance(path_length, int)
         assert path_length == 1
         # The arrays have room for a path with an edge for each site
@@ -534,16 +534,23 @@ class TestHmm:
         assert parent.shape == (NUM_SITES,)
         assert matched.dtype == np.int8
         assert matched.shape == (NUM_SITES,)
+        assert left_min.dtype == np.float64
+        assert left_min.shape == (NUM_SITES,)
+        assert left_max.dtype == np.float64
+        assert left_max.shape == (NUM_SITES,)
         assert left[0] == 0
         assert right[0] == 8
         assert parent[0] == 1
         assert list(matched) == NODE_HAPLOTYPES[1]
+        # The start of the path is where it is
+        assert left_min[0] == 0
+        assert left_max[0] == 0
 
     def test_viterbi_recombinant(self):
         # Node 0 at the first site, and node 2, 3 or 5 after it
         # with a mismatch that is much less likely than a recombination
         hmm = _tsls.Hmm(example_index())
-        path_length, left, right, parent, matched = hmm.viterbi(
+        path_length, left, right, parent, matched, left_min, left_max = hmm.viterbi(
             haplotype([1, 0, 1]), np.full(NUM_SITES, 0.1), np.full(NUM_SITES, 1e-6), 0, 3
         )
         assert path_length == 2
@@ -553,19 +560,23 @@ class TestHmm:
         assert parent[0] in SAME_HAPLOTYPE[5]
         assert parent[1] == 0
         assert list(matched) == [1, 0, 1]
+        # The breakpoint can't move: the nodes differ at the sites either
+        # side of it
+        assert list(left_min[:2]) == [3, 0]
+        assert list(left_max[:2]) == [3, 0]
 
     def test_viterbi_matrix(self):
         hmm = _tsls.Hmm(example_index())
         h = haplotype(NODE_HAPLOTYPES[1])
         result = hmm.viterbi_matrix(h, RATE, RATE, 0, NUM_SITES)
         assert isinstance(result, tuple)
-        assert len(result) == 6
+        assert len(result) == 8
         expected = hmm.viterbi(h, RATE, RATE, 0, NUM_SITES)
         assert result[0] == expected[0]
-        for a, b in zip(result[1:5], expected[1:5]):
+        for a, b in zip(result[1:7], expected[1:7]):
             np.testing.assert_array_equal(a[: result[0]], b[: result[0]])
-        assert_compressed_matrix(result[5], with_flags=True)
-        norm, offsets, nodes, values, flags = result[5]
+        assert_compressed_matrix(result[7], with_flags=True)
+        norm, offsets, nodes, values, flags = result[7]
         assert np.all(norm > 0)
         # The values are normalised so that the largest at a site is 1,
         # which is the value of node 1 at the last site
@@ -585,7 +596,7 @@ class TestHmm:
         # The sites that are not matched are missing data
         assert list(matched) == [_tsls.MISSING_DATA, 2, _tsls.MISSING_DATA]
         if method == "viterbi_matrix":
-            norm, offsets, nodes, values, flags = result[5]
+            norm, offsets, nodes, values, flags = result[7]
             assert offsets.shape == (NUM_SITES + 1,)
             # There are only values for the site in the window
             assert list(np.diff(offsets.astype(np.int64)) > 0) == [False, True, False]
@@ -890,7 +901,7 @@ class TestHmm:
         with pytest.raises(_tsls.MatchImpossible, match="Unexpected failure"):
             hmm.forward_matrix(h, zero, rate)
         # Nodes 0 and 3 with recombination
-        path_length, left, right, parent, _ = hmm.viterbi(h, rate, rate, 0, 2)
+        path_length, left, right, parent = hmm.viterbi(h, rate, rate, 0, 2)[:4]
         assert path_length == 2
         assert list(parent[:2]) == [3, 0]
         # The path changes node at the position of the second site

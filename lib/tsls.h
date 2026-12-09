@@ -474,7 +474,7 @@ double tsls_hmm_get_mean_num_updated(const tsls_hmm_t *self);
 int tsls_hmm_viterbi(tsls_hmm_t *self, const tsls_hmm_params_t *params, tsk_id_t start,
     tsk_id_t end, const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
     size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
-    tsls_compressed_matrix_t *output);
+    double *path_left_min, double *path_left_max, tsls_compressed_matrix_t *output);
 int tsls_hmm_forward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
     const tsls_allele_t *haplotype, tsls_compressed_matrix_t *output);
 int tsls_hmm_backward(tsls_hmm_t *self, const tsls_hmm_params_t *params,

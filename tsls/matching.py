@@ -321,11 +321,25 @@ class ViterbiMatch:
     sequence length if ``end`` is the number of sites). Each breakpoint is
     the position of the first site copied from the next segment.
 
+    A breakpoint can often be moved without changing the likelihood of the
+    path, as when the nodes either side of it have the same alleles at the
+    sites around it. The path has one of the equally likely breakpoints, and
+    ``left_min`` and ``left_max`` give the range of them: the breakpoint
+    at ``left`` can be at the position of any site in
+    ``[left_min, left_max]``, with the rest of the path as it is. The range
+    stops at the first site on each side at which moving the breakpoint
+    would change the likelihood. At a site where the haplotype is missing,
+    it never does.
+
     The attributes of a ViterbiMatch are:
 
     - ``left``, ``right``, ``parent``: arrays with one value for each
       segment of the path, **from right to left** along the sequence:
       ``parent`` is copied over ``[left, right)``.
+    - ``left_min``, ``left_max``: arrays with one value for each segment,
+      the first and last positions that the breakpoint at ``left`` can
+      have. Both are ``left`` for the last segment listed, whose left
+      end is the start of the path.
     - ``matched_haplotype``: the haplotype of the path, with
       :data:`tsls.MISSING_DATA` at the sites outside ``[start, end)``.
     - ``start``, ``end``: the sites matched, ``[start, end)``.
@@ -341,6 +355,8 @@ class ViterbiMatch:
         left,
         right,
         parent,
+        left_min,
+        left_max,
         matched_haplotype,
         start,
         end,
@@ -356,6 +372,8 @@ class ViterbiMatch:
         self.left = left
         self.right = right
         self.parent = parent
+        self.left_min = left_min
+        self.left_max = left_max
         self.matched_haplotype = matched_haplotype
         self.start = start
         self.end = end
@@ -432,15 +450,17 @@ class Hmm(_tsls.Hmm):
         Return the ViterbiMatch for the result of the Viterbi run that has
         just finished on the sites [start, end).
         """
-        path_len, left, right, parent, matched = result[:5]
+        path_len, left, right, parent, matched, left_min, left_max = result[:7]
         matrix = None
-        if len(result) > 5:
-            matrix = CompressedMatrix(self.index.ts, *result[5])
+        if len(result) > 7:
+            matrix = CompressedMatrix(self.index.ts, *result[7])
         statistics = {name: getattr(self, name) for name in _VITERBI_STATISTICS}
         return ViterbiMatch(
             left[:path_len],
             right[:path_len],
             parent[:path_len],
+            left_min[:path_len],
+            left_max[:path_len],
             matched,
             start,
             end,
@@ -463,7 +483,9 @@ class Hmm(_tsls.Hmm):
         Run the Viterbi algorithm on a haplotype over the sites
         ``[start, end)``, and return the copying path and the haplotype it
         gives. Among equally likely paths, which one is returned is not
-        specified, and can change between versions of tsls.
+        specified, and can change between versions of tsls. The paths that
+        differ only in where a breakpoint is are described by the
+        ``left_min`` and ``left_max`` of the :class:`tsls.ViterbiMatch`.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.

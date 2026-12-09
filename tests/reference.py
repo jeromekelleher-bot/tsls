@@ -173,3 +173,46 @@ def path_log_likelihood(A, present, continuous, h, rho, mu, num_alleles, n, path
         e = emission(A[j, u], h[j], mu[j], site_num_alleles(num_alleles, j))
         log_likelihood += np.log(p_t * e)
     return log_likelihood
+
+
+def breakpoint_range(
+    A, present, continuous, h, rho, mu, num_alleles, n, path, first, site, last
+):
+    """
+    Return the (first, last) tuple of the sites that a breakpoint of the
+    specified path can move to without changing the likelihood of the path,
+    by moving it a site at a time for as long as the likelihood stays the
+    same. The path copies a node v over the sites [first, site) and a node
+    u over [site, last), and both keep at least one site. Each must be in
+    the tree over the whole interval between the sites it is copied at, as
+    the path has another switch otherwise. v and u can be the same node:
+    the path still switches at the breakpoint.
+    """
+    args = (A, present, continuous, h, rho, mu, num_alleles, n)
+    v = path[site - 1]
+    u = path[site]
+
+    def log_likelihood(j):
+        moved = np.array(path)
+        moved[first:j] = v
+        moved[j:last] = u
+        sites = np.arange(first, last)
+        if not np.all(present[sites, moved[sites]]):
+            return -np.inf
+        inside = sites[(sites != first) & (sites != j)]
+        if not np.all(continuous[inside, moved[inside]]):
+            return -np.inf
+        value = path_log_likelihood(*args, moved)
+        if u == v and continuous[j, u]:
+            # The switch at j was counted as staying
+            value += np.log(rho[j] / n) - np.log(1 - rho[j] + rho[j] / n)
+        return value
+
+    value = log_likelihood(site)
+    lo = site
+    while lo - 1 > first and abs(log_likelihood(lo - 1) - value) < 1e-9:
+        lo -= 1
+    hi = site
+    while hi + 1 < last and abs(log_likelihood(hi + 1) - value) < 1e-9:
+        hi += 1
+    return lo, hi
