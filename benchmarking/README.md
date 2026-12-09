@@ -214,6 +214,82 @@ uv run --with stdpopsim python genetic_map.py data/genetic_maps/chr20_HapMapII_G
 
 `bench.py`'s `samples_map` workloads use this map.
 
+## The likelihood models (December 2026)
+
+tsls has three likelihood models (`docs/likelihood_model.md`). These are
+the workloads above in each of them, with the scripts' `--model`.
+
+**sc2ts.** The switch odds are the same in every model
+(`matcher.Matcher` converts them with the model's number of nodes), and no
+node leaves an sc2ts tree, so the three models are one model. The paths
+are the same, and so are the times, to within noise:
+
+| workload | queries | paths the same as `all_nodes` | time (s): all / tree / conserving |
+|---|---|---|---|
+| sc2ts n100k, k = 1 | 10 | 10, 10 | 0.203 / 0.200 / 0.201 |
+| sc2ts n100k exact | 10 | 10, 10 | 0.261 / 0.260 / 0.259 |
+| sc2ts n300k exact | 4 | 4, 4 | 0.420 / 0.420 / 0.426 |
+| sc2ts full, k = 1 | 3 | 3, 3 | 8.77 / 7.76 / 9.23 |
+
+**tsinfer, the chr20p workloads.** tsinfer's parameters are given
+unchanged to each model, so the models differ. Best of 2 on one core, with
+other work on the other cores:
+
+| workload | queries | time (s): all / tree / conserving | mean traceback | segments | mismatches | paths the same as `all_nodes` |
+|---|---|---|---|---|---|---|
+| ancestors g84 | 144 | 0.47 / 0.42 / 0.41 | 0.018 / 0.022 / 0.022 | 270 / 270 / 270 | 155 each | 103, 108 |
+| ancestors g1000 | 70 | 0.48 / 0.48 / 0.51 | 0.029 / 0.051 / 0.051 | 276 / 276 / 276 | 86 each | 29, 30 |
+| ancestors g1483 | 200 | 7.27 / 8.71 / 7.92 | 0.10 / 0.62 / 0.63 | 1293 / 1293 / 1293 | 231 each | 22, 22 |
+| ancestors g1484 | 200 | 18.9 / 25.2 / 26.5 | 0.70 / 4.08 / 4.13 | 8311 / 8311 / 8317 | 251 each | 0, 0 |
+| ancestors g1485 | 200 | 22.3 / 28.0 / 28.2 | 0.33 / 3.95 / 3.97 | 2184 / 2184 / 2184 | 416 each | 9, 8 |
+| samples | 30 | 38.7 / 55.4 / 52.9 | 13.1 / 82.5 / 84.1 | 8005 / 8005 / 8006 | 0 each | 0, 0 |
+| samples, genetic map | 30 | 55.5 / 52.6 / 51.5 | 94.3 / 93.4 / 93.0 | 6243 / 7149 / 7803 | 881 / 428 / 290 | 0, 0 |
+| samples, genetic map, mu = 1e-8 | 30 | 57.5 / 58.2 / 60.4 | 113 / 112 / 104 | 4112 / 4254 / 5168 | 2927 / 2773 / 2140 | 0, 0 |
+
+With one `r` for every site, the paths of the three models have the same
+numbers of segments and mismatches, and different breakpoints: in
+`tree_nodes` the cost of a switch into a site has the logarithm of the
+number of nodes in its tree in it, so among paths with as many switches
+the best one switches where the trees have fewest nodes. A constant `r`
+in `all_nodes` is a constant cost of a switch, which Viterbi handles
+well; in `tree_nodes` the cost differs at every tree, as it does with a
+genetic map, and matching is 20% to 45% slower in the large groups with a
+traceback 6 to 12 times larger. With the genetic map the times are the
+same, and the models differ as models: a switch is more likely in
+`tree_nodes`, by the ratio of the two numbers of nodes, and more likely
+again in `conserving` out of a node that ends, where it does not depend
+on `r` at all.
+
+**tsinfer, whole inferences.** tsinfer main (with tsls from this branch and the model passed to its
+`MatchingManager`) on two subsets of 1000 Genomes chr20: 10 to 12 Mb with
+every 8th sample, and 10 to 14 Mb with every 4th, biallelic SNPs with a
+known ancestral allele, `r = 0.01` and `mu = 1e-20`, 3 threads. The tree
+sequences are the output of `tsinfer match`.
+
+| data | path compression | model | CPU time (s) | mean traceback | nodes | edges | trees | mutations | size (MiB) |
+|---|---|---|---|---|---|---|---|---|---|
+| 2 Mb, 401 samples | no | `all_nodes` | 47.9 | 0.78 | 12,142 | 76,718 | 11,317 | 23,906 | 5.32 |
+| | | `tree_nodes` | 72.1 | 5.17 | 12,142 | 76,718 | 9,779 | 23,906 | 5.32 |
+| | | `conserving` | 75.3 | 5.23 | 12,142 | 76,795 | 9,548 | 23,906 | 5.32 |
+| 2 Mb, 401 samples | yes | `all_nodes` | 619 | 1.14 | 81,254 | 227,893 | 11,246 | 23,906 | 12.22 |
+| | | `tree_nodes` | 721 | 5.76 | 82,544 | 233,809 | 9,697 | 23,906 | 12.46 |
+| | | `conserving` | 723 | 5.82 | 82,578 | 233,665 | 9,487 | 23,906 | 12.45 |
+| 4 Mb, 801 samples | no | `all_nodes` | 259 | 0.66 | 32,461 | 242,643 | 30,156 | 62,470 | 14.84 |
+| | | `tree_nodes` | 430 | 5.84 | 32,461 | 242,643 | 24,782 | 62,470 | 14.84 |
+| | | `conserving` | 440 | 5.94 | 32,461 | 242,859 | 24,145 | 62,470 | 14.85 |
+
+- Every site has one mutation in every run, and without path compression
+  the edges are as many (`conserving` has 0.1% more). They are not the same
+  edges: about 20% of them are shared with `all_nodes`, and 65% to 72% of
+  the matched haplotypes have another path.
+- `tree_nodes` and `conserving` have 14% to 20% fewer trees, which fits
+  breakpoints gathering where the trees have fewest nodes.
+- With path compression they have about 2.5% more edges and 2% larger
+  files.
+- `tsinfer match` takes 50% to 70% more CPU time without path compression,
+  and 17% more with it, where the tree sequences are several times larger.
+  The traceback is 5 to 9 times larger.
+
 ## Final comparison with tsinfer-hmm (October 2026)
 
 The last comparison of tsls (`e4d99c8`) with tsinfer-hmm, before
