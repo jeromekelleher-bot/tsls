@@ -1027,6 +1027,24 @@ typedef struct {
     size_t num_sparse_sites[NUM_HMMS];
 } fixture_t;
 
+/* Check the index's number of nodes in the tree at each site against the
+ * reference's. */
+static void
+fixture_check_num_tree_nodes(const fixture_t *self)
+{
+    const bool *present;
+    tsk_size_t j, u, count;
+
+    for (j = 0; j < self->num_sites; j++) {
+        present = self->reference.present + j * self->num_nodes;
+        count = 0;
+        for (u = 0; u < self->num_nodes; u++) {
+            count += present[u];
+        }
+        CU_ASSERT_EQUAL(self->index.num_tree_nodes[j], count);
+    }
+}
+
 /* Set up the fixture for the tree sequence built in self->ts. */
 static void
 fixture_init(fixture_t *self)
@@ -1050,6 +1068,7 @@ fixture_init(fixture_t *self)
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_sweep_alloc(&self->sweep, &self->index);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
+    fixture_check_num_tree_nodes(self);
 }
 
 static void
@@ -2106,6 +2125,60 @@ build_transitions_ts(tsk_treeseq_t *ts)
         position, sizeof(mutations) / sizeof(*mutations), mutations);
 }
 
+/* The number of nodes in the tree at each site counts the nodes with a
+ * parent or a child there, and no others. */
+static void
+test_num_tree_nodes(void)
+{
+    int ret;
+    tsk_treeseq_t ts;
+    tsls_index_t index;
+    fixture_t fixture;
+    tsk_size_t j;
+    /* Node 5 is never in a tree, and node 6 only in the second */
+    const tsk_size_t forest[] = { 5, 5, 6, 6, 6 };
+    /* Nodes 0 and 1 below node 2 on [0, 4), no nodes on [4, 8), node 0
+     * below node 3 on [8, 12), and node 1 below node 2 again on [10, 12).
+     * Sites on both sides of each breakpoint, and on two of them. */
+    const double time[] = { 0, 0, 1, 1 };
+    const edge_spec_t edges[] = {
+        { 0, 4, 2, 0 },
+        { 0, 4, 2, 1 },
+        { 8, 12, 3, 0 },
+        { 10, 12, 2, 1 },
+    };
+    const double position[] = { 0, 3, 4, 7, 8, 9, 10, 11 };
+    const tsk_size_t expected[] = { 3, 3, 0, 0, 2, 2, 4, 4 };
+
+    build_forest_ts(&ts, true);
+    ret = tsls_index_init(&index, &ts, NULL, NULL);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    for (j = 0; j < 5; j++) {
+        CU_ASSERT_EQUAL(index.num_tree_nodes[j], forest[j]);
+    }
+    tsls_index_free(&index);
+    tsk_treeseq_free(&ts);
+
+    build_ts(&ts, 12, 4, time, 4, edges, 8, position, 0, NULL);
+    CU_ASSERT_EQUAL_FATAL(tsk_treeseq_get_num_trees(&ts), 4);
+    ret = tsls_index_init(&index, &ts, NULL, NULL);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    for (j = 0; j < 8; j++) {
+        CU_ASSERT_EQUAL(index.num_tree_nodes[j], expected[j]);
+    }
+    tsls_index_free(&index);
+    tsk_treeseq_free(&ts);
+
+    /* Nodes enter and leave in every way, and the fixture checks the
+     * counts against the reference */
+    build_transitions_ts(&fixture.ts);
+    fixture_init(&fixture);
+    for (j = 0; j < fixture.num_sites; j++) {
+        CU_ASSERT_EQUAL(fixture.index.num_tree_nodes[j], 9);
+    }
+    fixture_free(&fixture);
+}
+
 static void
 test_tree_transitions(void)
 {
@@ -3091,6 +3164,7 @@ main(int argc, char **argv)
         { "test_blockalloc", test_blockalloc },
         { "test_free_zeroed", test_free_zeroed },
         { "test_many_alleles", test_many_alleles },
+        { "test_num_tree_nodes", test_num_tree_nodes },
         { "test_no_sites", test_no_sites },
         { "test_bad_arguments", test_bad_arguments },
         { "test_match_impossible", test_match_impossible },

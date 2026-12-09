@@ -174,6 +174,9 @@ class Index(_tsls.Index):
     - ``num_alleles``: an array of the number of alleles at each site,
       which sets the emission probabilities (see
       :func:`tsls.mismatch_odds`).
+    - ``num_tree_nodes``: an array of the number of nodes in the tree at
+      each site: the nodes with a parent or at least one child there, which
+      are the nodes that a haplotype can copy at the site.
     """
 
     def __init__(self, ts, *, alleles=None):

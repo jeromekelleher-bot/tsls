@@ -376,6 +376,73 @@ class TestExamples:
         assert np.any(np.bincount(ts.mutations_site) > 1)
 
 
+class TestNumTreeNodes:
+    """
+    Index.num_tree_nodes is the number of nodes in the tree at each site:
+    the nodes with a parent or at least one child there.
+    """
+
+    def test_examples(self, example):
+        ts, _, present, _ = example
+        np.testing.assert_array_equal(
+            tsls.Index(ts).num_tree_nodes, np.sum(present, axis=1)
+        )
+
+    def test_isolated_node(self):
+        # Node 0 is in no tree
+        ts = isolated_root_ts()
+        assert list(tsls.Index(ts).num_tree_nodes) == [6] * ts.num_sites
+
+    def test_tree_without_sites(self):
+        # Node 4 is only in the middle tree, which has no sites
+        ts = gap_ts()
+        assert list(tsls.Index(ts).num_tree_nodes) == [5] * ts.num_sites
+
+    def test_empty_tree(self):
+        # No node is in the middle tree, and node 3 is only in the last
+        tables = tskit.TableCollection(sequence_length=12)
+        for time in [0, 0, 1, 2]:
+            tables.nodes.add_row(
+                flags=tskit.NODE_IS_SAMPLE if time == 0 else 0, time=time
+            )
+        for left, right, parent, child in [
+            (0, 4, 2, 0),
+            (0, 4, 2, 1),
+            (8, 12, 2, 0),
+            (8, 12, 2, 1),
+            (8, 12, 3, 2),
+        ]:
+            tables.edges.add_row(left, right, parent, child)
+        # Sites on the breakpoints, and on either side of them
+        for position in [0, 3, 4, 7, 8, 11]:
+            tables.sites.add_row(position=position, ancestral_state="A")
+        ts = finalise(tables)
+        assert ts.num_trees == 3
+        assert list(tsls.Index(ts).num_tree_nodes) == [3, 3, 0, 0, 4, 4]
+
+    @pytest.mark.parametrize("seed", [1, 2, 3])
+    def test_nodes_entering_and_leaving(self, seed):
+        ts = wright_fisher_ts(seed, num_trees_hint=60)
+        _, present, _ = reference.node_states(ts, ALLELES)
+        num_tree_nodes = tsls.Index(ts).num_tree_nodes
+        assert len(set(num_tree_nodes)) > 2
+        assert np.all(num_tree_nodes < ts.num_nodes)
+        np.testing.assert_array_equal(num_tree_nodes, np.sum(present, axis=1))
+
+    def test_no_sites(self):
+        num_tree_nodes = tsls.Index(no_sites_ts()).num_tree_nodes
+        assert num_tree_nodes.dtype == np.int64
+        assert len(num_tree_nodes) == 0
+
+    def test_new_array(self):
+        # Each access gives a new array, so changing one changes nothing
+        index = tsls.Index(single_tree_ts())
+        num_tree_nodes = index.num_tree_nodes
+        expected = num_tree_nodes.copy()
+        num_tree_nodes[:] = 0
+        np.testing.assert_array_equal(index.num_tree_nodes, expected)
+
+
 @pytest.mark.parametrize("rate", RATES)
 @pytest.mark.parametrize(("rho", "mu"), PARAMS)
 class TestAgainstReference:
