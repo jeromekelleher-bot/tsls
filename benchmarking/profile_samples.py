@@ -40,7 +40,8 @@ def load_reference(path):
 @click.option("--missing", is_flag=True, help="Use all-missing haplotypes")
 @click.option("--repeats", type=int, default=1)
 @click.option("--sparse-min-sites", type=int, default=None)
-def main(genetic_map, mu, query_ids, missing, repeats, sparse_min_sites):
+@click.option("--model", default=None, help="The tsls model")
+def main(genetic_map, mu, query_ids, missing, repeats, sparse_min_sites, model):
     ts = load_reference(f"{WORKLOAD}/reference.trees")
     H, positions, _ = queries.load_queries(WORKLOAD)
     m = ts.num_sites
@@ -49,6 +50,13 @@ def main(genetic_map, mu, query_ids, missing, repeats, sparse_min_sites):
     else:
         r = tsls.recombination_probabilities(genetic_map, positions)
     reference = tsls.Index(ts)
+    # No model argument for the default, so that older builds can be timed
+    hmm_options = {}
+    num_nodes = ts.num_nodes
+    if model is not None:
+        hmm_options["model"] = model
+        if model != "all_nodes":
+            num_nodes = reference.num_tree_nodes
     num_alleles = matcher.site_num_alleles(ts, None)
     mu_array = np.full(m, mu)
     for qid in [int(q) for q in query_ids.split(",")]:
@@ -57,7 +65,7 @@ def main(genetic_map, mu, query_ids, missing, repeats, sparse_min_sites):
         if missing:
             h[start:end] = -1
         for _ in range(repeats):
-            hmm = tsls.Hmm(reference)
+            hmm = tsls.Hmm(reference, **hmm_options)
             before = time.perf_counter()
             match = hmm.viterbi(
                 h, r, mu_array, start, end, sparse_min_sites=sparse_min_sites
@@ -76,7 +84,7 @@ def main(genetic_map, mu, query_ids, missing, repeats, sparse_min_sites):
                 end,
                 rho=r,
                 mu=mu_array,
-                n=ts.num_nodes,
+                n=num_nodes,
                 num_alleles=num_alleles,
             )
             row = {

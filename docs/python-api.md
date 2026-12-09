@@ -11,12 +11,12 @@
 ```{eval-rst}
 .. autoclass:: tsls.Index
 
-.. autoclass:: tsls.Hmm(index)
+.. autoclass:: tsls.Hmm(index, *, model="all_nodes")
     :members: viterbi, viterbi_matrix, forward_matrix, backward_matrix
 
 .. autoclass:: tsls.ViterbiMatch
 
-.. autoclass:: tsls.Sweep(index)
+.. autoclass:: tsls.Sweep(index, *, model="all_nodes")
     :members: allele_probabilities
 
 .. autoclass:: tsls.MatchingManager
@@ -47,7 +47,8 @@
 
 ## The likelihood model
 
-See {ref}`sec_likelihood_model` for the model and pruning assumptions.
+See {ref}`sec_likelihood_model` for the models and pruning assumptions,
+and for the number of nodes that goes with each model.
 
 ```{eval-rst}
 .. autofunction:: tsls.switch_odds

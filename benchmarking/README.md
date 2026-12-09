@@ -54,6 +54,9 @@ either.
   counts of another build (`--baseline-dir`).
 
 `matcher.Matcher` sets tsls up for a workload's model (see its docstring).
+`bench.py`, `ab.py`, `profile_samples.py` and `profile_sc2ts.py` take
+`--model` to run another of tsls's likelihood models
+(`docs/likelihood_model.md`) in place of its default.
 
 ## sc2ts workloads
 

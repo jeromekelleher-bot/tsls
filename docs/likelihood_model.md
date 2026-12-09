@@ -4,26 +4,84 @@
 
 Let $n$ be the total number of nodes in the tree sequence. At site $j$ the
 available copying states $S_j$ are the nodes with a parent or at least one
-child in the local tree.
+child in the local tree, and $n_j=|S_j|$ is their number, which is
+`num_tree_nodes` of the {class}`tsls.Index`.
 
 ## Copying paths
 
-Let $r_j$ be the recombination probability on entering site $j$. A
-recombination chooses uniformly among all $n$ nodes. For $u$ at the
-previous site and $v\in S_j$, the transition weight is
+Let $r_j$ be the recombination probability on entering site $j$, and let
+$I_j(u,v)=1$ if $u=v$ and that node is present in every tree between the
+two sites, including both endpoint trees. Otherwise it is zero. Returning
+to the same node after a gap in its presence requires a recombination.
+
+There are three models, which differ in the nodes that a recombination
+chooses among, and in what becomes of a node that leaves the tree. The
+`model` of a {class}`tsls.Hmm`, {class}`tsls.Sweep` or
+{class}`tsls.MatchingManager` chooses one. For $u$ at the previous site
+and $v\in S_j$, the transition weight $T_j(u,v)$ is:
+
+| `model` | $u$ in every tree between the sites | otherwise | start |
+|---|---|---|---|
+| `"all_nodes"` (the default) | $r_j/n + (1-r_j) I_j(u,v)$ | $r_j/n$ | $1/n$ |
+| `"tree_nodes"` | $r_j/n_j + (1-r_j) I_j(u,v)$ | $r_j/n_j$ | $1/n_0$ |
+| `"conserving"` | $r_j/n_j + (1-r_j) I_j(u,v)$ | $1/n_j$ | $1/n_0$ |
+
+Forward starts with the weight in the last column on each node in $S_0$
+and applies the first site's transition.
+
+**`all_nodes`.** A recombination chooses uniformly among all $n$ nodes of
+the tree sequence. Probability assigned to the nodes that are not in
+$S_j$ is lost, so that $r_j n_j/n$ is the probability of a recombination
+onto a node that can be copied. Before the first emission, each node of
+$S_0$ has weight $(1-r_0+r_0 n_0/n)/n$. The result at a site depends on
+the number of nodes in the whole tree sequence, including those in no
+tree at all.
+
+**`tree_nodes`.** A recombination chooses uniformly among the $n_j$ nodes
+in the tree at the site, so that $r_j$ is the probability of a
+recombination, and the model at a site depends only on the trees around
+it. A node that leaves the tree before site $j$ keeps the part $r_j$ of
+its probability, and the rest is lost.
+
+**`conserving`.** As `tree_nodes`, except that a node that is not in
+every tree between two sites recombines for certain: all of its
+probability goes to the nodes of $S_j$, in equal parts. Nothing is lost.
+Each row of $T_j$ sums to one, so this is a hidden Markov model in the
+usual sense, and the likelihoods of all haplotypes sum to one.
+
+### How the models are related
+
+Divide a row of $T_j$ by $1-r_j$. What is left depends on the rate and on
+the number of nodes only through the ratio $r_j/(N(1-r_j))$, where $N$ is
+$n$ or $n_j$. So `all_nodes` with rates $r_j$ and `tree_nodes` with rates
+$r'_j$ give every path the same weight, up to a factor that is the same
+for all paths, when
 
 $$
-T_j(u,v) = r_j/n + (1-r_j) I_j(u,v),
+\frac{r_j}{n(1-r_j)} = \frac{r'_j}{n_j(1-r'_j)} .
 $$
 
-where $I_j(u,v)=1$ if $u=v$ and that node is present in every tree
-between the two sites, including both endpoint trees. Otherwise it is
-zero. Returning to the same node after a gap in its presence requires a
-recombination. Probability assigned to unavailable states is lost.
+The Viterbi paths and the copying probabilities are then the same, and
+the log likelihood in `all_nodes` is that in `tree_nodes` plus
+$\sum_j\log((1-r_j)/(1-r'_j)) + \log(n_0/n)$. In terms of the helpers
+below,
 
-Forward starts with weight $1/n$ on each node in $S_0$ and applies the
-first site's transition. Before the first emission, each such node
-therefore has weight $(1-r_0+r_0 |S_0|/n)/n$.
+```python
+r_tree = tsls.recombination_probability(
+    tsls.switch_odds(r_all, ts.num_nodes), index.num_tree_nodes
+)
+```
+
+With one rate for every site, the two models differ in practice where the
+number of nodes in the tree changes: in `tree_nodes` a switch costs less
+in a tree with fewer nodes.
+
+`conserving` is not a change of rates. It differs from `tree_nodes` only
+where a node leaves the tree, and there a switch out of that node is more
+likely by the factor $1/r_j$. Viterbi paths therefore copy a node up to
+the end of its span more often. When no node leaves the tree, as in a
+tree sequence in which every node of every tree spans the whole sequence,
+the two models are the same.
 
 ## Alleles and missing observations
 
@@ -47,11 +105,13 @@ a maximum-weight path. The first-site weight is common to all starting
 nodes and does not affect this choice.
 
 Forward sums the path weights. Its log likelihood is the sum of the logs
-of its per-site normalisation factors. For a fully observed haplotype,
-this is the log probability of observing the haplotype **and** surviving
-through the last site. Backward uses the factors from the same forward
-run. The elementwise product of the decoded matrices gives the copying
-probabilities conditional on the observations and survival.
+of its per-site normalisation factors. For a fully observed haplotype in
+`all_nodes` or `tree_nodes`, this is the log probability of observing the
+haplotype **and** surviving through the last site. In `conserving`
+nothing is lost, and it is the log probability of the haplotype. Backward
+uses the factors from the same forward run. The elementwise product of
+the decoded matrices gives the copying probabilities conditional on the
+observations and, where it applies, survival.
 
 After the values at a site are normalised, a value below the smallest
 positive normal double is set to it, so that no value underflows to zero.
@@ -61,11 +121,20 @@ changes values that small.
 ## Viterbi pruning
 
 Relative to continuous copying, a transition requiring recombination has
-weight $q_j=(r_j/n)/(1-r_j+r_j/n)$. Relative to a match with $m_j>0$, a
+weight $q_j=(r_j/N)/(1-r_j+r_j/N)$, where $N$ is $n$ in `all_nodes` and
+$n_j$ in the other models. Relative to a match with $m_j>0$, a
 mismatch has weight $e_j=\mu_j/m_j$. {func}`tsls.path_threshold` uses
 these ratios to choose a prune threshold for a given budget of mismatches
 and switches. Count a return after a gap as a switch. {ref}`sec_pruning`
 works through an example.
+
+Give {func}`tsls.switch_odds`, {func}`tsls.recombination_probability` and
+{func}`tsls.path_threshold` the number of nodes of the model:
+`ts.num_nodes` for `all_nodes`, and `index.num_tree_nodes`, which has a
+number for each site, for the others. In `conserving`, a switch out of a
+node that has left the tree has the weight $(1/n_j)/(1-r_j+r_j/n_j)$,
+which is at least $q_j$ and at most one. Count it as a switch: the bound
+below then holds as it stands.
 
 When all ratios are at most one, a path's product of ratios can only
 decrease as it extends. The product of the $k$ smallest mismatch ratios

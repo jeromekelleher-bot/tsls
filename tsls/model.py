@@ -16,8 +16,13 @@ def switch_odds(recombination, num_nodes):
 
     :param recombination: The recombination probability, or an array of
         them.
-    :param int num_nodes: The number of nodes in the tree sequence.
-    :return: The switch odds, of the same shape as ``recombination``.
+    :param num_nodes: The number of nodes that a recombination chooses
+        among: the number of nodes in the tree sequence for the
+        ``"all_nodes"`` model, and the ``num_tree_nodes`` of the
+        :class:`tsls.Index`, an array with a number for each site, for the
+        others.
+    :return: The switch odds, of the shape that ``recombination`` and
+        ``num_nodes`` broadcast to.
     """
     r = np.asarray(recombination, dtype=float)
     return (r / num_nodes) / (1 - r + r / num_nodes)
@@ -31,9 +36,10 @@ def recombination_probability(switch_odds, num_nodes):
 
     :param switch_odds: The switch odds, or an array of them. They must be
         between 0 and 1.
-    :param int num_nodes: The number of nodes in the tree sequence.
-    :return: The recombination probability, of the same shape as
-        ``switch_odds``.
+    :param num_nodes: The number of nodes that a recombination chooses
+        among, as for :func:`tsls.switch_odds`.
+    :return: The recombination probability, of the shape that
+        ``switch_odds`` and ``num_nodes`` broadcast to.
     """
     q = np.asarray(switch_odds, dtype=float)
     if np.any(q < 0) or np.any(q > 1):
@@ -111,8 +117,9 @@ def path_threshold(
         path.
     :param recombination: The recombination probability, or an array of
         them for each site. Needed if ``num_switches`` is not 0.
-    :param int num_nodes: The number of nodes in the tree sequence. Needed
-        if ``num_switches`` is not 0.
+    :param num_nodes: The number of nodes that a recombination chooses
+        among, as for :func:`tsls.switch_odds`. Needed if ``num_switches``
+        is not 0.
     :param float tolerance: The relative amount to reduce the threshold by.
     :return: The threshold, for the ``prune_threshold`` of
         :class:`tsls.Hmm`.

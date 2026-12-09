@@ -20,7 +20,8 @@ To list the available tests:
 
 Run with no arguments to run all tests, with test names to run specific
 tests, or with -c to run all the tests in a class. Use -t to run tests in
-parallel processes.
+parallel processes, and --model to run them in another of tsls's models
+(see docs/likelihood_model.md).
 """
 
 import argparse
@@ -50,6 +51,9 @@ logger = logging.getLogger(__name__)
 
 ALLELES = ("A", "C", "G", "T")
 NUM_ALLELES = len(ALLELES)
+MODELS = ("all_nodes", "tree_nodes", "conserving")
+# The model of the tsls.Hmm that the tests run, which --model sets
+MODEL = "all_nodes"
 
 
 # ---------------------------------------------------------------------------
@@ -137,13 +141,16 @@ def n_weighted_rho(rho, n):
 class Matcher:
     """
     A tsls.Hmm with the parameters of a model, which are arguments of each
-    run of the Hmm.
+    run of the Hmm. num_nodes is the number of nodes that a recombination
+    chooses among in the model of the Hmm: a number, or an array with one
+    for each site.
     """
 
-    def __init__(self, hmm, recombination, mismatch):
+    def __init__(self, hmm, recombination, mismatch, num_nodes):
         self.hmm = hmm
         self.recombination = recombination
         self.mismatch = mismatch
+        self.num_nodes = num_nodes
 
     def viterbi(self, h):
         return self.hmm.viterbi(h, self.recombination, self.mismatch)
@@ -159,17 +166,19 @@ class Matcher:
 
 def make_matcher(ts, mu, rho, *, weight_by_n=True, index=None):
     """
-    Return a Matcher. With weight_by_n=False, rho is the recombination of
-    an engine that does not divide by n, as in sc2ts. tsls
-    always divides by n, so we give it the recombination probability with
-    the same switch odds. This gives the same Viterbi paths and posteriors
-    (docs/likelihood_model.md); only the forward log likelihood differs.
+    Return a Matcher for the Hmm of MODEL. With weight_by_n=False, rho is
+    the recombination of an engine that does not divide by n, as in sc2ts.
+    tsls always divides by n, the number of nodes of the model, so we give
+    it the recombination probability with the same switch odds. This gives
+    the same Viterbi paths and posteriors (docs/likelihood_model.md); only
+    the forward log likelihood differs.
     """
     if index is None:
         index = tsls.Index(ts, alleles=ALLELES)
+    num_nodes = ts.num_nodes if MODEL == "all_nodes" else index.num_tree_nodes
     if not weight_by_n:
-        rho = n_weighted_rho(rho, ts.num_nodes)
-    return Matcher(tsls.Hmm(index), rho, mu)
+        rho = tsls.recombination_probability(rho, num_nodes)
+    return Matcher(tsls.Hmm(index, model=MODEL), rho, mu, num_nodes)
 
 
 def viterbi(am, ts, h):
@@ -217,21 +226,29 @@ def iter_decoded_sites(cm):
             yield site.id, np.where(in_tree, value[:N], 0)
 
 
-def sample_prior_path(present, continuous, rho, n, rng):
+def sample_prior_path(present, continuous, rho, n, rng, *, forced=False):
     """
     Sample a copying path exactly from the engine's prior over paths,
     p(path) proportional to the product of A_j(u_{j-1}, u_j), where
-    A_j(u, v) = present_j(v) [(1 - rho_j) [u = v] continuous_j(u) + rho_j / n].
-    We first run a backward pass with no data and then sample forwards.
+    A_j(u, v) = present_j(v) [(1 - rho_j) [u = v] continuous_j(u) + s_j(u) / n_j].
+    Here n_j is the number of nodes that a recombination chooses among at
+    site j (n is one number or an array), and s_j(u) is the probability
+    that u recombines: rho_j, or 1 if forced is true and u is not
+    continuous, as in the "conserving" model. We first run a backward pass
+    with no data and then sample forwards.
     """
     m, N = present.shape
+    n = np.broadcast_to(n, m)
+    switch = np.broadcast_to(rho[:, None], (m, N))
+    if forced:
+        switch = np.where(continuous, switch, 1)
     beta = np.zeros((m, N))
     b = present[m - 1].astype(float)
     beta[m - 1] = b / np.sum(b)
     for j in range(m - 1, 0, -1):
         b_next = beta[j]
         b = present[j - 1] * (
-            (1 - rho[j]) * continuous[j] * b_next + rho[j] / n * np.sum(b_next)
+            (1 - rho[j]) * continuous[j] * b_next + switch[j] / n[j] * np.sum(b_next)
         )
         beta[j - 1] = b / np.sum(b)
     path = np.zeros(m, dtype=np.int32)
@@ -239,7 +256,7 @@ def sample_prior_path(present, continuous, rho, n, rng):
     path[0] = rng.choice(N, p=w / np.sum(w))
     for j in range(1, m):
         u = path[j - 1]
-        w = present[j] * rho[j] / n * beta[j]
+        w = present[j] * switch[j, u] / n[j] * beta[j]
         if continuous[j, u]:
             w[u] += (1 - rho[j]) * beta[j, u]
         path[j] = rng.choice(N, p=w / np.sum(w))
@@ -355,9 +372,10 @@ class ModelCalibration(Test):
     exactly from the engine's prior on an msprime ARG and add mutations with
     the engine's emission model. Forward-backward posteriors should then be
     calibrated: of the (site, node) pairs given posterior p, a fraction p
-    should be the true node. With weight_by_n=False the prior over paths is
-    a constant times that of the model tsls runs (see make_matcher), so we
-    sample from it exactly, and the posteriors should still be calibrated.
+    should be the true node. The path is sampled from the model that tsls
+    runs, with the recombination probabilities that it is given: with
+    weight_by_n=False those are the ones with the switch odds asked for
+    (see make_matcher).
     """
 
     num_args = 20
@@ -379,15 +397,17 @@ class ModelCalibration(Test):
                 self.num_samples, self.sequence_length, 1e-8, 1e-8, seed + j + 1
             )
             A, present, continuous = node_states(ts)
-            n = ts.num_nodes if weight_by_n else 1
             rho = switches_per_sequence / ts.num_sites
             # With weight_by_n=False use the same probability of switching to
             # a given node.
             engine_rho = rho if weight_by_n else rho / ts.num_nodes
             am = make_matcher(ts, mu, engine_rho, weight_by_n=weight_by_n)
-            rho_array = np.full(ts.num_sites, engine_rho)
+            rho_array = np.broadcast_to(am.recombination, ts.num_sites)
+            forced = MODEL == "conserving"
             for _ in range(paths_per_arg):
-                path = sample_prior_path(present, continuous, rho_array, n, rng)
+                path = sample_prior_path(
+                    present, continuous, rho_array, am.num_nodes, rng, forced=forced
+                )
                 h = mutate_along_path(A, path, mu, rng)
                 yield ts, am, A, path, h
 
@@ -870,9 +890,10 @@ class Numerics(Test):
             mu = 10 ** rng.uniform(-3, np.log10(0.2))
             weight_by_n = bool(rng.integers(0, 2))
             am = make_matcher(ts, mu, rho, weight_by_n=weight_by_n)
-            n = ts.num_nodes if weight_by_n else 1
+            # The reference runs the model of the Hmm with its probabilities
+            n, forced = reference.model_arguments(present, MODEL)
             m = ts.num_sites
-            rho_a = np.full(m, rho)
+            rho_a = np.broadcast_to(am.recombination, m)
             mu_a = np.full(m, mu)
             u = int(rng.integers(0, ts.num_samples))
             h_random = rng.integers(0, NUM_ALLELES, size=m).astype(np.int8)
@@ -881,23 +902,16 @@ class Numerics(Test):
             for h in [A[:, u].copy(), h_random, h_missing]:
                 fm = am.forward_matrix(h)
                 bm = am.backward_matrix(h, fm.normalisation_factor)
-                F, c = reference.forward(
-                    A, present, continuous, h, rho_a, mu_a, NUM_ALLELES, n
-                )
-                B = reference.backward(
-                    A, present, continuous, h, rho_a, mu_a, NUM_ALLELES, n, c
-                )
+                args = (A, present, continuous, h, rho_a, mu_a, NUM_ALLELES, n)
+                F, c = reference.forward(*args, forced=forced)
+                B = reference.backward(*args, c, forced=forced)
 
                 def relative_error(x, y):
                     return np.max(np.abs(x - y) / np.maximum(np.abs(y), 1e-200))
 
                 path, _ = viterbi(am, ts, h)
-                optimum = reference.viterbi_log_likelihood(
-                    A, present, continuous, h, rho_a, mu_a, NUM_ALLELES, n
-                )
-                value = reference.path_log_likelihood(
-                    A, present, continuous, h, rho_a, mu_a, NUM_ALLELES, n, path
-                )
+                optimum = reference.viterbi_log_likelihood(*args, forced=forced)
+                value = reference.path_log_likelihood(*args, path, forced=forced)
                 rows.append(
                     {
                         "forward_error": relative_error(fm.decode(), F),
@@ -961,7 +975,10 @@ class TestInstance:
         self.test_class = test_class
         self.method_name = method_name
 
-    def run(self, basedir):
+    def run(self, basedir, model):
+        # Set here and not in main, as this runs in the worker process
+        global MODEL
+        MODEL = model
         cls = globals()[self.test_class]
         instance = cls()
         instance.output_dir = pathlib.Path(basedir) / self.test_class / self.method_name
@@ -985,15 +1002,15 @@ def make_suite():
     return tests
 
 
-def run_tests(tests, basedir, num_processes, show_progress):
+def run_tests(tests, basedir, model, num_processes, show_progress):
     progress = tqdm.tqdm(total=len(tests), disable=not show_progress)
     if num_processes <= 1:
         for test in tests:
-            test.run(basedir)
+            test.run(basedir, model)
             progress.update()
     else:
         with concurrent.futures.ProcessPoolExecutor(num_processes) as executor:
-            futures = [executor.submit(test.run, basedir) for test in tests]
+            futures = [executor.submit(test.run, basedir, model) for test in tests]
             for future in concurrent.futures.as_completed(futures):
                 exception = future.exception()
                 if exception is not None:
@@ -1018,6 +1035,9 @@ def main():
     )
     parser.add_argument(
         "--num-processes", "-t", type=int, default=1, help="Number of processes"
+    )
+    parser.add_argument(
+        "--model", "-m", choices=MODELS, default=MODEL, help="The model of tsls"
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--quiet", "-q", action="store_true", help="Only log warnings")
@@ -1050,7 +1070,9 @@ def main():
         tests = [t for t in suite.values() if t.test_class == args.test_class]
     else:
         tests = list(suite.values())
-    run_tests(tests, args.output_dir, args.num_processes, not args.no_progress)
+    run_tests(
+        tests, args.output_dir, args.model, args.num_processes, not args.no_progress
+    )
 
 
 if __name__ == "__main__":

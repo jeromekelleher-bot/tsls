@@ -48,6 +48,7 @@ def run_build(path, script, args, core):
 @click.option("--queries", "query_ids", default=None)
 @click.option("-r", "--rounds", type=int, default=3)
 @click.option("--core", type=int, default=2)
+@click.option("--model", default=None, help="The tsls model, for builds that have it")
 def main(
     builds,
     genetic_map,
@@ -58,6 +59,7 @@ def main(
     query_ids,
     rounds,
     core,
+    model,
 ):
     named = [b.split("=", 1) for b in builds]
     if sc2ts_path is None:
@@ -74,6 +76,8 @@ def main(
             args += ["--k", str(mismatch_threshold)]
     if sparse_min_sites is not None:
         args += ["--sparse-min-sites", str(sparse_min_sites)]
+    if model is not None:
+        args += ["--model", model]
     best = collections.defaultdict(dict)
     paths = collections.defaultdict(dict)
     log_likelihoods = collections.defaultdict(dict)

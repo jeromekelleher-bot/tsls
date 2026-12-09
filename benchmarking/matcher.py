@@ -15,7 +15,12 @@ Model parameters
 The model dicts give rho and weight_by_n as tsinfer's engine took them.
 With weight_by_n=False, as in sc2ts, rho is the odds of switching to a
 given node, and tsls is given r = tsls.recombination_probability(rho, n),
-which has the same Viterbi paths (see docs/likelihood_model.md). rho can
+which has the same Viterbi paths (see docs/likelihood_model.md). Here n
+is the number of nodes of the tsls model: all the nodes of the tree
+sequence for "all_nodes", and those in the tree at each site for the
+others, so that the odds are the same in every model. With
+weight_by_n=True, rho is the recombination probability whatever the
+model, as in tsinfer, and so the models differ. rho can
 also be an array of per-site probabilities (tsls.recombination_probabilities),
 as tsinfer computes from a recombination rate or genetic map. We choose
 rho as sc2ts does (solve_num_mismatches), so that k mismatches cost about
@@ -90,7 +95,10 @@ def model_path_log_likelihood(
     under the engines' model, with per-site rates: a switch at a site has
     probability rho / n, staying has probability 1 - rho + rho / n, and
     the emission is 1 - (A - 1) mu for a match (or missing data) and mu for
-    a mismatch, where A is the number of alleles at the site. left holds the
+    a mismatch, where A is the number of alleles at the site. n is one
+    number or an array with one for each site (Matcher.num_nodes). A forced
+    switch of the "conserving" model is counted as any other switch, so the
+    result is a lower bound in that model. left holds the
     left coordinates of the path's segments; each one after the first is
     the position of a site at which the path switches. The initial
     probability is the same for every path and is left out.
@@ -99,6 +107,7 @@ def model_path_log_likelihood(
     switch = np.isin(positions[sites], np.asarray(left)[1:])
     switch[0] = False
     rho = rho[sites]
+    n = np.broadcast_to(n, positions.shape)[sites]
     stay = np.log(1 - rho + rho / n)
     transition = np.where(switch, np.log(rho / n), stay)
     transition[0] = 0
@@ -129,6 +138,10 @@ class Matcher:
     (tsls.path_threshold), which finds an optimal path if one has at most k
     mismatches and no switches, as sc2ts's first matching passes do.
 
+    model is the model of the tsls.Hmm, or None for its default. num_nodes
+    is the number of nodes that a recombination chooses among in the model:
+    a number, or an array with one for each site.
+
     By default, states are encoded as indexes into ALLELES. If alleles is
     None, they are numbered at each site as tskit does, which for tsinfer's
     data is ancestral 0 and derived 1.
@@ -143,21 +156,27 @@ class Matcher:
         mismatch_threshold=None,
         weight_by_n=False,
         alleles=ALLELES,
+        model=None,
     ):
         self.num_sites = ts.num_sites
         self.mu = mu
         self.rho = rho
+        self.model = model
+        tables = ts.dump_tables()
+        tables.edges.keep_rows(tables.edges.parent != 0)
+        self.reference = tsls.Index(tables.tree_sequence(), alleles=alleles)
+        if model is None or model == "all_nodes":
+            self.num_nodes = ts.num_nodes
+        else:
+            self.num_nodes = self.reference.num_tree_nodes
         # rho can be a per-site array, as from a recombination map
         recombination = np.array(
             np.broadcast_to(np.asarray(rho, dtype=float), (ts.num_sites,))
         )
         if not weight_by_n:
-            recombination = tsls.recombination_probability(recombination, ts.num_nodes)
+            recombination = tsls.recombination_probability(recombination, self.num_nodes)
         self.recombination = recombination
         self.mismatch = np.full(ts.num_sites, mu)
-        tables = ts.dump_tables()
-        tables.edges.keep_rows(tables.edges.parent != 0)
-        self.reference = tsls.Index(tables.tree_sequence(), alleles=alleles)
         self.prune_threshold = None
         if mismatch_threshold is not None:
             self.prune_threshold = tsls.path_threshold(
@@ -165,7 +184,9 @@ class Matcher:
             )
 
     def make_hmm(self):
-        return tsls.Hmm(self.reference)
+        if self.model is None:
+            return tsls.Hmm(self.reference)
+        return tsls.Hmm(self.reference, model=self.model)
 
     def viterbi(self, hmm, h, start=0, end=None, sparse_min_sites=None):
         """
