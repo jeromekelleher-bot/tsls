@@ -700,7 +700,18 @@ tsls_index_free(tsls_index_t *self)
 static inline bool
 tsls_model_is_valid(int model)
 {
-    return model == TSLS_MODEL_ALL_NODES || model == TSLS_MODEL_TREE_NODES;
+    return model == TSLS_MODEL_ALL_NODES || model == TSLS_MODEL_TREE_NODES
+           || model == TSLS_MODEL_CONSERVING;
+}
+
+/* Returns whether a node that is not in every tree between two sites must
+ * recombine in the specified model: all of its probability goes to the
+ * nodes in the tree at the second site, and not just the recombining part
+ * of it, so that none is lost. */
+static inline bool
+tsls_model_is_conserving(int model)
+{
+    return model == TSLS_MODEL_CONSERVING;
 }
 
 /* Returns the number of nodes that a recombination chooses among at a site
@@ -1277,12 +1288,15 @@ tsls_hmm_remove_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c,
 
 /* Insert the edge from p to c into the tree. Nodes entering the tree get
  * likelihood 0 (in Viterbi, infinite cost, as of the last site), and so
- * can only be reached by recombination. */
+ * can only be reached by recombination. In the backward algorithm of the
+ * conserving model they are the nodes that can only recombine, and get the
+ * value that the transition leaves as it is (see
+ * tsls_hmm_process_site_backward). */
 static inline void
 tsls_hmm_insert_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c, bool update_likelihoods)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
-    const double entering = self->mode == MODE_VITERBI ? INFINITY : 0;
+    const double entering = self->entering_value;
 
     if (update_likelihoods) {
         if (L[p].value == NOT_IN_TREE) {
@@ -1338,6 +1352,9 @@ tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp)
         if (!tsls_hmm_in_tree(self, u)) {
             /* An isolated node has no descendants, so no walk ends here */
             tsls_hmm_record(self, u);
+            if (self->mode == MODE_FORWARD) {
+                self->left_total += L[u].value;
+            }
             L[u].value = NOT_IN_TREE;
             self->tree[u].cache_stamp = 0;
             num_left++;
@@ -1947,7 +1964,7 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
     const tsls_allele_t ancestral_state = self->index->ancestral_state[site];
     tsk_id_t *restrict touched = self->likelihood_nodes_tmp;
     int num_touched = 0;
-    double total, normalisation_factor, p_e;
+    double total, recombining, normalisation_factor, p_e;
     tsk_id_t u;
     int j;
 
@@ -1958,13 +1975,21 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
     if (total < 0) {
         total = tsls_hmm_total_likelihood(self);
     }
+    /* What each node gets by recombination: from every node of the last
+     * site, and in the conserving model the rest of the nodes that have
+     * left the tree since */
+    recombining = rho / n * total;
+    if (tsls_model_is_conserving(self->model)) {
+        recombining += (1 - rho) * self->left_total / n;
+    }
+    self->left_total = 0;
     tsls_hmm_set_allelic_state(self, site);
     for (j = 0; j < self->num_likelihood_nodes; j++) {
         u = L_nodes[j];
         p_e = emission_probability(
             get_memoised_allelic_state(tree, u, ancestral_state, touched, &num_touched),
             state, mu, num_alleles);
-        L[u].value = (L[u].value * (1 - rho) + rho / n * total) * p_e;
+        L[u].value = (L[u].value * (1 - rho) + recombining) * p_e;
     }
     clear_touched_allelic_state(tree, touched, num_touched);
     tsls_hmm_unset_allelic_state(self, site);
@@ -2049,6 +2074,12 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
     transition->rho = self->params.recombination_rate[site];
     transition->n = tsls_model_num_nodes(self->index, self->model, site);
     transition->normalisation_factor = forward_normalisation_factor[site];
+    if (tsls_model_is_conserving(self->model)) {
+        /* A node that enters the tree before the next site to the left
+         * can only recombine into this one. The transition takes x to
+         * (1 - rho) x + rho total / n, which is total / n when x is. */
+        self->entering_value = transition->total / transition->n;
+    }
     tsls_hmm_coalesce_likelihoods(self);
 out:
     return ret;
@@ -2678,6 +2709,13 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
 
     tsk_tree_position_init(&tp, self->tree_sequence, 0);
     self->mode = mode;
+    self->entering_value = mode == MODE_VITERBI ? INFINITY : 0;
+    self->left_total = 0;
+    if (mode == MODE_VITERBI && tsls_model_is_conserving(self->model)) {
+        /* Not yet */
+        ret = TSLS_ERR_BAD_PARAM_VALUE;
+        goto out;
+    }
     self->stats_num_sites = 0;
     self->stats_total_values = 0;
     self->stats_max_values = 0;
@@ -3458,6 +3496,8 @@ tsls_sweep_clear_tree(tsls_sweep_t *self)
     self->total_fg = 0;
     self->P = 1;
     self->S = 0;
+    self->left_total = 0;
+    self->entering_value = 0;
 }
 
 /* Returns the slot given to node u, which is entering the tree. */
@@ -3731,6 +3771,7 @@ tsls_sweep_update_tree_forward(tsls_sweep_t *self, const tsk_tree_position_t *tp
             self->leave_node[self->num_left] = self->value[s].node;
             self->leave_value[self->num_left] = self->value[s].f;
             self->num_left++;
+            self->left_total += self->P * (self->value[s].f + self->S);
             self->total_f -= self->value[s].f;
             tsls_sweep_leave(self, s);
         }
@@ -3797,7 +3838,15 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
         num_alleles = (double) index->num_alleles[site];
         match = 1 - (num_alleles - 1) * mu[site];
         a = 1 - rho[site];
-        b = rho[site] * T / tsls_model_num_nodes(index, self->model, site);
+        /* What each node gets by recombination: from every node of the
+         * last site, and in the conserving model the rest of the nodes
+         * that have left the tree since */
+        n = tsls_model_num_nodes(index, self->model, site);
+        b = rho[site] * T / n;
+        if (tsls_model_is_conserving(self->model)) {
+            b += a * self->left_total / n;
+        }
+        self->left_total = 0;
         scale = self->P * a * match;
         if (h[site] == TSLS_MISSING_DATA && TSLS_SMALL_FRAME < scale
             && scale < TSLS_LARGE_FRAME) {
@@ -3928,7 +3977,8 @@ tsls_sweep_insert_edge_backward(tsls_sweep_t *self, tsk_id_t p, tsk_id_t c)
             s = tsls_sweep_enter(self, nodes[j]);
             value = &self->value[s];
             value->f = self->returning[nodes[j]];
-            value->g = -self->S;
+            /* The value of the node is entering_value in the frame */
+            value->g = self->entering_value / self->P - self->S;
             tree[s].sums[SUM_N] = 1;
             tree[s].sums[SUM_F] = value->f;
             tree[s].sums[SUM_G] = value->g;
@@ -4151,6 +4201,14 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
             row[index->ancestral_state[site]] += ancestral;
             self->P *= match;
             next_total = self->P * (self->total_g + self->S * self->num_tree);
+        }
+        if (tsls_model_is_conserving(self->model)) {
+            /* A node that enters the tree before the next site to the left
+             * can only recombine into this one. The transition takes x to
+             * a x + shift, which is next_total / (n nf) when x is
+             * next_total / n. */
+            self->entering_value
+                = next_total / tsls_model_num_nodes(index, self->model, site);
         }
         rebuild = false;
     }

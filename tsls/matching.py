@@ -393,6 +393,7 @@ class ViterbiMatch:
 _MODELS = {
     "all_nodes": _tsls.MODEL_ALL_NODES,
     "tree_nodes": _tsls.MODEL_TREE_NODES,
+    "conserving": _tsls.MODEL_CONSERVING,
 }
 
 
@@ -450,8 +451,11 @@ class Hmm(_tsls.Hmm):
     :param str model: The likelihood model, which sets the nodes that a
         recombination chooses among: ``"all_nodes"`` (the default), every
         node of the tree sequence, of which those that are not in the tree
-        at the site are lost; or ``"tree_nodes"``, the nodes in the tree at
-        the site. See :ref:`sec_likelihood_model`.
+        at the site are lost; ``"tree_nodes"``, the nodes in the tree at
+        the site; or ``"conserving"``, the nodes in the tree at the site,
+        with a node that leaves the tree before the site recombining for
+        certain, so that no probability is lost. See
+        :ref:`sec_likelihood_model`.
 
     The attributes of an Hmm are:
 
@@ -657,8 +661,11 @@ class Sweep(_tsls.Sweep):
     :param str model: The likelihood model, which sets the nodes that a
         recombination chooses among: ``"all_nodes"`` (the default), every
         node of the tree sequence, of which those that are not in the tree
-        at the site are lost; or ``"tree_nodes"``, the nodes in the tree at
-        the site. See :ref:`sec_likelihood_model`.
+        at the site are lost; ``"tree_nodes"``, the nodes in the tree at
+        the site; or ``"conserving"``, the nodes in the tree at the site,
+        with a node that leaves the tree before the site recombining for
+        certain, so that no probability is lost. See
+        :ref:`sec_likelihood_model`.
 
     The attributes of a Sweep are:
 
