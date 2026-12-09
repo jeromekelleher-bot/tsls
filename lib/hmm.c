@@ -1811,9 +1811,6 @@ out:
     return ret;
 }
 
-/* Push a site's ceiling onto the stack of ceilings, which are strictly
- * increasing back from the last site, and return the last earlier site
- * whose ceiling is strictly smaller (-1 if none). */
 /* Returns the ceiling of the site, the least cost of a switch into it:
  * from the best node of the last site or, in the conserving model, from
  * the best of the nodes that have left the tree since, whose switch is
@@ -1835,6 +1832,9 @@ tsls_hmm_site_ceiling(tsls_hmm_t *self, tsk_id_t site)
     return ceiling;
 }
 
+/* Push a site's ceiling onto the stack of ceilings, which are strictly
+ * increasing back from the last site, and return the last earlier site
+ * whose ceiling is strictly smaller (-1 if none). */
 static inline int32_t
 tsls_hmm_push_ceiling(tsls_hmm_t *self, tsk_id_t site, double ceiling)
 {
@@ -1858,10 +1858,11 @@ tsls_hmm_push_ceiling(tsls_hmm_t *self, tsk_id_t site, double ceiling)
  *     min(C, C* + switch_cost) + emission cost,
  *
  * and its recombination_required flag is C >= C* + switch_cost (the
- * ceiling). Nodes whose cost is more than prune_cost above the new best
- * get the cost of the value DBL_MIN, floor_cost above it, which also
- * caps every cost. The changes are recorded for the traceback. If
- * skip_dead is true, nodes too costly to matter at the next site don't
+ * ceiling, which in the conserving model can be lower still: see
+ * tsls_hmm_site_ceiling). Nodes whose cost is more than prune_cost above
+ * the new best get the cost of the value DBL_MIN, floor_cost above it,
+ * which also caps every cost. The changes are recorded for the traceback.
+ * If skip_dead is true, nodes too costly to matter at the next site don't
  * change (see below), so the values stored are not all exact. */
 static int WARN_UNUSED
 tsls_hmm_process_site_viterbi_dense(tsls_hmm_t *self, const tsk_id_t site,
