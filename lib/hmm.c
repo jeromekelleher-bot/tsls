@@ -696,6 +696,26 @@ tsls_index_free(tsls_index_t *self)
     return 0;
 }
 
+/* Returns whether model is one of the likelihood models. */
+static inline bool
+tsls_model_is_valid(int model)
+{
+    return model == TSLS_MODEL_ALL_NODES || model == TSLS_MODEL_TREE_NODES;
+}
+
+/* Returns the number of nodes that a recombination chooses among at a site
+ * in the specified model. A site with no nodes in its tree has no states,
+ * so the number is not used there, and is 1 so that nothing is divided by
+ * zero. */
+static inline double
+tsls_model_num_nodes(const tsls_index_t *index, int model, tsk_id_t site)
+{
+    if (model == TSLS_MODEL_ALL_NODES) {
+        return (double) index->num_nodes;
+    }
+    return (double) TSK_MAX(index->num_tree_nodes[site], 1);
+}
+
 /*===================================================================
  * HMM
  *===================================================================
@@ -857,11 +877,11 @@ neg_log1p(double x)
 static void
 tsls_hmm_compute_costs(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end)
 {
-    const double n = (double) self->num_nodes;
-    double r, mu, num_alleles, stay, match, mismatch, base;
+    double n, r, mu, num_alleles, stay, match, mismatch, base;
     tsk_id_t j;
 
     for (j = start; j < end; j++) {
+        n = tsls_model_num_nodes(self->index, self->model, j);
         r = self->params.recombination_rate[j];
         mu = self->params.mismatch_rate[j];
         num_alleles = (double) self->index->num_alleles[j];
@@ -884,13 +904,18 @@ tsls_hmm_compute_costs(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end)
 }
 
 int
-tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int flags)
+tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int model, int flags)
 {
     int ret = 0;
     const size_t N = index->num_nodes;
 
     memset(self, 0, sizeof(tsls_hmm_t));
+    if (!tsls_model_is_valid(model)) {
+        ret = TSLS_ERR_BAD_PARAM_VALUE;
+        goto out;
+    }
     self->flags = flags;
+    self->model = model;
     self->sparse_min_sites = TSLS_DEFAULT_SPARSE_MIN_SITES;
     self->index = index;
     self->tree_sequence = index->tree_sequence;
@@ -1630,12 +1655,6 @@ check_haplotype_state(const tsls_hmm_t *self, tsk_id_t site, tsls_allele_t state
     return check_site_allele(self->index, site, state);
 }
 
-static inline double
-tsls_hmm_get_n(const tsls_hmm_t *self)
-{
-    return (double) self->num_nodes;
-}
-
 /* Compute the number of nodes in the tree that inherit the likelihood of
  * each likelihood node. */
 static void
@@ -1923,7 +1942,7 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
     tsls_node_t *restrict tree = self->tree;
     const double rho = self->params.recombination_rate[site];
     const double mu = self->params.mismatch_rate[site];
-    const double n = tsls_hmm_get_n(self);
+    const double n = tsls_model_num_nodes(self->index, self->model, site);
     const double num_alleles = (double) self->index->num_alleles[site];
     const tsls_allele_t ancestral_state = self->index->ancestral_state[site];
     tsk_id_t *restrict touched = self->likelihood_nodes_tmp;
@@ -1977,6 +1996,8 @@ typedef struct {
     bool pending;
     double total;
     double rho;
+    /* The number of nodes that a recombination chooses among at site l */
+    double n;
     double normalisation_factor;
 } backward_transition_t;
 
@@ -1990,7 +2011,6 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
     const tsk_id_t *restrict L_nodes = self->likelihood_nodes;
     tsls_node_t *restrict tree = self->tree;
     const double mu = self->params.mismatch_rate[site];
-    const double n = tsls_hmm_get_n(self);
     const double num_alleles = (double) self->index->num_alleles[site];
     const tsls_allele_t ancestral_state = self->index->ancestral_state[site];
     tsk_id_t *restrict touched = self->likelihood_nodes_tmp;
@@ -2003,7 +2023,7 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
         for (j = 0; j < self->num_likelihood_nodes; j++) {
             u = L_nodes[j];
             x = (1 - transition->rho) * L[u].value
-                + transition->rho * transition->total / n;
+                + transition->rho * transition->total / transition->n;
             L[u].value = TSK_MAX(x / transition->normalisation_factor, DBL_MIN);
         }
     }
@@ -2027,6 +2047,7 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
     transition->pending = true;
     transition->total = tsls_hmm_total_likelihood(self);
     transition->rho = self->params.recombination_rate[site];
+    transition->n = tsls_model_num_nodes(self->index, self->model, site);
     transition->normalisation_factor = forward_normalisation_factor[site];
     tsls_hmm_coalesce_likelihoods(self);
 out:
@@ -2688,8 +2709,9 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     /* The forward algorithm starts from the uniform distribution over the
      * nodes and the backward from 1. */
     ret = tsls_hmm_init_sweep(self, &tp, position[first_site],
-        mode == MODE_FORWARD ? 1.0 / tsls_hmm_get_n(self)
-                             : (mode == MODE_VITERBI ? 0.0 : 1.0));
+        mode == MODE_FORWARD
+            ? 1.0 / tsls_model_num_nodes(self->index, self->model, first_site)
+            : (mode == MODE_VITERBI ? 0.0 : 1.0));
     if (ret != 0) {
         goto out;
     }
@@ -3380,14 +3402,19 @@ tsls_sweep_free(tsls_sweep_t *self)
  * is in use. An index can be shared between sweeps (including in
  * different threads). */
 int
-tsls_sweep_alloc(tsls_sweep_t *self, const tsls_index_t *index)
+tsls_sweep_alloc(tsls_sweep_t *self, const tsls_index_t *index, int model)
 {
     int ret = 0;
     const size_t N = TSK_MAX(index->num_nodes, 1);
     const size_t num_sites = index->num_sites;
 
     memset(self, 0, sizeof(*self));
+    if (!tsls_model_is_valid(model)) {
+        ret = TSLS_ERR_BAD_PARAM_VALUE;
+        goto out;
+    }
     self->index = index;
+    self->model = model;
     /* The arrays by slot are as long as the number of nodes, but only the
      * slots that are used are written to */
     self->slot = malloc(N * sizeof(*self->slot));
@@ -3412,6 +3439,7 @@ tsls_sweep_alloc(tsls_sweep_t *self, const tsls_index_t *index)
         || self->pre_b == NULL || self->snap_start == NULL || self->snap_end == NULL) {
         ret = TSLS_ERR_NO_MEMORY;
     }
+out:
     return ret;
 }
 
@@ -3725,12 +3753,11 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
     const double *restrict rho = self->recombination_rate;
     const double *restrict mu = self->mismatch_rate;
     const tsls_allele_t *restrict h = self->haplotype;
-    const double n = (double) index->num_nodes;
     const tsk_id_t num_sites = (tsk_id_t) index->num_sites;
     tsls_slot_value_t *restrict value = self->value;
     const tsls_edge_t *restrict in;
     tsk_tree_position_t tp;
-    double T, num_alleles, match, a, b, scale, total, x;
+    double n, T, num_alleles, match, a, b, scale, total, x;
     tsk_id_t site, j;
     int32_t s;
     bool valid;
@@ -3749,6 +3776,7 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
     }
     /* Every node in the tree starts with the same value. T is the sum of
      * the values at the last site. */
+    n = tsls_model_num_nodes(index, self->model, 0);
     for (s = 0; s < self->num_slots; s++) {
         value[s].f = 1 / n;
     }
@@ -3769,7 +3797,7 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
         num_alleles = (double) index->num_alleles[site];
         match = 1 - (num_alleles - 1) * mu[site];
         a = 1 - rho[site];
-        b = rho[site] * T / n;
+        b = rho[site] * T / tsls_model_num_nodes(index, self->model, site);
         scale = self->P * a * match;
         if (h[site] == TSLS_MISSING_DATA && TSLS_SMALL_FRAME < scale
             && scale < TSLS_LARGE_FRAME) {
@@ -3987,7 +4015,6 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
     const double *restrict rho = self->recombination_rate;
     const double *restrict mu = self->mismatch_rate;
     const tsls_allele_t *restrict h = self->haplotype;
-    const double n = (double) index->num_nodes;
     const tsk_id_t num_sites = (tsk_id_t) index->num_sites;
     tsls_slot_tree_t *restrict tree = self->tree;
     tsls_slot_value_t *restrict value = self->value;
@@ -4044,7 +4071,9 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
         if (site < num_sites - 1) {
             /* The transition from the site after this one */
             a = (1 - rho[site + 1]) / nf[site + 1];
-            shift = rho[site + 1] * next_total / (n * nf[site + 1]);
+            shift
+                = rho[site + 1] * next_total
+                  / (tsls_model_num_nodes(index, self->model, site + 1) * nf[site + 1]);
             scale = self->P * a;
             if (TSLS_SMALL_FRAME < scale && scale < TSLS_LARGE_FRAME) {
                 self->P = scale;

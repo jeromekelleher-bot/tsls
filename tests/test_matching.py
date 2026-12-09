@@ -331,12 +331,13 @@ def path_by_site(ts, left, right, parent, start=0, end=None):
     return parent[segment]
 
 
-def check_breakpoint_ranges(ts, match, args, start=0):
+def check_breakpoint_ranges(ts, match, args, start=0, *, forced=False):
     """
     Check the left_min and left_max of the ViterbiMatch against the
     reference and return the number of breakpoints that can move, where
     args are the arguments of the reference from A to n for the sites
-    matched, the first of which is start.
+    matched, the first of which is start, and forced is the reference's
+    argument of that name.
     """
     position = ts.sites_position
     order = np.argsort(match.left)
@@ -353,7 +354,7 @@ def check_breakpoint_ranges(ts, match, args, start=0):
     num_moving = 0
     for j in range(1, len(left)):
         lo, hi = reference.breakpoint_range(
-            *args, path, bounds[j - 1], bounds[j], bounds[j + 1]
+            *args, path, bounds[j - 1], bounds[j], bounds[j + 1], forced=forced
         )
         assert left_min[j] == position[start + lo]
         assert left_max[j] == position[start + hi]

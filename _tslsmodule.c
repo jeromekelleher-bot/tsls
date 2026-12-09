@@ -329,14 +329,15 @@ Hmm_init(Hmm *self, PyObject *args, PyObject *kwds)
     int ret = -1;
     int err;
     int extended_checks = 0;
-    static char *kwlist[] = { "index", "extended_checks", NULL };
+    int model = TSLS_MODEL_ALL_NODES;
+    static char *kwlist[] = { "index", "extended_checks", "model", NULL };
     Index *index = NULL;
     int flags = 0;
 
     self->hmm = NULL;
     self->index = NULL;
     if (!PyArg_ParseTupleAndKeywords(
-            args, kwds, "O!|i", kwlist, &IndexType, &index, &extended_checks)) {
+            args, kwds, "O!|ii", kwlist, &IndexType, &index, &extended_checks, &model)) {
         goto out;
     }
     self->index = index;
@@ -353,9 +354,13 @@ Hmm_init(Hmm *self, PyObject *args, PyObject *kwds)
     if (extended_checks) {
         flags |= TSLS_EXTENDED_CHECKS;
     }
-    err = tsls_hmm_alloc(self->hmm, self->index->index, flags);
+    err = tsls_hmm_alloc(self->hmm, self->index->index, model, flags);
     if (err != 0) {
         handle_library_error(err);
+        /* The Hmm is left uninitialised, so that it cannot be run */
+        tsls_hmm_free(self->hmm);
+        PyMem_Free(self->hmm);
+        self->hmm = NULL;
         goto out;
     }
     ret = 0;
@@ -974,12 +979,14 @@ Sweep_init(Sweep *self, PyObject *args, PyObject *kwds)
 {
     int ret = -1;
     int err;
-    static char *kwlist[] = { "index", NULL };
+    int model = TSLS_MODEL_ALL_NODES;
+    static char *kwlist[] = { "index", "model", NULL };
     Index *index = NULL;
 
     self->sweep = NULL;
     self->index = NULL;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!", kwlist, &IndexType, &index)) {
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwds, "O!|i", kwlist, &IndexType, &index, &model)) {
         goto out;
     }
     self->index = index;
@@ -992,9 +999,13 @@ Sweep_init(Sweep *self, PyObject *args, PyObject *kwds)
         PyErr_NoMemory();
         goto out;
     }
-    err = tsls_sweep_alloc(self->sweep, self->index->index);
+    err = tsls_sweep_alloc(self->sweep, self->index->index, model);
     if (err != 0) {
         handle_library_error(err);
+        /* The Sweep is left uninitialised, so that it cannot be run */
+        tsls_sweep_free(self->sweep);
+        PyMem_Free(self->sweep);
+        self->sweep = NULL;
         goto out;
     }
     ret = 0;
@@ -1183,6 +1194,8 @@ init_tsls(void)
     PyModule_AddObject(module, "MatchImpossible", TslsMatchImpossible);
 
     PyModule_AddIntConstant(module, "MISSING_DATA", TSLS_MISSING_DATA);
+    PyModule_AddIntConstant(module, "MODEL_ALL_NODES", TSLS_MODEL_ALL_NODES);
+    PyModule_AddIntConstant(module, "MODEL_TREE_NODES", TSLS_MODEL_TREE_NODES);
 
 #if PY_MAJOR_VERSION >= 3
     return module;
