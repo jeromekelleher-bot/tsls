@@ -169,12 +169,17 @@ tsls_large_free(void *p, size_t size)
 /* SplitMix64 (Sebastiano Vigna, https://prng.di.unimi.it/splitmix64.c).
  * Each traceback has its own 64-bit state, initialised from the caller's seed. */
 static inline uint64_t
-tsls_random_next(uint64_t *state)
+tsls_mix64(uint64_t x)
 {
-    uint64_t x = (*state += UINT64_C(0x9e3779b97f4a7c15));
     x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
     x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
     return x ^ (x >> 31);
+}
+
+static inline uint64_t
+tsls_random_next(uint64_t *state)
+{
+    return tsls_mix64(*state += UINT64_C(0x9e3779b97f4a7c15));
 }
 
 static inline uint64_t
@@ -187,6 +192,23 @@ tsls_random_below(uint64_t *state, uint64_t bound)
         x = tsls_random_next(state);
     } while (x < threshold);
     return x % bound;
+}
+
+enum {
+    TSLS_STREAM_LEFT = 1,
+    TSLS_STREAM_STAY,
+    TSLS_STREAM_END,
+    TSLS_STREAM_RECOMBINE,
+    TSLS_STREAM_FROM_LEFT
+};
+
+static inline double
+tsls_draw_uniform(uint64_t seed, tsk_id_t site, uint64_t stream, tsk_id_t item)
+{
+    const uint64_t key = ((uint64_t) site << 32) | stream;
+    const uint64_t x = tsls_mix64(tsls_mix64(seed ^ tsls_mix64(key)) ^ (uint64_t) item);
+    /* The last midpoint rounds to 1 in binary64. */
+    return TSK_MIN(((double) (x >> 11) + 0.5) * 0x1p-53, 0x1.fffffffffffffp-1);
 }
 
 #define MODE_VITERBI  0
@@ -1124,6 +1146,7 @@ tsls_hmm_free(tsls_hmm_t *self)
     tsls_safe_free(self->range_stack);
     tsls_safe_free(self->segment_start);
     tsls_safe_free(self->segment_allele);
+    tsls_safe_free(self->sample_sites);
     tsls_safe_free(self->max_likelihood_node);
     tsls_safe_free(self->traceback);
     tsls_blockalloc_free(&self->traceback_allocator);
@@ -1441,6 +1464,20 @@ tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp)
                 if (cost < self->left_cost && cost < self->dead_cost) {
                     self->left_cost = cost;
                     self->left_node = u;
+                }
+            }
+            if (self->sampling && L[u].value > 0) {
+                /* p_left holds the running mass until the site is processed.
+                 * A node entering and leaving again has zero forward mass. */
+                tsk_id_t site = self->last_site + 1;
+                tsls_sample_site_t *sample = &self->sample_sites[site];
+                sample->p_left += L[u].value;
+                if (sample->left_node == NULL_NODE
+                    || tsls_draw_uniform(self->params.seed, site, TSLS_STREAM_LEFT, u)
+                               * sample->p_left
+                           < L[u].value) {
+                    sample->left_node = u;
+                    sample->left_value = L[u].value;
                 }
             }
             L[u].value = NOT_IN_TREE;
@@ -2066,6 +2103,40 @@ out:
     return ret;
 }
 
+/* Draw a group in proportion to the total forward mass of its members.
+ * Mutations and edge changes may have split an equal-valued group since
+ * coalescing. Report its highest member. */
+static tsk_id_t
+tsls_hmm_draw_forward_group(
+    tsls_hmm_t *self, tsk_id_t site, uint64_t stream, double total)
+{
+    const double target = total * tsls_draw_uniform(self->params.seed, site, stream, 0);
+    double cumulative = 0;
+    tsk_id_t u, p, pick = NULL_NODE;
+    int j;
+    for (j = 0; j < self->num_likelihood_nodes; j++) {
+        u = self->likelihood_nodes[j];
+        if (self->likelihood[u].value > 0) {
+            /* Keep the final positive group if the target rounded to total. */
+            pick = u;
+            cumulative += (double) self->num_inheriting[u] * self->likelihood[u].value;
+            if (cumulative > target) {
+                break;
+            }
+        }
+    }
+    if (pick != NULL_NODE) {
+        while ((p = self->tree[pick].parent) != NULL_NODE) {
+            p = tsls_hmm_find_listed(self, p);
+            if (self->likelihood[p].value != self->likelihood[pick].value) {
+                break;
+            }
+            pick = p;
+        }
+    }
+    return pick;
+}
+
 /* Recombination redistributes the total probability over the states at the
  * previous site, including nodes that have since left the tree, so we
  * compute the total at the end of each site and use it at the next. At the
@@ -2104,6 +2175,18 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
         recombining += (1 - rho) * self->left_total / n;
     }
     self->left_total = 0;
+    if (self->sampling && *previous_total >= 0) {
+        tsls_sample_site_t *sample = &self->sample_sites[site];
+        double left = sample->p_left;
+        double staying = left > 0 ? tsls_hmm_total_likelihood(self) : total;
+        sample->recombination_term = recombining;
+        sample->p_left = left / (left + staying);
+        sample->stay_node
+            = tsls_hmm_draw_forward_group(self, site, TSLS_STREAM_STAY, staying);
+        if (sample->stay_node != NULL_NODE) {
+            sample->stay_value = L[sample->stay_node].value;
+        }
+    }
     tsls_hmm_set_allelic_state(self, site);
     for (j = 0; j < self->num_likelihood_nodes; j++) {
         u = L_nodes[j];
@@ -2121,13 +2204,27 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
     }
     for (j = 0; j < self->num_likelihood_nodes; j++) {
         u = L_nodes[j];
-        L[u].value = TSK_MAX(L[u].value / normalisation_factor, DBL_MIN);
+        /* A subsequent hard emission can make a floored zero the only
+         * surviving path. Such a path has no posterior probability. */
+        if (!self->sampling || L[u].value > 0) {
+            L[u].value = TSK_MAX(L[u].value / normalisation_factor, DBL_MIN);
+        }
     }
     *previous_total = tsls_hmm_total_likelihood(self);
-    ret = tsls_compressed_matrix_store_site(
-        output, site, normalisation_factor, self->num_likelihood_nodes, L_nodes, L);
-    if (ret != 0) {
-        goto out;
+    if (self->sampling) {
+        self->sample_sites[site].nf = normalisation_factor;
+        if (site == self->end_site - 1) {
+            self->sample_end_node = tsls_hmm_draw_forward_group(
+                self, site, TSLS_STREAM_END, *previous_total);
+            self->sample_end_value = L[self->sample_end_node].value;
+        }
+    }
+    if (output != NULL) {
+        ret = tsls_compressed_matrix_store_site(
+            output, site, normalisation_factor, self->num_likelihood_nodes, L_nodes, L);
+        if (ret != 0) {
+            goto out;
+        }
     }
     tsls_hmm_coalesce_likelihoods(self);
 out:
@@ -2877,6 +2974,10 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     new_tree = true;
 
     for (site = first_site; start <= site && site < end; site += direction) {
+        if (self->sampling) {
+            self->sample_sites[site].p_left = 0;
+            self->sample_sites[site].left_node = NULL_NODE;
+        }
         while (!(
             tp.interval.left <= position[site] && position[site] < tp.interval.right)) {
             valid = direction > 0 ? tsk_tree_position_next(&tp)
@@ -3285,6 +3386,46 @@ tsls_hmm_traceback_right_bound(tsls_hmm_t *self, tsk_tree_position_t *tp,
     return bound;
 }
 
+static int
+tsls_hmm_init_traceback_tree(tsls_hmm_t *self, tsk_tree_position_t *tp, double x)
+{
+    tsls_node_t *tree = self->tree;
+    const tsk_id_t virtual_root = (tsk_id_t) self->num_nodes;
+    const tsls_edge_t *in;
+    tsk_id_t u, j;
+    int ret;
+    /* Build the tree at the last site, and then go through the trees in
+     * reverse, running the traceback at each site. The forward pass left
+     * the number of children of each node in this tree. */
+    for (u = 0; u < virtual_root; u++) {
+        tree[u].parent = virtual_root;
+        tree[u].allelic_state = TSK_NULL;
+        tree[u].traceback_flag = self->likelihood[u].value >= 0 ? 1 : -1;
+    }
+    tree[virtual_root].parent = NULL_NODE;
+
+    if (self->params.sample_ties) {
+        memset(self->first_child, 0xff, self->num_nodes * sizeof(*self->first_child));
+        if (tsls_model_is_conserving(self->model)) {
+            memset(self->prev_touched, 0, self->num_nodes * sizeof(*self->prev_touched));
+        }
+    }
+    ret = seek_tree_position(tp, x);
+    if (ret != 0) {
+        return ret;
+    }
+    in = tsls_index_get_edges(self->index, tp->in.order);
+    for (j = tp->in.start; j != tp->in.stop; j += tp->direction) {
+        if (seek_edge_covers(tp, &in[j], x)) {
+            tree[in[j].child].parent = in[j].parent;
+            if (self->params.sample_ties) {
+                tsls_hmm_traceback_link(self, in[j].parent, in[j].child);
+            }
+        }
+    }
+    return 0;
+}
+
 /* Run the traceback over sites [start, end), moving right-to-left through
  * the trees. The state starts as the forward pass left it, after the last
  * site, and each site's delta is undone after it is processed, so that the
@@ -3335,7 +3476,6 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
     int ret = 0;
     tsk_tree_position_t tp;
     tsk_id_t site, j, u, v, max_likelihood_node, bound;
-    double x;
     bool recombine, tie;
     tsk_id_t stay = NULL_NODE;
     uint64_t rng = self->params.seed;
@@ -3350,7 +3490,6 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
      * whose allelic state is the site's ancestral state, so the walk to find
      * a node's allele doesn't need to check for the root. */
     const tsk_id_t virtual_root = (tsk_id_t) self->num_nodes;
-    const tsls_edge_t *restrict in;
     const double start_pos = start == 0 ? 0 : sites_position[start];
     const double end_pos = end == (tsk_id_t) self->num_sites ? self->sequence_length
                                                              : sites_position[end];
@@ -3377,35 +3516,9 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
     assert(max_likelihood_node != NULL_NODE);
     path_parent[path_length] = max_likelihood_node;
 
-    /* Build the tree at the last site, and then go through the trees in
-     * reverse, running the traceback at each site. The forward pass left
-     * the number of children of each node in this tree. */
-    for (u = 0; u < virtual_root; u++) {
-        tree[u].parent = virtual_root;
-        tree[u].allelic_state = TSK_NULL;
-        tree[u].traceback_flag = L[u].value >= 0 ? 1 : -1;
-    }
-    tree[virtual_root].parent = NULL_NODE;
-    if (self->params.sample_ties) {
-        if (conserving) {
-            /* During traceback this sparse-pass scratch array records gap sites. */
-            memset(self->prev_touched, 0, self->num_nodes * sizeof(*self->prev_touched));
-        }
-        memset(self->first_child, 0xff, self->num_nodes * sizeof(*self->first_child));
-    }
-    x = sites_position[end - 1];
-    ret = seek_tree_position(&tp, x);
+    ret = tsls_hmm_init_traceback_tree(self, &tp, sites_position[end - 1]);
     if (ret != 0) {
         goto out;
-    }
-    in = tsls_index_get_edges(self->index, tp.in.order);
-    for (j = tp.in.start; j != tp.in.stop; j += tp.direction) {
-        if (seek_edge_covers(&tp, &in[j], x)) {
-            tree[in[j].child].parent = in[j].parent;
-            if (self->params.sample_ties) {
-                tsls_hmm_traceback_link(self, in[j].parent, in[j].child);
-            }
-        }
     }
     if (self->params.sample_ties) {
         for (j = 0; j < self->num_likelihood_nodes; j++) {
@@ -3619,6 +3732,124 @@ out:
         memset(self->max_likelihood_node + start, 0xff,
             (size_t) (end - start) * sizeof(*self->max_likelihood_node));
     }
+    tsls_hmm_clear_params(self);
+    return ret;
+}
+
+/* Follow one posterior draw backwards. Dividing out the emission gives the
+ * mass D before emission. The part b of D came from recombination. On a
+ * stay the forward recursion can be inverted for this one node; on a
+ * recombination the forward pass already drew the predecessor. */
+static int
+tsls_hmm_run_sampled_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
+    const tsls_allele_t *haplotype, tsls_allele_t *match, size_t *path_length,
+    double *left, double *right, tsk_id_t *parent, double *log_likelihood)
+{
+    tsk_tree_position_t tp;
+    const double *position = self->sites_position;
+    const uint64_t seed = self->params.seed;
+    tsk_id_t v = self->sample_end_node;
+    double f = self->sample_end_value;
+    size_t k = 0;
+    double ll = 0;
+    tsk_id_t j, previous;
+    double a, e, D;
+    bool stayed;
+    int ret;
+
+    tsk_tree_position_init(&tp, self->tree_sequence, 0);
+    ret = tsls_hmm_init_traceback_tree(self, &tp, position[end - 1]);
+    if (ret != 0) {
+        goto out;
+    }
+    right[0] = end == (tsk_id_t) self->num_sites ? self->sequence_length : position[end];
+    parent[0] = v;
+    for (j = end - 1; j >= start; j--) {
+        const tsls_sample_site_t *sample = &self->sample_sites[j];
+        ll += log(sample->nf);
+        self->tree[self->num_nodes].allelic_state = self->index->ancestral_state[j];
+        tsls_hmm_set_allelic_state(self, j);
+        match[j] = tsls_hmm_traceback_allele(self->tree, v);
+        tsls_hmm_clear_allelic_state(self, j);
+        if (j == start) {
+            break;
+        }
+        a = 1 - self->params.recombination_rate[j];
+        e = emission_probability(match[j], haplotype[j], self->params.mismatch_rate[j],
+            (double) self->index->num_alleles[j]);
+        D = e > 0 ? f * sample->nf / e : 0;
+        stayed = true;
+        while (position[j - 1] < tp.interval.left) {
+            tsls_hmm_traceback_step(self, &tp, TSK_DIR_REVERSE, 0);
+            stayed = stayed && tsls_hmm_traceback_in_tree(self, v);
+        }
+        if (!stayed || a <= 0 || e <= 0
+            || tsls_draw_uniform(seed, j, TSLS_STREAM_RECOMBINE, 0) * D
+                   < sample->recombination_term) {
+            if (tsls_draw_uniform(seed, j, TSLS_STREAM_FROM_LEFT, 0) < sample->p_left) {
+                previous = sample->left_node;
+                f = sample->left_value;
+            } else {
+                previous = sample->stay_node;
+                f = sample->stay_value;
+            }
+            assert(previous != NULL_NODE);
+            if (v != previous || !stayed) {
+                left[k++] = position[j];
+                right[k] = position[j];
+                parent[k] = previous;
+            }
+            v = previous;
+        } else {
+            f = (D - sample->recombination_term) / a;
+        }
+    }
+    left[k] = start == 0 ? 0 : position[start];
+    *path_length = k + 1;
+    *log_likelihood = ll;
+out:
+    tsk_tree_position_free(&tp);
+    return ret;
+}
+
+int
+tsls_hmm_sample_path(tsls_hmm_t *self, const tsls_hmm_params_t *params, tsk_id_t start,
+    tsk_id_t end, const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
+    size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
+    double *log_likelihood)
+{
+    int ret = tsls_hmm_set_params(self, params);
+    if (ret != 0) {
+        goto out;
+    }
+    if (start < 0 || end > (tsk_id_t) self->num_sites || start >= end) {
+        ret = TSLS_ERR_BAD_SITE_RANGE;
+        goto out;
+    }
+    for (tsk_id_t j = start; j < end; j++) {
+        double rho = params->recombination_rate[j], mu = params->mismatch_rate[j];
+        if (!(rho >= 0 && rho <= 1 && mu >= 0 && mu <= 1
+                && ((double) self->index->num_alleles[j] - 1) * mu <= 1)) {
+            ret = TSLS_ERR_BAD_PARAM_VALUE;
+            goto out;
+        }
+    }
+    if (self->sample_sites == NULL) {
+        self->sample_sites = calloc(self->num_sites, sizeof(*self->sample_sites));
+        if (self->sample_sites == NULL) {
+            ret = TSLS_ERR_NO_MEMORY;
+            goto out;
+        }
+    }
+    self->sampling = true;
+    ret = tsls_hmm_run(self, MODE_FORWARD, start, end, haplotype, NULL, NULL);
+    if (ret == 0) {
+        ret = tsls_hmm_run_sampled_traceback(self, start, end, haplotype,
+            matched_haplotype, path_length, path_left, path_right, path_parent,
+            log_likelihood);
+    }
+out:
+    self->sampling = false;
     tsls_hmm_clear_params(self);
     return ret;
 }

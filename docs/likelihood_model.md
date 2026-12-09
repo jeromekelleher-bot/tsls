@@ -208,3 +208,24 @@ regardless of the order in which traceback visits the candidates.
 Repeating a call with the same version, method, inputs, settings and seed
 reproduces the path. Changing methods, `sparse_min_sites`, or
 `prune_threshold` can change the path for that seed.
+
+## Posterior path sampling
+
+`Hmm.sample_path` draws the last copying group in proportion to its total
+forward probability. Working backwards from a node, it draws whether the
+transition was a recombination. Under `all_nodes` and `tree_nodes`, a
+recombination draws a predecessor in proportion to its forward probability
+at the previous site, including nodes that have since left the tree.
+The model's choice of denominator determines the recombination mass.
+
+For a group of connected nodes with equal forward values, a draw reports
+the oldest node and traces back from that representative. A node that left
+the tree is drawn individually. Group members can have different alleles
+at missing sites. For posterior allele probabilities at such sites, use
+`Sweep.allele_probabilities`.
+
+Sampling preserves zero forward weights so that a sequence of hard
+emissions and transitions with no compatible path raises `MatchImpossible`.
+Each path takes one forward pass. The traceback stores two potential
+predecessors and their weights per site, using 48 bytes per site plus
+constant space for its final draw.

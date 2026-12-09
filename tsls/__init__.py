@@ -10,6 +10,7 @@ from .matching import (
     Hmm,
     Index,
     MatchingManager,
+    SampledPath,
     Sweep,
     ViterbiMatch,
 )
@@ -33,6 +34,7 @@ __all__ = [
     "LibraryError",
     "MatchImpossible",
     "MatchingManager",
+    "SampledPath",
     "Sweep",
     "ViterbiMatch",
     "__version__",

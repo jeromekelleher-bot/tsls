@@ -569,20 +569,23 @@ out:
     return ret;
 }
 
-/* Run the Viterbi algorithm, returning (path_length, left, right, parent,
- * matched_haplotype, left_min, left_max), followed, if with_matrix, by the
- * compressed matrix of normalised Viterbi values with flags. Storing the values
- * processes every site densely, so only a run without them takes sparse_min_sites. */
+enum path_method { VITERBI_PATH, VITERBI_MATRIX, SAMPLE_PATH };
+
+/* The three path methods share their inputs and the four path arrays. */
 static PyObject *
-Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
+Hmm_run_path(Hmm *self, PyObject *args, PyObject *kwds, enum path_method method)
 {
     int err;
+    const bool with_matrix = method == VITERBI_MATRIX;
+    double log_likelihood;
     PyObject *ret = NULL;
     PyObject *matrix = NULL;
     static char *kwlist[] = { "haplotype", "recombination", "mismatch", "start", "end",
         "prune_threshold", "sparse_min_sites", "seed", NULL };
     static char *matrix_kwlist[] = { "haplotype", "recombination", "mismatch", "start",
         "end", "prune_threshold", "seed", NULL };
+    static char *sample_kwlist[]
+        = { "haplotype", "recombination", "mismatch", "start", "end", "seed", NULL };
     PyObject *seed = Py_None;
     PyObject *seed_index;
     PyObject *haplotype = NULL;
@@ -610,7 +613,16 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
         goto out;
     }
     params.prune_threshold = 0;
-    if (with_matrix) {
+    if (method == SAMPLE_PATH) {
+        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|$O", sample_kwlist,
+                &haplotype, &recombination, &mismatch, &start, &end, &seed)) {
+            goto out;
+        }
+        if (seed == Py_None) {
+            PyErr_SetString(PyExc_TypeError, "sample_path requires an integer seed");
+            goto out;
+        }
+    } else if (with_matrix) {
         if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|d$O", matrix_kwlist,
                 &haplotype, &recombination, &mismatch, &start, &end,
                 &params.prune_threshold, &seed)) {
@@ -639,7 +651,7 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
         if (PyErr_Occurred()) {
             goto out;
         }
-        params.sample_ties = true;
+        params.sample_ties = method != SAMPLE_PATH;
     }
     num_sites = self->hmm->num_sites;
     haplotype_array = parse_haplotype(haplotype, self->hmm->num_sites);
@@ -662,11 +674,15 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     right = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
     parent = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT32);
     match = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT8);
-    left_min = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
-    left_max = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
-    if (left == NULL || right == NULL || parent == NULL || match == NULL
-        || left_min == NULL || left_max == NULL) {
+    if (left == NULL || right == NULL || parent == NULL || match == NULL) {
         goto out;
+    }
+    if (method != SAMPLE_PATH) {
+        left_min = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
+        left_max = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
+        if (left_min == NULL || left_max == NULL) {
+            goto out;
+        }
     }
     /* Sites outside [start, end) aren't matched, and are missing data */
     memset(PyArray_DATA(match), 0xff, (size_t) dims[0]);
@@ -680,11 +696,18 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
         }
     }
     Py_BEGIN_ALLOW_THREADS
-    err = tsls_hmm_viterbi(self->hmm, &params, (tsk_id_t) start, (tsk_id_t) end,
-        (tsls_allele_t *) PyArray_DATA(haplotype_array),
-        (tsls_allele_t *) PyArray_DATA(match), &num_edges, PyArray_DATA(left),
-        PyArray_DATA(right), PyArray_DATA(parent), PyArray_DATA(left_min),
-        PyArray_DATA(left_max), with_matrix ? &cm : NULL);
+    if (method == SAMPLE_PATH) {
+        err = tsls_hmm_sample_path(self->hmm, &params, start, end,
+            PyArray_DATA(haplotype_array), PyArray_DATA(match), &num_edges,
+            PyArray_DATA(left), PyArray_DATA(right), PyArray_DATA(parent),
+            &log_likelihood);
+    } else {
+        err = tsls_hmm_viterbi(self->hmm, &params, (tsk_id_t) start, (tsk_id_t) end,
+            (tsls_allele_t *) PyArray_DATA(haplotype_array),
+            (tsls_allele_t *) PyArray_DATA(match), &num_edges, PyArray_DATA(left),
+            PyArray_DATA(right), PyArray_DATA(parent), PyArray_DATA(left_min),
+            PyArray_DATA(left_max), with_matrix ? &cm : NULL);
+    }
     Py_END_ALLOW_THREADS
     if (err != 0) {
         handle_library_error(err);
@@ -695,22 +718,15 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
         if (matrix == NULL) {
             goto out;
         }
-        ret = Py_BuildValue("(kNNNNNNN)", (unsigned long) num_edges, left, right, parent,
+        ret = Py_BuildValue("(kOOOOOOO)", (unsigned long) num_edges, left, right, parent,
             match, left_min, left_max, matrix);
+    } else if (method == SAMPLE_PATH) {
+        ret = Py_BuildValue("(kOOOOd)", (unsigned long) num_edges, left, right, parent,
+            match, log_likelihood);
     } else {
-        ret = Py_BuildValue("(kNNNNNN)", (unsigned long) num_edges, left, right, parent,
+        ret = Py_BuildValue("(kOOOOOO)", (unsigned long) num_edges, left, right, parent,
             match, left_min, left_max);
     }
-    if (ret == NULL) {
-        goto out;
-    }
-    left = NULL;
-    right = NULL;
-    parent = NULL;
-    match = NULL;
-    left_min = NULL;
-    left_max = NULL;
-    matrix = NULL;
 out:
     if (cm_allocated) {
         tsls_compressed_matrix_free(&cm);
@@ -731,13 +747,19 @@ out:
 static PyObject *
 Hmm_viterbi(Hmm *self, PyObject *args, PyObject *kwds)
 {
-    return Hmm_run_viterbi(self, args, kwds, false);
+    return Hmm_run_path(self, args, kwds, VITERBI_PATH);
 }
 
 static PyObject *
 Hmm_viterbi_matrix(Hmm *self, PyObject *args, PyObject *kwds)
 {
-    return Hmm_run_viterbi(self, args, kwds, true);
+    return Hmm_run_path(self, args, kwds, VITERBI_MATRIX);
+}
+
+static PyObject *
+Hmm_sample_path(Hmm *self, PyObject *args, PyObject *kwds)
+{
+    return Hmm_run_path(self, args, kwds, SAMPLE_PATH);
 }
 
 static PyObject *
@@ -932,6 +954,8 @@ static PyMethodDef Hmm_methods[] = {
     { "viterbi_matrix", (PyCFunction) Hmm_viterbi_matrix, METH_VARARGS | METH_KEYWORDS,
         "Runs the Viterbi algorithm and also returns the compressed matrix of "
         "normalised values and recombination flags." },
+    { "sample_path", (PyCFunction) Hmm_sample_path, METH_VARARGS | METH_KEYWORDS,
+        "Draws a copying path by stochastic traceback of a forward run." },
     { "forward_matrix", (PyCFunction) Hmm_forward_matrix, METH_VARARGS | METH_KEYWORDS,
         "Runs the forward algorithm and returns the compressed matrix arrays." },
     { "backward_matrix", (PyCFunction) Hmm_backward_matrix, METH_VARARGS | METH_KEYWORDS,

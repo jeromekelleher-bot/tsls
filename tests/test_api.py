@@ -15,6 +15,7 @@ API = [
     "MISSING_DATA",
     "MatchImpossible",
     "MatchingManager",
+    "SampledPath",
     "Sweep",
     "THRESHOLD_TOLERANCE",
     "ViterbiMatch",

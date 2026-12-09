@@ -12,7 +12,9 @@
 .. autoclass:: tsls.Index
 
 .. autoclass:: tsls.Hmm(index, *, model="all_nodes")
-    :members: viterbi, viterbi_matrix, forward_matrix, backward_matrix
+    :members: viterbi, viterbi_matrix, sample_path, forward_matrix, backward_matrix
+
+.. autoclass:: tsls.SampledPath
 
 .. autoclass:: tsls.ViterbiMatch
 

@@ -226,10 +226,19 @@ typedef struct {
      * is kept (see docs/likelihood_model.md). 0 turns it off. */
     double prune_threshold;
     /* Seeded Viterbi draws uniformly among endpoint or predecessor nodes
-     * tied for the best computed log cost at each traceback decision. */
+     * tied for the best computed log cost at each traceback decision.
+     * Posterior draws always use seed. Viterbi uses it only if sample_ties is true. */
     uint64_t seed;
     bool sample_ties;
 } tsls_hmm_params_t;
+
+/* The information a single posterior draw needs at a site. The forward
+ * values belong to the predecessors before this site's update. */
+typedef struct {
+    double nf, recombination_term, p_left;
+    double left_value, stay_value;
+    tsk_id_t left_node, stay_node;
+} tsls_sample_site_t;
 
 /* The Li and Stephens HMM on a tree sequence. The index is borrowed, and
  * must not be changed or freed while the HMM is in use. It holds the working
@@ -275,6 +284,10 @@ typedef struct {
     double start_cost;
     /* The algorithm running (MODE_VITERBI etc. in hmm.c) */
     int mode;
+    bool sampling;
+    tsls_sample_site_t *sample_sites;
+    tsk_id_t sample_end_node;
+    double sample_end_value;
     /* The per-node state, including the tree's parent links */
     tsls_node_t *tree;
     tsls_likelihood_t *likelihood;
@@ -541,6 +554,10 @@ int tsls_hmm_viterbi(tsls_hmm_t *self, const tsls_hmm_params_t *params, tsk_id_t
     tsk_id_t end, const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
     size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
     double *path_left_min, double *path_left_max, tsls_compressed_matrix_t *output);
+int tsls_hmm_sample_path(tsls_hmm_t *self, const tsls_hmm_params_t *params,
+    tsk_id_t start, tsk_id_t end, const tsls_allele_t *haplotype,
+    tsls_allele_t *matched_haplotype, size_t *path_length, double *path_left,
+    double *path_right, tsk_id_t *path_parent, double *log_likelihood);
 int tsls_hmm_forward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
     const tsls_allele_t *haplotype, tsls_compressed_matrix_t *output);
 int tsls_hmm_backward(tsls_hmm_t *self, const tsls_hmm_params_t *params,

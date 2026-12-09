@@ -71,6 +71,35 @@ def node_states(ts, alleles=None):
 MODELS = ["all_nodes", "tree_nodes", "conserving"]
 
 
+def draw(seed, site, stream, item):
+    """The unsigned 64-bit rank used by the C traceback."""
+    mask = (1 << 64) - 1
+
+    def mix(x):
+        x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & mask
+        x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & mask
+        return x ^ (x >> 31)
+
+    return mix(mix(seed ^ mix((int(site) << 32) | stream)) ^ int(item))
+
+
+def draw_uniform(seed, site, stream, item=0):
+    midpoint = ((draw(seed, site, stream, item) >> 11) + 0.5) * 2**-53
+    return min(midpoint, float.fromhex("0x1.fffffffffffffp-1"))
+
+
+def posterior_transition(f, continuous, rho, n, *, forced=False):
+    """Recombination mass per destination, fraction from leavers, and
+    recombination probability conditional on each destination."""
+    staying = np.where(continuous, f, 0)
+    left_mass = f[~continuous].sum() * (1 if forced else rho)
+    total = left_mass + rho * staying.sum()
+    b = total / n
+    denominator = (1 - rho) * staying + b
+    probability = np.divide(b, denominator, where=denominator > 0, out=np.zeros_like(f))
+    return b, left_mass / total if total else 0, probability
+
+
 def model_arguments(present, model):
     """
     Return the (n, forced) tuple of arguments that give the specified model
