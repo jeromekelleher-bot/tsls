@@ -10,10 +10,12 @@
  * always has a value.
  *
  * The same machinery runs the Viterbi, forward and backward algorithms,
- * for the model described in docs/likelihood_model.md. At each site we
+ * for the models described in docs/likelihood_model.md. At each site we
  * recombine with probability rho, and then copy a node chosen uniformly
- * from all n nodes of the tree sequence (the path ends if it isn't in the
- * tree); otherwise we stay on the same node. So the value of a node becomes
+ * from n nodes; otherwise we stay on the same node. In the all_nodes model
+ * n is the number of nodes of the tree sequence (the path ends if the node
+ * isn't in the tree), and in the others it is the number in the tree at
+ * the site (tsls_model_num_nodes). So the value of a node becomes
  * p * (1 - rho + rho / n) or rho / n (Viterbi), or p * (1 - rho) + rho / n * S
  * (forward and backward, where S is the total over all states at the
  * previous site). The forward algorithm starts from a uniform distribution
@@ -35,6 +37,15 @@
  * of continuing from it is only the probability of recombination. So a node
  * can only be copied from one site to the next without recombination if it
  * is in the tree over the whole interval between them.
+ *
+ * The conserving model differs in the node that leaves: it recombines for
+ * certain, so that all of its value goes on, in equal parts, to the nodes
+ * in the tree at the next site, and nothing is lost. The values of the
+ * nodes that have left since the last site are therefore kept until the
+ * next: their sum in the forward algorithm (left_total), and the best of
+ * them in Viterbi (left_cost, see tsls_hmm_site_ceiling). The backward
+ * algorithm goes the other way, so there it is the nodes that enter the
+ * tree that are given a value (entering_value).
  */
 
 #if defined(__linux__)

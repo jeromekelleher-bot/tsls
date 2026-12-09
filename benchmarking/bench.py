@@ -118,7 +118,7 @@ def load_workload(data_dir, workload):
     return ts, H, df, query_ids, model
 
 
-def make_matcher(ts, model, mismatch_threshold=None):
+def make_matcher(ts, model, mismatch_threshold=None, hmm_model=None):
     return matcher.Matcher(
         ts,
         mu=model["mu"],
@@ -126,6 +126,7 @@ def make_matcher(ts, model, mismatch_threshold=None):
         weight_by_n=model["weight_by_n"],
         alleles=model["alleles"],
         mismatch_threshold=mismatch_threshold,
+        model=hmm_model,
     )
 
 
@@ -140,7 +141,7 @@ def same_as_tsinfer(df, query_id, result):
     return list(parent) == truth_parents and list(left[1:]) == truth_breakpoints
 
 
-def time_workload(data_dir, workload, repeats):
+def time_workload(data_dir, workload, repeats, hmm_model=None):
     """
     Return a dict summarising the workload: the best time for each query,
     the largest memory reported, the mean traceback size, and for tsinfer
@@ -148,7 +149,12 @@ def time_workload(data_dir, workload, repeats):
     """
     ts, H, df, query_ids, model = load_workload(data_dir, workload)
     before = time.perf_counter()
-    m = make_matcher(ts, model, mismatch_threshold=workload.mismatch_threshold)
+    m = make_matcher(
+        ts,
+        model,
+        mismatch_threshold=workload.mismatch_threshold,
+        hmm_model=hmm_model,
+    )
     setup_time = time.perf_counter() - before
     best = np.full(len(query_ids), np.inf)
     memory = np.zeros(len(query_ids))
@@ -185,7 +191,13 @@ def time_workload(data_dir, workload, repeats):
 @click.option("-w", "--workload", "workload_names", multiple=True)
 @click.option("-r", "--repeats", type=int, default=3)
 @click.option("--quick", is_flag=True, help="Use the smaller set of workloads")
-def main(data_dir, workload_names, repeats, quick):
+@click.option(
+    "--model",
+    "hmm_model",
+    default=None,
+    help="The tsls model (see docs/likelihood_model.md); its default if not given",
+)
+def main(data_dir, workload_names, repeats, quick, hmm_model):
     """
     Print a markdown table of tsls's times and memory for each workload.
     """
@@ -200,7 +212,7 @@ def main(data_dir, workload_names, repeats, quick):
     )
     click.echo("|---|---|---|---|---|---|---|---|---|---|")
     for workload in workloads:
-        r = time_workload(pathlib.Path(data_dir), workload, repeats)
+        r = time_workload(pathlib.Path(data_dir), workload, repeats, hmm_model)
         times = r["times"]
         same = "" if r["num_same"] is None else f"{r['num_same']}/{len(times)}"
         click.echo(

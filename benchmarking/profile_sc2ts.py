@@ -29,7 +29,8 @@ import queries
 @click.option("--queries", "query_ids", default=None)
 @click.option("--repeats", type=int, default=1)
 @click.option("--sparse-min-sites", type=int, default=None)
-def main(ts_path, mismatch_threshold, query_ids, repeats, sparse_min_sites):
+@click.option("--model", "hmm_model", default=None, help="The tsls model")
+def main(ts_path, mismatch_threshold, query_ids, repeats, sparse_min_sites, hmm_model):
     path = pathlib.Path(ts_path)
     workload = bench.sc2ts_workload(
         "sc2ts",
@@ -40,7 +41,9 @@ def main(ts_path, mismatch_threshold, query_ids, repeats, sparse_min_sites):
     ts, H, _, ids, model = bench.load_workload(pathlib.Path("data"), workload)
     if query_ids is not None:
         ids = [int(q) for q in query_ids.split(",")]
-    m = bench.make_matcher(ts, model, mismatch_threshold=mismatch_threshold)
+    m = bench.make_matcher(
+        ts, model, mismatch_threshold=mismatch_threshold, hmm_model=hmm_model
+    )
     num_alleles = matcher.site_num_alleles(ts, model["alleles"])
     mu = np.full(ts.num_sites, model["mu"])
     for qid in ids:
@@ -64,7 +67,7 @@ def main(ts_path, mismatch_threshold, query_ids, repeats, sparse_min_sites):
                 end,
                 rho=m.recombination,
                 mu=mu,
-                n=ts.num_nodes,
+                n=m.num_nodes,
                 num_alleles=num_alleles,
             )
             row = {

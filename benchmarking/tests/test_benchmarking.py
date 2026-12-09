@@ -206,6 +206,65 @@ class TestMatcher:
         m = matcher.Matcher(ts, mu=mu, rho=rho, weight_by_n=True)
         np.testing.assert_allclose(m.recombination, rho)
 
+    def test_default_model(self, ts):
+        mu, rho = matcher.solve_num_mismatches(3)
+        m = matcher.Matcher(ts, mu=mu, rho=rho)
+        assert m.model is None
+        assert m.num_nodes == ts.num_nodes
+        assert m.make_hmm().model == "all_nodes"
+
+    @pytest.mark.parametrize("model", ["all_nodes", "tree_nodes", "conserving"])
+    def test_model(self, ts, query_set, model):
+        # With weight_by_n=False the switch odds are rho in every model, so
+        # the best paths cost the same. In "conserving" a switch from a node
+        # that leaves the tree is more likely, so they need not.
+        mu, rho = matcher.solve_num_mismatches(3)
+        base = matcher.Matcher(ts, mu=mu, rho=rho)
+        m = matcher.Matcher(ts, mu=mu, rho=rho, model=model)
+        assert m.make_hmm().model == model
+        num_nodes = np.broadcast_to(m.num_nodes, ts.num_sites)
+        if model == "all_nodes":
+            assert np.all(num_nodes == ts.num_nodes)
+        else:
+            # The vestigial root is in no tree
+            assert np.all(num_nodes < ts.num_nodes)
+        np.testing.assert_allclose(tsls.switch_odds(m.recombination, num_nodes), rho)
+        for h in query_set.haplotypes:
+            costs = []
+            for a_matcher in [base, m]:
+                _, _, parent, matched, _ = a_matcher.match(h)
+                costs.append(3 * (len(parent) - 1) + np.sum(h != matched))
+            if model != "conserving":
+                assert costs[0] == costs[1]
+
+    def test_model_weight_by_n(self, ts):
+        # The recombination probability is rho whatever the model
+        m = matcher.Matcher(ts, mu=0.01, rho=0.1, weight_by_n=True, model="tree_nodes")
+        np.testing.assert_allclose(m.recombination, 0.1)
+
+    def test_model_path_log_likelihood_num_nodes(self, ts):
+        # One number of nodes for every site is the same as an array of it
+        m = ts.num_sites
+        h = np.zeros(m, dtype=np.int8)
+        left = [0, ts.sites_position[m // 2]]
+        values = [
+            matcher.model_path_log_likelihood(
+                h,
+                h,
+                left,
+                ts.sites_position,
+                0,
+                m,
+                rho=np.full(m, 0.1),
+                mu=np.full(m, 0.01),
+                n=n,
+                num_alleles=np.full(m, 4),
+            )
+            for n in [10, np.full(m, 10), np.full(m, 20)]
+        ]
+        assert values[0] == values[1]
+        assert values[0] != values[2]
+
 
 @pytest.fixture(scope="module")
 def serial_ts():

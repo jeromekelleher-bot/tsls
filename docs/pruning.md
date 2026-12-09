@@ -103,6 +103,12 @@ print("Switch odds:", q)
 print("A switch in mismatches:", np.log(q) / np.log(e))
 ```
 
+The number of nodes given to these helpers is that of the model of the
+{class}`tsls.Hmm`: `ts.num_nodes` for the default, and
+`index.num_tree_nodes` for the others (see {ref}`sec_likelihood_model`).
+In this tree every node is in the tree at every site, so the two are the
+same, and so are the three models.
+
 So the **cost** of a path is the number of its mismatches, plus `k` for
 each switch, and the best path is the one that costs least:
 

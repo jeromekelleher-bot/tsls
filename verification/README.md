@@ -20,6 +20,10 @@ uv run python verification.py -c HeldOutThreading
 Output goes to `tmp__NOBACKUP__/<class>/<test>/` (`-d` changes the base
 directory). Each test takes a few minutes on one core.
 
+The tests run tsls's default model, `all_nodes`. `--model tree_nodes` and
+`--model conserving` run them in the others (see
+`docs/likelihood_model.md`); give each model its own output directory.
+
 ## Calibration under the model (`ModelCalibration`)
 
 These tests simulate queries from the HMM itself:
@@ -44,10 +48,10 @@ should be calibrated.
   node, and Viterbi against true switch counts, as μ or ρ varies.
 
 With `weight_by_n=False` (rho given as the recombination of an engine that
-does not divide by n), the prior over paths is a constant times that of
-the model tsls runs, with `r = tsls.recombination_probability(rho, n)`
-(see `docs/likelihood_model.md`). We sample from it exactly, so the
-posteriors should still be calibrated.
+does not divide by n), tsls runs with
+`r = tsls.recombination_probability(rho, n)`, where `n` is the number of
+nodes of its model (see `docs/likelihood_model.md`). The path is sampled
+from the model that tsls runs, with these probabilities.
 
 ## Held-out sample threading (`HeldOutThreading`)
 
