@@ -258,6 +258,10 @@ typedef struct {
      * the log of the staying probability; with emission_base it gives the
      * normalisation factors of viterbi_matrix. */
     double *switch_cost;
+    /* In the conserving model, the cost of the switch that a node makes
+     * into the site when it is not in every tree since the site before,
+     * relative to staying: at least 0 and at most switch_cost */
+    double *forced_cost;
     double *match_cost;
     double *mismatch_cost;
     double *emission_base;
@@ -307,6 +311,16 @@ typedef struct {
     double floor_cost;
     double *ceiling;
     int32_t *ceiling_pse;
+    /* In the conserving model, the least cost of the nodes that have left
+     * the tree since the last site, and the node that has it: the ceiling
+     * of the next site is the smaller of best_cost + switch_cost and
+     * left_cost + forced_cost. forced_source is the node for each site
+     * whose ceiling is the second of these, and NULL_NODE for the others:
+     * a switch into the site is from it, and not from the best node. */
+    bool track_left;
+    double left_cost;
+    tsk_id_t left_node;
+    tsk_id_t *forced_source;
     int32_t *ceiling_stack_site;
     double *ceiling_stack_value;
     int ceiling_stack_size;

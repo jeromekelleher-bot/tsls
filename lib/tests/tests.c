@@ -798,7 +798,7 @@ reference_viterbi(const reference_t *self, const tsls_hmm_params_t *params,
     double *v = test_malloc(N * sizeof(double));
     const bool *present, *continuous;
     double log_likelihood = 0;
-    double n, rho, x, max;
+    double n, rho, x, max, switched;
     tsk_size_t u;
     tsk_id_t j;
 
@@ -810,10 +810,21 @@ reference_viterbi(const reference_t *self, const tsls_hmm_params_t *params,
         rho = params->recombination_rate[j];
         present = self->present + (tsk_size_t) j * N;
         continuous = j == start ? present : self->continuous + (tsk_size_t) j * N;
+        /* The best value of a switch into the site: from the best node of
+         * the last site, whose value is 1, or by the forced switch of a
+         * node that is not in every tree since */
+        switched = rho / n;
+        if (reference_forced(self)) {
+            for (u = 0; u < N; u++) {
+                if (!continuous[u]) {
+                    switched = TSK_MAX(switched, v[u] / n);
+                }
+            }
+        }
         max = 0;
         for (u = 0; u < N; u++) {
             x = continuous[u] ? v[u] : 0;
-            x = TSK_MAX(x * (1 - rho + rho / n), rho / n);
+            x = TSK_MAX(x * (1 - rho + rho / n), switched);
             x *= reference_emission(
                 self->allele[(tsk_size_t) j * N + u], h[j], params->mismatch_rate[j]);
             v[u] = present[u] ? x : 0;
@@ -855,6 +866,9 @@ reference_path_log_likelihood(const reference_t *self, const tsls_hmm_params_t *
         CU_ASSERT_FATAL(self->present[k]);
         if (j == start || (path[j - 1] == path[j] && self->continuous[k])) {
             p_t = 1 - rho + rho / n;
+        } else if (reference_forced(self)
+                   && !self->continuous[(tsk_size_t) j * N + (tsk_size_t) path[j - 1]]) {
+            p_t = 1 / n;
         } else {
             p_t = rho / n;
         }
@@ -2242,8 +2256,17 @@ test_best_node_returns(void)
     check_viterbi(&fixture, &params, h_3);
     for (j = 0; j < NUM_HMMS; j++) {
         run_viterbi(&fixture.hmm[j], &params, 0, 4, h_3, &result);
-        CU_ASSERT_EQUAL_FATAL(result.path_length, 1);
-        CU_ASSERT_EQUAL(result.parent[0], 1);
+        if (fixture.model == TSLS_MODEL_CONSERVING) {
+            /* The switch that node 3 makes as it leaves the tree is
+             * forced, and costs less than a mismatch */
+            CU_ASSERT_EQUAL_FATAL(result.path_length, 2);
+            CU_ASSERT_EQUAL(result.parent[0], 3);
+            CU_ASSERT_EQUAL(result.parent[1], 3);
+            CU_ASSERT_EQUAL(result.left[0], 9);
+        } else {
+            CU_ASSERT_EQUAL_FATAL(result.path_length, 1);
+            CU_ASSERT_EQUAL(result.parent[0], 1);
+        }
     }
 
     /* A switch costs less than a mismatch, so node 3 is copied in the last
@@ -2486,6 +2509,14 @@ test_breakpoint_ranges(void)
              * sites before, and the breakpoint can only be there */
             first = 8;
             rounding = false;
+        }
+        if (fixture.model == TSLS_MODEL_CONSERVING
+            && examples[j].edges == left_node_gap) {
+            /* The switch out of node 1 into site 6 is forced, as the node
+             * is not in the tree between sites 5 and 6. It costs less than
+             * a switch at the sites before, so the breakpoint can only be
+             * there. */
+            first = 6;
         }
         num_before_last = 0;
         for (k = 0; k < 400; k++) {
@@ -3333,14 +3364,10 @@ test_tree_nodes_model(void)
     run_with_model(TSLS_MODEL_TREE_NODES);
 }
 
-/* The forward and backward algorithms and the sweep in the conserving
- * model */
 static void
 test_conserving_model(void)
 {
-    fixture_model = TSLS_MODEL_CONSERVING;
-    test_sweep();
-    fixture_model = TSLS_MODEL_ALL_NODES;
+    run_with_model(TSLS_MODEL_CONSERVING);
 }
 
 int
