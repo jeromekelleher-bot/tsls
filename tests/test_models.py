@@ -12,6 +12,7 @@ import tskit
 from test_matching import (
     ALLELES,
     FULL,
+    assert_matches_equal,
     check_breakpoint_ranges,
     finalise,
     gap_ts,
@@ -29,8 +30,7 @@ import reference
 import tsls
 
 A_NUM = len(ALLELES)
-MODELS = ["all_nodes", "tree_nodes"]
-ALL_MODELS = [*MODELS, "conserving"]
+MODELS = ["all_nodes", "tree_nodes", "conserving"]
 RATES = [(0.05, 0.02), (0.3, 0.1), (1e-4, 1e-3)]
 
 
@@ -75,10 +75,13 @@ def reference_arguments(states, model, h, rho, mu, start=0, end=None):
     return args, forced
 
 
-def check_viterbi(ts, hmm, states, h, rho, mu, start=0, end=None, **kwargs):
+def check_viterbi(
+    ts, hmm, states, h, rho, mu, start=0, end=None, *, ranges=True, **kwargs
+):
     """
-    Check the Viterbi path of the Hmm, and the ranges of its breakpoints,
-    against the reference in the Hmm's model, and return the match.
+    Check the Viterbi path of the Hmm, and the ranges of its breakpoints if
+    ranges is true, against the reference in the Hmm's model, and return
+    the match.
     """
     A = states[0]
     if end is None:
@@ -92,7 +95,8 @@ def check_viterbi(ts, hmm, states, h, rho, mu, start=0, end=None, **kwargs):
     value = reference.path_log_likelihood(*args, path, forced=forced)
     optimum = reference.viterbi_log_likelihood(*args, forced=forced)
     assert value == pytest.approx(optimum, rel=1e-9)
-    check_breakpoint_ranges(ts, match, args, start, forced=forced)
+    if ranges:
+        check_breakpoint_ranges(ts, match, args, start, forced=forced)
     return match
 
 
@@ -184,6 +188,28 @@ class TestAgainstReference:
                 )
             check_matrices(hmm, states, h, rho, mu)
 
+    @pytest.mark.parametrize("mu", [0.05, 0.1])
+    def test_certain_recombination(self, example, model, mu):
+        # A switch costs the same as staying, and a forced switch the same
+        # as any other, so many paths are as likely as the best. The ranges
+        # of the breakpoints are not checked: they are of the costs that
+        # are equal exactly, and the cost of a switch is zero here only up
+        # to rounding, which differs with the number of nodes in the tree.
+        ts, index, states = example
+        hmm = tsls.Hmm(index, model=model, extended_checks=True)
+        for h in example_queries(ts, states):
+            for sparse_min_sites in [None, 1, FULL]:
+                check_viterbi(
+                    ts,
+                    hmm,
+                    states,
+                    h,
+                    1,
+                    mu,
+                    ranges=False,
+                    sparse_min_sites=sparse_min_sites,
+                )
+
     def test_pruning(self, example, model):
         # The path is exact with a threshold for more mismatches and
         # switches than it has, from the number of nodes of the model
@@ -205,32 +231,7 @@ class TestAgainstReference:
             check_viterbi(ts, hmm, states, h, rho, mu, prune_threshold=threshold)
 
 
-class TestConservingAgainstReference:
-    """
-    The forward and backward algorithms and the sweep in the conserving
-    model.
-    """
-
-    @pytest.mark.parametrize(("rho", "mu"), RATES)
-    def test_matrices(self, example, rho, mu):
-        ts, index, states = example
-        hmm = tsls.Hmm(index, model="conserving", extended_checks=True)
-        for h in example_queries(ts, states):
-            check_matrices(hmm, states, h, rho, mu, viterbi=False)
-
-    @pytest.mark.parametrize("seed", [1, 2])
-    def test_per_site_rates(self, example, seed):
-        ts, index, states = example
-        hmm = tsls.Hmm(index, model="conserving", extended_checks=True)
-        rng = np.random.default_rng(seed)
-        m = ts.num_sites
-        rho = rng.uniform(0.001, 0.3, size=m)
-        mu = rng.uniform(0.001, 0.1, size=m)
-        for h in example_queries(ts, states):
-            check_matrices(hmm, states, h, rho, mu, viterbi=False)
-
-
-@pytest.mark.parametrize("model", ALL_MODELS)
+@pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize(("rho", "mu"), [(0.05, 0.02), (0.9, 0.2), (1e-8, 1e-8)])
 def test_mostly_missing(example, model, rho, mu):
     # The sweep does not visit the nodes at a site with no allele, at these
@@ -411,7 +412,7 @@ class TestConserving:
         index = tsls.Index(ts, alleles=alleles)
         m = ts.num_sites
         totals = {}
-        for model in ALL_MODELS:
+        for model in MODELS:
             hmm = tsls.Hmm(index, model=model)
             sweep = tsls.Sweep(index, model=model)
             total = 0
@@ -462,6 +463,74 @@ class TestConserving:
                 hmm1.backward_matrix(h, 0.05, 0.02, fm1.normalisation_factor).decode(),
                 hmm2.backward_matrix(h, 0.05, 0.02, fm2.normalisation_factor).decode(),
             )
+            assert_matches_equal(
+                hmm1.viterbi(h, 0.05, 0.02), hmm2.viterbi(h, 0.05, 0.02)
+            )
+
+    @pytest.mark.parametrize("sparse_min_sites", [None, 1, FULL])
+    def test_same_as_tree_nodes_when_recombination_is_certain(
+        self, example, sparse_min_sites
+    ):
+        # A forced switch then has the probability of any other, so the
+        # best path of each model is a best path of the other
+        ts, index, states = example
+        hmm = tsls.Hmm(index, model="conserving")
+        for h in example_queries(ts, states):
+            match = hmm.viterbi(h, 1, 0.05, sparse_min_sites=sparse_min_sites)
+            path = path_by_site(ts, match.left, match.right, match.parent)
+            optimum = []
+            for model in ["tree_nodes", "conserving"]:
+                args, forced = reference_arguments(states, model, h, 1, 0.05)
+                value = reference.path_log_likelihood(*args, path, forced=forced)
+                optimum.append(reference.viterbi_log_likelihood(*args, forced=forced))
+                assert value == pytest.approx(optimum[-1], rel=1e-9)
+            assert optimum[0] == pytest.approx(optimum[1], rel=1e-12)
+
+    @pytest.mark.parametrize("sparse_min_sites", [None, 1, FULL])
+    def test_forced_switch(self, sparse_min_sites):
+        # The haplotype has the allele of node 3 at the first site, and
+        # those of the root, node 4, at the others. Node 3 leaves the tree
+        # before the second site. A switch costs more than a mismatch, so
+        # the root is copied throughout, except in the conserving model:
+        # the switch out of node 3 is forced, and costs less than either.
+        ts = nodes_leave_ts()
+        index = tsls.Index(ts, alleles=ALLELES)
+        states = reference.node_states(ts, ALLELES)
+        h = np.array([1, 0, 0, 0], dtype=np.int8)
+        np.testing.assert_array_equal(states[0][0], [0, 1, 1, 1, 0, 0])
+        np.testing.assert_array_equal(states[0][1:, 4], [0, 0, 0])
+        for model in MODELS:
+            hmm = tsls.Hmm(index, model=model, extended_checks=True)
+            match = check_viterbi(
+                ts, hmm, states, h, 1e-3, 0.01, sparse_min_sites=sparse_min_sites
+            )
+            if model == "conserving":
+                assert list(match.parent) == [4, 3]
+                assert list(match.left) == [2, 0]
+                assert list(match.left_min) == [2, 0]
+                assert list(match.left_max) == [2, 0]
+                np.testing.assert_array_equal(match.matched_haplotype, h)
+            else:
+                assert list(match.parent) == [4]
+                assert list(match.matched_haplotype) == [0, 0, 0, 0]
+
+    @pytest.mark.parametrize("sparse_min_sites", [None, 1, FULL])
+    def test_forced_switch_to_the_same_node(self, sparse_min_sites):
+        # Node 3 is not in the middle tree of the gap example, which has no
+        # sites, so copying it on both sides is a switch, which is forced.
+        # It costs less than the mismatch of the nodes in every tree.
+        ts = gap_ts()
+        index = tsls.Index(ts, alleles=ALLELES)
+        states = reference.node_states(ts, ALLELES)
+        h = states[0][:, 3]
+        hmm = tsls.Hmm(index, model="conserving", extended_checks=True)
+        match = check_viterbi(
+            ts, hmm, states, h, 0.05, 0.02, sparse_min_sites=sparse_min_sites
+        )
+        assert list(match.parent) == [3, 3]
+        assert list(match.left) == [9, 0]
+        assert list(match.left_min) == [9, 0]
+        assert list(match.left_max) == [9, 0]
 
 
 @pytest.mark.parametrize("rho", [0.05, 0.3, 1e-4])
@@ -568,7 +637,7 @@ class TestParameter:
         with tsls.MatchingManager(index) as manager:
             assert manager.model == "all_nodes"
 
-    @pytest.mark.parametrize("model", ALL_MODELS)
+    @pytest.mark.parametrize("model", MODELS)
     def test_attribute(self, model):
         index = tsls.Index(isolated_root_ts())
         assert tsls.Hmm(index, model=model).model == model

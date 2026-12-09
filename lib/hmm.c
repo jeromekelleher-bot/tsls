@@ -900,6 +900,9 @@ tsls_hmm_compute_costs(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end)
         stay = neg_log1p(r / n - r);
         self->stay_cost[j] = stay;
         self->switch_cost[j] = stay == INFINITY ? 0 : neg_log(r / n) - stay;
+        /* A forced switch has probability 1 / n. This is the expression of
+         * switch_cost, so that the two are equal when r is 1. */
+        self->forced_cost[j] = stay == INFINITY ? 0 : neg_log(1 / n) - stay;
         match = neg_log1p(-(num_alleles - 1) * mu);
         mismatch = neg_log(mu);
         base = TSK_MIN(match, mismatch);
@@ -952,6 +955,8 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int model, int flags
     self->delta_buffer = tsls_large_alloc((2 * N + 2) * sizeof(*self->delta_buffer));
     self->stamp = tsls_large_alloc((N + 1) * sizeof(*self->stamp));
     self->switch_cost = malloc((self->num_sites + 1) * sizeof(double));
+    self->forced_cost = malloc((self->num_sites + 1) * sizeof(double));
+    self->forced_source = malloc((self->num_sites + 1) * sizeof(tsk_id_t));
     self->match_cost = malloc((self->num_sites + 1) * sizeof(double));
     self->mismatch_cost = malloc((self->num_sites + 1) * sizeof(double));
     self->emission_base = malloc((self->num_sites + 1) * sizeof(double));
@@ -985,7 +990,8 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int model, int flags
         || self->preorder_node == NULL || self->numbered == NULL
         || self->first_child == NULL || self->list_position == NULL
         || self->touched == NULL || self->prev_touched == NULL
-        || self->listed_bits == NULL || self->range_offset == NULL) {
+        || self->listed_bits == NULL || self->range_offset == NULL
+        || self->forced_cost == NULL || self->forced_source == NULL) {
         ret = TSLS_ERR_NO_MEMORY;
         goto out;
     }
@@ -1025,6 +1031,8 @@ tsls_hmm_free(tsls_hmm_t *self)
     tsls_large_free_array(self->delta_buffer, 2 * self->num_nodes + 1);
     tsls_large_free_array(self->stamp, self->num_nodes);
     tsls_safe_free(self->switch_cost);
+    tsls_safe_free(self->forced_cost);
+    tsls_safe_free(self->forced_source);
     tsls_safe_free(self->match_cost);
     tsls_safe_free(self->mismatch_cost);
     tsls_safe_free(self->emission_base);
@@ -1333,6 +1341,7 @@ tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp)
     tsk_id_t *restrict isolated = self->likelihood_nodes_tmp;
     tsk_id_t j, u;
     int k, num_left, num_isolated = 0;
+    double cost;
 
     /* The numbering is for one tree (see tsls_hmm_number_tree) */
     self->tree_numbered = false;
@@ -1354,6 +1363,16 @@ tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp)
             tsls_hmm_record(self, u);
             if (self->mode == MODE_FORWARD) {
                 self->left_total += L[u].value;
+            } else if (self->track_left) {
+                /* A dead node costs at least the next site's ceiling less
+                 * its forced cost, so it cannot lower the ceiling, and
+                 * its cost here need not be its own (see
+                 * tsls_hmm_process_site_viterbi_dense) */
+                cost = tsls_hmm_deferred_cost(self, L[u].value, L[u].site);
+                if (cost < self->left_cost && cost < self->dead_cost) {
+                    self->left_cost = cost;
+                    self->left_node = u;
+                }
             }
             L[u].value = NOT_IN_TREE;
             self->tree[u].cache_stamp = 0;
@@ -1784,6 +1803,27 @@ out:
 /* Push a site's ceiling onto the stack of ceilings, which are strictly
  * increasing back from the last site, and return the last earlier site
  * whose ceiling is strictly smaller (-1 if none). */
+/* Returns the ceiling of the site, the least cost of a switch into it:
+ * from the best node of the last site or, in the conserving model, from
+ * the best of the nodes that have left the tree since, whose switch is
+ * forced and costs less. Sets the site's forced_source. */
+static inline double
+tsls_hmm_site_ceiling(tsls_hmm_t *self, tsk_id_t site)
+{
+    double ceiling = self->best_cost + self->switch_cost[site];
+    double forced;
+
+    self->forced_source[site] = NULL_NODE;
+    if (self->left_node != NULL_NODE) {
+        forced = self->left_cost + self->forced_cost[site];
+        if (forced < ceiling) {
+            ceiling = forced;
+            self->forced_source[site] = self->left_node;
+        }
+    }
+    return ceiling;
+}
+
 static inline int32_t
 tsls_hmm_push_ceiling(tsls_hmm_t *self, tsk_id_t site, double ceiling)
 {
@@ -1820,7 +1860,7 @@ tsls_hmm_process_site_viterbi_dense(tsls_hmm_t *self, const tsk_id_t site,
     int ret = 0;
     const tsk_id_t *restrict L_nodes = self->likelihood_nodes;
     tsls_node_t *restrict tree = self->tree;
-    const double ceiling = self->best_cost + self->switch_cost[site];
+    const double ceiling = tsls_hmm_site_ceiling(self, site);
     const double match_cost = self->match_cost[site];
     const double mismatch_cost = self->mismatch_cost[site];
     const tsls_allele_t ancestral_state = self->index->ancestral_state[site];
@@ -2545,7 +2585,7 @@ tsls_hmm_process_site_viterbi_sparse(
     const tsk_id_t best_node
         = site > 0 ? self->max_likelihood_node[site - 1] : NULL_NODE;
     const double best = self->best_cost;
-    const double ceiling = best + self->switch_cost[site];
+    const double ceiling = tsls_hmm_site_ceiling(self, site);
     const double mismatch_cost = self->mismatch_cost[site];
     const double prune_limit = best + self->prune_cost;
     const double floor = best + self->floor_cost;
@@ -2711,11 +2751,9 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     self->mode = mode;
     self->entering_value = mode == MODE_VITERBI ? INFINITY : 0;
     self->left_total = 0;
-    if (mode == MODE_VITERBI && tsls_model_is_conserving(self->model)) {
-        /* Not yet */
-        ret = TSLS_ERR_BAD_PARAM_VALUE;
-        goto out;
-    }
+    self->track_left = mode == MODE_VITERBI && tsls_model_is_conserving(self->model);
+    self->left_cost = INFINITY;
+    self->left_node = NULL_NODE;
     self->stats_num_sites = 0;
     self->stats_total_values = 0;
     self->stats_max_values = 0;
@@ -2809,6 +2847,8 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
                 }
             }
             tsls_hmm_next_stamp(self);
+            self->left_cost = INFINITY;
+            self->left_node = NULL_NODE;
         } else if (mode == MODE_FORWARD) {
             ret = tsls_hmm_process_site_forward(
                 self, site, haplotype[site], &previous_total, output);
@@ -2930,10 +2970,12 @@ tsls_hmm_traceback_right_bound(tsls_hmm_t *self, tsk_tree_position_t *tp,
     tsls_node_t *restrict tree = self->tree;
     const double *restrict sites_position = self->sites_position;
     const double *restrict switch_cost = self->switch_cost;
+    const bool conserving = tsls_model_is_conserving(self->model);
     const tsk_id_t virtual_root = (tsk_id_t) self->num_nodes;
     tsk_id_t bound = site;
     tsk_id_t t;
     tsls_allele_t allele;
+    double cost;
     int num_steps = 0;
     bool in_tree = true;
 
@@ -2947,26 +2989,30 @@ tsls_hmm_traceback_right_bound(tsls_hmm_t *self, tsk_tree_position_t *tp,
         num_steps++;
     }
     if (in_tree) {
-        bound = site + 1;
-        for (t = site + 1; t + 1 < segment_end; t++) {
-            while (sites_position[t] >= tp->interval.right) {
-                tsls_hmm_traceback_step(self, tp, TSK_DIR_FORWARD);
-                num_steps++;
-                in_tree = in_tree && tsls_hmm_traceback_in_tree(self, v);
-            }
-            if (!in_tree) {
-                break;
-            }
+        /* v is in every tree from site t - 1 to site t, where the
+         * breakpoint is, and so takes site t if the breakpoint moves */
+        for (t = site; t + 1 < segment_end; t++) {
             tree[virtual_root].allelic_state = self->index->ancestral_state[t];
             tsls_hmm_set_allelic_state(self, t);
             allele = tsls_hmm_traceback_allele(tree, v);
             tsls_hmm_clear_allelic_state(self, t);
+            while (sites_position[t + 1] >= tp->interval.right) {
+                tsls_hmm_traceback_step(self, tp, TSK_DIR_FORWARD);
+                num_steps++;
+                in_tree = in_tree && tsls_hmm_traceback_in_tree(self, v);
+            }
+            /* The switch out of v into site t + 1 is forced in the
+             * conserving model if v leaves the tree before it */
+            cost
+                = conserving && !in_tree ? self->forced_cost[t + 1] : switch_cost[t + 1];
             if (tsls_hmm_emission_cost(self, t, haplotype[t], match[t]) + switch_cost[t]
-                != tsls_hmm_emission_cost(self, t, haplotype[t], allele)
-                       + switch_cost[t + 1]) {
+                != tsls_hmm_emission_cost(self, t, haplotype[t], allele) + cost) {
                 break;
             }
             bound = t + 1;
+            if (!in_tree) {
+                break;
+            }
         }
         while (num_steps > 0) {
             tsls_hmm_traceback_step(self, tp, TSK_DIR_REVERSE);
@@ -3029,6 +3075,8 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
     const tsls_traceback_delta_t *delta;
     const double *restrict sites_position = self->sites_position;
     const double *restrict switch_cost = self->switch_cost;
+    const double *restrict forced_cost = self->forced_cost;
+    const bool conserving = tsls_model_is_conserving(self->model);
     /* Every root of the traceback tree has the virtual root as its parent,
      * whose allelic state is the site's ancestral state, so the walk to find
      * a node's allele doesn't need to check for the root. */
@@ -3042,6 +3090,10 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
      * the first position of the breakpoint is being found */
     tsk_id_t right_node = NULL_NODE;
     size_t right_segment = 0;
+    /* The cost of the switch at that breakpoint, where it is now */
+    double right_cost = 0;
+    double left_emission, right_emission;
+    bool forced;
     tsls_allele_t right_allele = TSK_NULL;
     tsls_allele_t left_allele = TSK_NULL;
     /* The site after the last of the path's current segment */
@@ -3107,8 +3159,15 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
                     && self->ceiling_pse[site] <= L[u].site;
         tsls_hmm_undo_traceback_entries(self, delta, 0, delta->num_transition, tree);
         v = NULL_NODE;
+        forced = false;
         if (recombine) {
-            v = self->max_likelihood_node[site - 1];
+            /* The switch is from the best node of the site before, or
+             * from a node that left the tree before this site */
+            v = self->forced_source[site];
+            forced = v != NULL_NODE;
+            if (!forced) {
+                v = self->max_likelihood_node[site - 1];
+            }
             assert(v != NULL_NODE);
             left_allele = tsls_hmm_traceback_allele(tree, v);
         }
@@ -3118,11 +3177,13 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
             /* Whether the breakpoint to the right can move to this site,
              * which the path's node here must not lose as its last */
             tie = tsls_hmm_emission_cost(self, site, haplotype[site], match[site])
-                      + switch_cost[site + 1]
+                      + right_cost
                   == tsls_hmm_emission_cost(self, site, haplotype[site], right_allele)
                          + switch_cost[site];
             if (tie && !recombine && site > start) {
                 path_left_min[right_segment] = sites_position[site];
+                /* The path's node is in every tree from the site before */
+                right_cost = switch_cost[site];
             } else {
                 right_node = NULL_NODE;
             }
@@ -3131,20 +3192,29 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
             /* Whether the breakpoint can move to the next site, which the
              * path's node there must not lose as its last */
             bound = site;
-            if (site + 1 < segment_end && tsls_hmm_traceback_in_tree(self, v)
-                && tsls_hmm_emission_cost(self, site, haplotype[site], match[site])
-                           + switch_cost[site]
-                       == tsls_hmm_emission_cost(
-                              self, site, haplotype[site], left_allele)
-                              + switch_cost[site + 1]) {
-                bound = tsls_hmm_traceback_right_bound(
-                    self, &tp, haplotype, match, v, site, segment_end);
+            if (site + 1 < segment_end && !forced
+                && tsls_hmm_traceback_in_tree(self, v)) {
+                /* The cost of the switch at the next site is known only
+                 * once the trees up to it have been looked at, so this is
+                 * for any that it can have */
+                right_emission
+                    = tsls_hmm_emission_cost(self, site, haplotype[site], match[site])
+                      + switch_cost[site];
+                left_emission
+                    = tsls_hmm_emission_cost(self, site, haplotype[site], left_allele);
+                if (right_emission == left_emission + switch_cost[site + 1]
+                    || (conserving
+                        && right_emission == left_emission + forced_cost[site + 1])) {
+                    bound = tsls_hmm_traceback_right_bound(
+                        self, &tp, haplotype, match, v, site, segment_end);
+                }
             }
             path_left[path_length] = sites_position[site];
             path_left_min[path_length] = sites_position[site];
             path_left_max[path_length] = sites_position[bound];
             right_node = path_parent[path_length];
             right_segment = path_length;
+            right_cost = forced ? forced_cost[site] : switch_cost[site];
             segment_end = site;
             path_length++;
             /* Start the next output edge */
