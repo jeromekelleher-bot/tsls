@@ -3,6 +3,7 @@ The Li and Stephens HMM on a tree sequence.
 """
 
 import concurrent.futures
+import dataclasses
 import itertools
 import logging
 import queue
@@ -399,6 +400,28 @@ class ViterbiMatch:
         self.num_sparse_sites = num_sparse_sites
 
 
+@dataclasses.dataclass(eq=False)
+class SampledPath:
+    """
+    A copying path drawn by :meth:`tsls.Hmm.sample_path`. The arrays
+    ``left``, ``right`` and ``parent`` list its segments from right to left.
+    A segment copies its parent over ``[left, right)``, with the same
+    coordinate convention as :class:`tsls.ViterbiMatch`.
+    ``matched_haplotype`` gives the alleles of those parents, with
+    :data:`tsls.MISSING_DATA` outside the site window ``[start, end)``.
+    ``log_likelihood`` is the forward log likelihood of the haplotype
+    over that window, summed over copying paths.
+    """
+
+    left: np.ndarray
+    right: np.ndarray
+    parent: np.ndarray
+    matched_haplotype: np.ndarray
+    start: int
+    end: int
+    log_likelihood: float
+
+
 # The likelihood models, and what the library calls them
 _MODELS = {
     "all_nodes": _tsls.MODEL_ALL_NODES,
@@ -441,7 +464,8 @@ class Hmm(_tsls.Hmm):
     The values of the nodes at a site are scaled, by the largest in Viterbi
     and by their sum in the forward and backward algorithms. A value that
     would be less than the smallest positive normal float64 is set to it,
-    so that no value underflows to zero.
+    so that no value underflows to zero. Posterior sampling preserves
+    zero-probability transitions and emissions.
 
     Viterbi can be made faster with a ``prune_threshold``: at each site,
     the nodes whose values are below it are no longer followed. A path
@@ -620,6 +644,36 @@ class Hmm(_tsls.Hmm):
             **options,
         )
         return self._viterbi_match(result, start, end)
+
+    def sample_path(self, h, recombination, mismatch, start=0, end=None, *, seed):
+        """
+        Draw a copying path conditional on the haplotype over ``[start, end)``.
+        Each draw runs the forward algorithm and a stochastic traceback.
+        Forward likelihood groups are drawn in proportion to their total
+        mass and represented by their oldest node. Members can carry
+        different alleles at missing sites.
+
+        :param h: The haplotype.
+        :param recombination: The recombination probability at each site.
+        :param mismatch: The probability of each alternative allele at each site.
+        :param int start: The first site to match.
+        :param int end: One past the last site. The default is the number of sites.
+        :param int seed: An unsigned 64-bit seed for reproducible draws.
+        :return: A :class:`tsls.SampledPath`.
+        :raises tsls.MatchImpossible: If the haplotype has zero likelihood.
+        """
+        m = self.index.ts.num_sites
+        if end is None:
+            end = m
+        k, left, right, parent, matched, ll = super().sample_path(
+            h,
+            _site_rate(recombination, m),
+            _site_rate(mismatch, m),
+            start,
+            end,
+            seed=seed,
+        )
+        return SampledPath(left[:k], right[:k], parent[:k], matched, start, end, ll)
 
     def forward_matrix(self, h, recombination, mismatch):
         """

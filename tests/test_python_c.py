@@ -707,7 +707,7 @@ class TestHmm:
         assert list(result[3][: result[0]]) == [0]
         assert list(result[4]) == NODE_HAPLOTYPES[0]
 
-    @pytest.mark.parametrize("method", ["viterbi", "viterbi_matrix"])
+    @pytest.mark.parametrize("method", ["viterbi", "viterbi_matrix", "sample_path"])
     @pytest.mark.parametrize(
         ("seed", "error"),
         [(-1, OverflowError), (2**64, OverflowError), (1.5, TypeError)],
@@ -716,6 +716,30 @@ class TestHmm:
         hmm = _tsls.Hmm(example_index())
         with pytest.raises(error):
             getattr(hmm, method)([0] * NUM_SITES, RATE, RATE, 0, NUM_SITES, seed=seed)
+
+    def test_sample_path_errors_and_reuse(self):
+        hmm = _tsls.Hmm(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        for seed in [{}, {"seed": None}]:
+            with pytest.raises(TypeError, match="seed"):
+                hmm.sample_path(h, RATE, RATE, 0, NUM_SITES, **seed)
+        for start, end in [(0, 0), (-1, 2), (0, NUM_SITES + 1)]:
+            with pytest.raises(ValueError):
+                hmm.sample_path(h, RATE, RATE, start, end, seed=0)
+        for bad in [-0.1, 1.1, np.nan, np.inf]:
+            with pytest.raises(ValueError):
+                hmm.sample_path(h, np.full(NUM_SITES, bad), RATE, 0, NUM_SITES, seed=0)
+        with pytest.raises(ValueError):
+            hmm.sample_path(
+                haplotype([100] * NUM_SITES), RATE, RATE, 0, NUM_SITES, seed=1
+            )
+        args = (h, RATE, RATE, 0, NUM_SITES)
+        result = hmm.sample_path(*args, seed=np.uint64(2**64 - 1))
+        assert len(result) == 6
+        assert result[0] > 0
+        assert np.isfinite(result[-1])
+        # Another algorithm can reuse the same HMM.
+        assert list(hmm.viterbi(*args)[4]) == NODE_HAPLOTYPES[0]
 
     def test_viterbi_matrix_no_sparse_min_sites(self):
         # Storing the values processes every site in full

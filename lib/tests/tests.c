@@ -1454,6 +1454,65 @@ check_allele_probabilities(fixture_t *self, const tsls_hmm_params_t *params,
     free(norm);
 }
 
+/* Compare both the reported path and the small amount of information
+ * kept for each backward decision with the uncompressed forward values. */
+static void
+check_sample_path(fixture_t *self, const tsls_hmm_params_t *params,
+    const tsls_allele_t *h, const double *F, const double *c)
+{
+    const reference_t *ref = &self->reference;
+    tsls_hmm_t *hmm = &self->hmm[HMM_DEFAULT];
+    const tsk_size_t m = ref->num_sites, N = ref->num_nodes;
+    double left[MAX_TEST_SITES], right[MAX_TEST_SITES], ll, expected = 0;
+    tsk_id_t parent[MAX_TEST_SITES];
+    tsls_allele_t match[MAX_TEST_SITES];
+    size_t length, k;
+    int ret;
+
+    CU_ASSERT_FATAL(m > 0 && m <= MAX_TEST_SITES);
+    ret = tsls_hmm_sample_path(
+        hmm, params, 0, (tsk_id_t) m, h, match, &length, left, right, parent, &ll);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    CU_ASSERT_FATAL(length > 0 && length <= m);
+    CU_ASSERT_EQUAL(left[length - 1], 0);
+    CU_ASSERT_EQUAL(right[0], ref->sequence_length);
+    k = length - 1;
+    for (tsk_size_t j = 0; j < m; j++) {
+        if (ref->position[j] >= right[k]) {
+            CU_ASSERT_FATAL(k > 0);
+            CU_ASSERT_EQUAL(right[k], left[k - 1]);
+            k--;
+        }
+        CU_ASSERT_FATAL(parent[k] >= 0 && (tsk_size_t) parent[k] < N);
+        CU_ASSERT(ref->present[j * N + (tsk_size_t) parent[k]]);
+        CU_ASSERT_EQUAL(match[j], ref->allele[j * N + (tsk_size_t) parent[k]]);
+        expected += log(c[j]);
+        if (j > 0) {
+            const tsls_sample_site_t *sample = &hmm->sample_sites[j];
+            const double *f = F + (j - 1) * N;
+            double total = 0, left_mass = 0;
+            for (tsk_size_t u = 0; u < N; u++) {
+                total += f[u];
+                if (!ref->continuous[j * N + u]) {
+                    left_mass += f[u];
+                }
+            }
+            CU_ASSERT(is_close(sample->p_left, left_mass / total));
+            CU_ASSERT(is_close(sample->recombination_term,
+                params->recombination_rate[j] / reference_num_nodes(ref, j) * total));
+            if (sample->left_node != TSK_NULL) {
+                CU_ASSERT(!ref->continuous[j * N + (tsk_size_t) sample->left_node]);
+                CU_ASSERT(is_close(sample->left_value, f[sample->left_node]));
+            }
+            if (sample->stay_node != TSK_NULL) {
+                CU_ASSERT(ref->continuous[j * N + (tsk_size_t) sample->stay_node]);
+                CU_ASSERT(is_close(sample->stay_value, f[sample->stay_node]));
+            }
+        }
+    }
+    CU_ASSERT_DOUBLE_EQUAL(ll, expected, 1e-9);
+}
+
 /* Run the forward and backward algorithms and check the matrices against
  * the reference implementation, and the allele probabilities against the
  * reference matrices. */
@@ -1483,6 +1542,7 @@ check_forward_backward(
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     reference_forward(&self->reference, params, h, F, c);
     reference_backward(&self->reference, params, h, c, B);
+    check_sample_path(self, params, h, F, c);
     for (j = 0; j < m; j++) {
         CU_ASSERT(is_close(fm.normalisation_factor[j], c[j]));
         CU_ASSERT_EQUAL(bm.normalisation_factor[j], fm.normalisation_factor[j]);

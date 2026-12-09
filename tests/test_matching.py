@@ -2973,3 +2973,135 @@ def test_seeded_repeatability(method, options):
         assert_matches_equal(
             run(*args, seed=seed, prune_threshold=1e-3, **options), expected
         )
+
+
+@pytest.mark.parametrize("model", ["all_nodes", "tree_nodes"])
+def test_posterior_draws(model):
+    # Both nodes have a distinct allele at every site, so every forward
+    # group is a singleton. Replay *every* decision, including the invisible
+    # recombinations that draw the current node again.
+    ts = leaves_ts([[1] * 7])
+    hmm = tsls.Hmm(tsls.Index(ts), model=model)
+    h = np.array([1, 0, -1, 1, 0, 0, 1], dtype=np.int8)
+    rho = np.array([0.13, 0, 0.72, 1, 0.002, 0.999, 0.03])
+    mu = np.linspace(0.1, 0.3, len(h))
+    A, present, cont = reference.node_states(ts)
+    n, forced = reference.model_arguments(present, model)
+    args = (A, present, cont, h, rho, mu, 2, n)
+    F, c = reference.forward(*args, forced=forced)
+    B = reference.backward(*args, c, forced=forced)
+    prob = [None] + [
+        reference.posterior_transition(
+            F[j - 1], cont[j], rho[j], reference.site_num_nodes(n, j), forced=forced
+        )[2]
+        for j in range(1, len(h))
+    ]
+    counts = np.zeros_like(F)
+    for seed in range(2000):
+        sample = hmm.sample_path(h, rho, mu, seed=seed)
+        assert isinstance(sample, tsls.SampledPath)
+        assert sample.log_likelihood == pytest.approx(np.log(c).sum())
+        path = path_by_site(ts, sample.left, sample.right, sample.parent)
+        expected = np.empty_like(path)
+        v = int(reference.draw_uniform(seed, len(h) - 1, 3) >= F[-1, 0])
+        for j in reversed(range(len(h))):
+            expected[j] = v
+            if j and reference.draw_uniform(seed, j, 4) < prob[j][v]:
+                v = int(reference.draw_uniform(seed, j, 2) >= F[j - 1, 0])
+        np.testing.assert_array_equal(path, expected)
+        counts[np.arange(len(h)), path] += 1
+    np.testing.assert_allclose(counts / 2000, F * B, atol=0.035)
+
+
+@pytest.mark.parametrize("model", ["all_nodes", "tree_nodes"])
+def test_posterior_windows_and_leavers(example, model):
+    ts, A, present, continuous = example
+    hmm = tsls.Hmm(tsls.Index(ts, alleles=ALLELES), model=model)
+    h = A[:, 0].copy()
+    h[::3] = -1
+    m = len(h)
+    rho = np.linspace(0.2, 1, m)
+    mu = np.full(m, 0.03)
+    for start, end in [(0, m), (1, m - 1), (m - 1, m)]:
+        window = slice(start, end)
+        cont = continuous[window].copy()
+        cont[0] = present[start]
+        n, forced = reference.model_arguments(present[window], model)
+        args = (
+            A[window],
+            present[window],
+            cont,
+            h[window],
+            rho[window],
+            mu[window],
+            len(ALLELES),
+            n,
+        )
+        F, c = reference.forward(*args, forced=forced)
+        B = reference.backward(*args, c, forced=forced)
+        mismatch = np.zeros(end - start)
+        probs = [None] + [
+            reference.posterior_transition(
+                F[t - 1],
+                cont[t],
+                rho[start + t],
+                reference.site_num_nodes(n, t),
+                forced=forced,
+            )
+            for t in range(1, end - start)
+        ]
+        for seed in range(350):
+            result = hmm.sample_path(h, rho, mu, start, end, seed=seed)
+            assert (result.start, result.end) == (start, end)
+            assert result.log_likelihood == pytest.approx(np.log(c).sum(), abs=1e-12)
+            path = path_by_site(ts, result.left, result.right, result.parent, start, end)
+            idx = np.arange(start, end)
+            assert np.all(present[idx, path])
+            np.testing.assert_array_equal(result.matched_haplotype[window], A[idx, path])
+            assert np.all(result.matched_haplotype[:start] == -1)
+            assert np.all(result.matched_haplotype[end:] == -1)
+            mismatch += (h[window] != -1) & (A[idx, path] != h[window])
+            for t in range(1, end - start):
+                j = start + t
+                _, p_left, recombine = probs[t]
+                u, v = path[t - 1 : t + 1]
+                if reference.draw_uniform(seed, j, 4) >= recombine[v]:
+                    assert u == v
+                    assert cont[t, v]
+                else:
+                    assert bool(not cont[t, u]) == (
+                        reference.draw_uniform(seed, j, 5) < p_left
+                    )
+            if seed == 0:
+                repeat = hmm.sample_path(h, rho, mu, start, end, seed=0)
+                np.testing.assert_array_equal(repeat.left, result.left)
+                np.testing.assert_array_equal(repeat.parent, result.parent)
+        mismatches = (h[window, None] != -1) & (A[window] != h[window, None])
+        np.testing.assert_allclose(
+            mismatch / 350, (F * B * mismatches).sum(axis=1), atol=0.08
+        )
+
+
+@pytest.mark.parametrize("model", ["all_nodes", "tree_nodes"])
+def test_posterior_group_mass(model):
+    # Three of the four nodes form one connected group with the root.
+    ts = leaves_ts([[0], [0], [1]])
+    hmm = tsls.Hmm(tsls.Index(ts), model=model)
+    parents = [hmm.sample_path([0], 0, 0.25, seed=i).parent[0] for i in range(1500)]
+    np.testing.assert_allclose(np.bincount(parents) / 1500, [0.9, 0, 0, 0.1], atol=0.025)
+
+
+def test_posterior_zero_recombination():
+    ts = leaves_ts([[1] * 6])
+    hmm = tsls.Hmm(tsls.Index(ts))
+    for seed in range(100):
+        path = hmm.sample_path([1] * 6, 0, 1e-15, seed=seed)
+        assert list(path.parent) == [1]
+
+
+def test_posterior_impossible_emissions():
+    hmm = tsls.Hmm(tsls.Index(leaves_ts([[1, 1]])))
+    # Without a switch or a mismatch, neither node can emit this query.
+    with pytest.raises(tsls.MatchImpossible):
+        hmm.sample_path([0, 1], 0, 0, seed=42)
+    np.testing.assert_array_equal(hmm.sample_path([1, 1], 0, 0, seed=42).parent, [1])

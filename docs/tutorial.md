@@ -266,3 +266,14 @@ path is reproducible regardless of which worker handles the haplotype.
 Changing the method or settings can give a different path for the same
 seed. Inspect `left_min` and `left_max` to see where each breakpoint of
 that path can move.
+
+## Drawing posterior copying paths
+
+For a draw conditional on all the observed alleles, use the same rates
+with `sample_path` and supply a seed. The path's log likelihood field
+gives the forward likelihood of the observed haplotype on the log scale.
+
+```{code-cell}
+draw = tsls.Hmm(index).sample_path(haplotypes[0], 1e-3, 1e-3, seed=42)
+print(draw.parent[::-1], draw.log_likelihood)
+```
