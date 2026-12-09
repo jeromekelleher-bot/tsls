@@ -2510,6 +2510,12 @@ tsls_hmm_process_site_viterbi_sparse(
         || self->match_cost[site] != 0) {
         goto out;
     }
+    if (L[best_node].value == INFINITY) {
+        /* The best node has left the tree and entered it again since the
+         * last site (see tsls_hmm_insert_edge), so it is no longer the
+         * best: another node is, which the dense site finds */
+        goto out;
+    }
     if (state != TSLS_MISSING_DATA) {
         num_segments = tsls_hmm_site_segments(self, site);
         if (tsls_hmm_segment_allele(self, num_segments, preorder[best_node]) != state) {
