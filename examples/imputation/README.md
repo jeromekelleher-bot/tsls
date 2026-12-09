@@ -124,10 +124,8 @@ the tree rather than a compressed list. They are tested against the
 matrices and against `decode` on simulations (`tests/test_sweep.py`).
 
 `tsls.Hmm.allele_probabilities` is the same two passes in C
-(`lib/hmm.c`), with one difference: it finds the mutations above a
-mutation by walking up the tree, and does not read the parents of the
-mutations from the tables. It gives the probabilities of `sweep.py` to
-3 × 10⁻¹³ on this dataset, and the same normalisation factors.
+(`lib/hmm.c`). It gives the probabilities of `sweep.py` to 3 × 10⁻¹³ on
+this dataset, and the same normalisation factors.
 
 ### Rates
 

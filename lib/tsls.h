@@ -130,9 +130,14 @@ typedef struct {
     tsls_allele_t *ancestral_state;
     /* The mutations at site j, in tskit order, are entries
      * site_mutations_offset[j] to site_mutations_offset[j + 1] of the
-     * mutation_node and mutation_derived_state arrays */
+     * mutation_node, mutation_parent and mutation_derived_state arrays.
+     * The parent of a mutation is the entry of the mutation that it
+     * replaces, or TSK_NULL if it replaces the ancestral state: tskit
+     * checks the parents of the mutation table when it builds the tree
+     * sequence. */
     tsk_size_t *site_mutations_offset;
     tsk_id_t *mutation_node;
+    tsk_id_t *mutation_parent;
     tsls_allele_t *mutation_derived_state;
     /* Entry j is edge edge_insertion_order[j] (edge_removal_order[j]) of
      * the edge table, so that the ranges of a tsk_tree_position_t index

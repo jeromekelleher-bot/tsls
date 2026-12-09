@@ -514,6 +514,7 @@ tsls_index_encode_alleles(
             }
             assert(mutation->id == (tsk_id_t) (self->site_mutations_offset[j] + k));
             self->mutation_node[mutation->id] = mutation->node;
+            self->mutation_parent[mutation->id] = mutation->parent;
             self->mutation_derived_state[mutation->id] = (tsls_allele_t) code;
         }
         /* With the numbering from the tree sequence, a site always has at
@@ -597,6 +598,7 @@ tsls_index_init(tsls_index_t *self, const tsk_treeseq_t *tree_sequence,
     self->site_mutations_offset
         = malloc((self->num_sites + 1) * sizeof(*self->site_mutations_offset));
     self->mutation_node = malloc((num_mutations + 1) * sizeof(*self->mutation_node));
+    self->mutation_parent = malloc((num_mutations + 1) * sizeof(*self->mutation_parent));
     self->mutation_derived_state
         = malloc((num_mutations + 1) * sizeof(*self->mutation_derived_state));
     self->insertion_edges
@@ -605,8 +607,8 @@ tsls_index_init(tsls_index_t *self, const tsk_treeseq_t *tree_sequence,
         = tsls_large_alloc((self->num_edges + 1) * sizeof(*self->removal_edges));
     if (self->num_alleles == NULL || self->ancestral_state == NULL
         || self->site_mutations_offset == NULL || self->mutation_node == NULL
-        || self->mutation_derived_state == NULL || self->insertion_edges == NULL
-        || self->removal_edges == NULL) {
+        || self->mutation_parent == NULL || self->mutation_derived_state == NULL
+        || self->insertion_edges == NULL || self->removal_edges == NULL) {
         ret = TSLS_ERR_NO_MEMORY;
         goto out;
     }
@@ -626,6 +628,7 @@ tsls_index_free(tsls_index_t *self)
     tsls_safe_free(self->ancestral_state);
     tsls_safe_free(self->site_mutations_offset);
     tsls_safe_free(self->mutation_node);
+    tsls_safe_free(self->mutation_parent);
     tsls_safe_free(self->mutation_derived_state);
     tsls_large_free_array(self->insertion_edges, self->num_edges);
     tsls_large_free_array(self->removal_edges, self->num_edges);
@@ -3064,9 +3067,6 @@ typedef struct {
     /* The node's allele at allele_site */
     tsk_id_t allele_site;
     tsls_allele_t allele;
-    /* The last site at which the sums below the node were added to the
-     * probability of its allele */
-    tsk_id_t summed_site;
     /* The last change of tree at which the node was left with no edges */
     uint32_t isolated_at;
     /* The number of children not yet added to the node's sums */
@@ -3267,7 +3267,6 @@ tsls_sweep_enter(tsls_sweep_t *self, tsk_id_t u)
     value->node = u;
     value->snap_key = TSK_NULL;
     value->allele_site = TSK_NULL;
-    value->summed_site = TSK_NULL;
     value->isolated_at = 0;
     self->num_tree++;
     return s;
@@ -3819,9 +3818,9 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
     double num_alleles, match, a, shift, scale, emission, forward, backward, SF, below;
     double ancestral;
     tsk_size_t m;
-    tsk_id_t site, j;
+    tsk_id_t site, j, parent;
     tsls_allele_t allele;
-    int32_t s, v;
+    int32_t s;
     bool valid, rebuild;
 
     tsk_tree_position_init(&tp, hmm->tree_sequence, 0);
@@ -3911,33 +3910,28 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
             }
             scale = self->frame_P[site] * self->P;
             SF = self->frame_S[site];
-            /* The nodes below a node with a mutation have its allele,
-             * apart from those below the nodes with mutations under it:
-             * what is below a node is taken from the allele of the
-             * nearest node above it with a mutation, or from the
-             * ancestral state. */
-            tsls_sweep_mark_mutations(self, site);
+            /* The nodes below a mutation have its allele, apart from
+             * those below the mutations under it: what is below a
+             * mutation is taken from the allele of its parent, or from
+             * the ancestral state if it has none. A mutation whose node
+             * is in the tree has a parent whose node is. */
             ancestral = scale
                         * (self->total_fg + self->S * self->total_f + SF * self->total_g
                             + SF * self->S * self->num_tree);
             for (m = index->site_mutations_offset[site];
                 m < index->site_mutations_offset[site + 1]; m++) {
                 s = self->slot[index->mutation_node[m]];
-                if (s != -1 && value[s].summed_site != site) {
-                    value[s].summed_site = site;
+                if (s != -1) {
                     sums = tree[s].sums;
                     below = scale
                             * (sums[SUM_FG] + self->S * sums[SUM_F] + SF * sums[SUM_G]
                                 + SF * self->S * sums[SUM_N]);
-                    row[value[s].allele] += below;
-                    v = tree[s].parent;
-                    while (v != -1 && value[v].allele_site != site) {
-                        v = tree[v].parent;
-                    }
-                    if (v == -1) {
+                    row[index->mutation_derived_state[m]] += below;
+                    parent = index->mutation_parent[m];
+                    if (parent == TSK_NULL) {
                         ancestral -= below;
                     } else {
-                        row[value[v].allele] -= below;
+                        row[index->mutation_derived_state[parent]] -= below;
                     }
                 }
             }
