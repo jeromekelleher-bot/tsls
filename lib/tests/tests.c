@@ -2125,6 +2125,87 @@ build_transitions_ts(tsk_treeseq_t *ts)
         position, sizeof(mutations) / sizeof(*mutations), mutations);
 }
 
+/* The best node of a site can leave the tree and enter it again before the
+ * next site, when a tree between them has no sites. It can then only be
+ * reached by a switch, so it is no longer the best, which a sparse site
+ * would otherwise take it to be. Node 3 is in the first and last trees and
+ * not in the middle one: its children 0 and 1 are those of node 4 there.
+ * Node 5 is the root, with the other child 2, in every tree. */
+static void
+test_best_node_returns(void)
+{
+    const double time[] = { 0, 0, 0, 1, 1.5, 2 };
+    const edge_spec_t edges[] = {
+        { 0, 4, 3, 0 },
+        { 0, 4, 3, 1 },
+        { 8, 12, 3, 0 },
+        { 8, 12, 3, 1 },
+        { 4, 8, 4, 0 },
+        { 4, 8, 4, 1 },
+        { 0, 4, 5, 3 },
+        { 8, 12, 5, 3 },
+        { 4, 8, 5, 4 },
+        { 0, 12, 5, 2 },
+    };
+    /* Two sites in the first tree and two in the last */
+    const double position[] = { 1, 3, 9, 11 };
+    /* Nodes 1 and 3 have the same alleles in the first tree, and differ at
+     * the first site of the last tree. The other nodes differ from node 3
+     * at two sites or more. */
+    const mutation_spec_t mutations[] = {
+        { 0, 3, "C" },
+        { 1, 0, "G" },
+        { 2, 1, "G" },
+        { 3, 3, "C" },
+        { 3, 0, "T" },
+    };
+    /* The haplotype of node 3 */
+    const tsls_allele_t h_3[] = { 1, 0, 0, 1 };
+    double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
+    tsls_allele_t h[MAX_TEST_SITES];
+    viterbi_result_t result;
+    fixture_t fixture;
+    uint64_t rng = 1;
+    int j;
+
+    build_ts(&fixture.ts, 12, 6, time, sizeof(edges) / sizeof(*edges), edges, 4,
+        position, sizeof(mutations) / sizeof(*mutations), mutations);
+    fixture_init(&fixture);
+    CU_ASSERT_EQUAL_FATAL(tsk_treeseq_get_num_trees(&fixture.ts), 3);
+
+    /* A switch costs more than a mismatch, so node 1 is copied throughout,
+     * with a mismatch at the first site of the last tree */
+    constant_rates(4, 0.05, 0.02, rho_values, mu_values);
+    check_viterbi(&fixture, &params, h_3);
+    for (j = 0; j < NUM_HMMS; j++) {
+        run_viterbi(&fixture.hmm[j], &params, 0, 4, h_3, &result);
+        CU_ASSERT_EQUAL_FATAL(result.path_length, 1);
+        CU_ASSERT_EQUAL(result.parent[0], 1);
+    }
+
+    /* A switch costs less than a mismatch, so node 3 is copied in the last
+     * tree, after a switch from it or from node 1 */
+    constant_rates(4, 0.5, 0.01, rho_values, mu_values);
+    check_viterbi(&fixture, &params, h_3);
+    for (j = 0; j < NUM_HMMS; j++) {
+        run_viterbi(&fixture.hmm[j], &params, 0, 4, h_3, &result);
+        CU_ASSERT_EQUAL_FATAL(result.path_length, 2);
+        CU_ASSERT_EQUAL(result.parent[0], 3);
+        CU_ASSERT_EQUAL(result.left[0], 9);
+        CU_ASSERT(result.parent[1] == 1 || result.parent[1] == 3);
+    }
+
+    for (j = 0; j < 20; j++) {
+        make_query(&fixture, &rng, h);
+        constant_rates(4, 0.05, 0.02, rho_values, mu_values);
+        check_viterbi(&fixture, &params, h);
+        constant_rates(4, 0.5, 0.01, rho_values, mu_values);
+        check_viterbi(&fixture, &params, h);
+    }
+    fixture_free(&fixture);
+}
+
 /* The number of nodes in the tree at each site counts the nodes with a
  * parent or a child there, and no others. */
 static void
@@ -3169,6 +3250,7 @@ main(int argc, char **argv)
         { "test_bad_arguments", test_bad_arguments },
         { "test_match_impossible", test_match_impossible },
         { "test_tree_transitions", test_tree_transitions },
+        { "test_best_node_returns", test_best_node_returns },
         { "test_breakpoint_ranges", test_breakpoint_ranges },
         { "test_walk_caches", test_walk_caches },
         { "test_sparse_sites", test_sparse_sites },

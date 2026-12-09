@@ -513,6 +513,34 @@ class TestViterbiPaths:
         assert list(match.left) == [9, 0]
         np.testing.assert_array_equal(match.matched_haplotype, h)
 
+    @pytest.mark.parametrize("sparse_min_sites", [None, 1, 2, 3, FULL])
+    @pytest.mark.parametrize(("rho", "mu"), [(0.05, 0.02), (0.5, 0.01)])
+    def test_best_node_leaves_and_returns(self, sparse_min_sites, rho, mu):
+        # Node 3 has the haplotype, and is the best node at the second
+        # site. It is not in the middle tree, which has no sites, so it is
+        # reached by a switch at the third site and is not the best there,
+        # whether or not the site is processed sparsely: the two sites of
+        # the last tree can be when sparse_min_sites is at most 2.
+        ts = gap_ts()
+        A, present, continuous = reference.node_states(ts, ALLELES)
+        m = ts.num_sites
+        am = make_matcher(ts)
+        h = A[:, 3]
+        args = (A, present, continuous, h, np.full(m, rho), np.full(m, mu))
+        args = (*args, len(ALLELES), ts.num_nodes)
+        optimum = reference.viterbi_log_likelihood(*args)
+        match = am.viterbi(h, rho, mu, sparse_min_sites=sparse_min_sites)
+        path = path_by_site(ts, match.left, match.right, match.parent)
+        value = reference.path_log_likelihood(*args, path)
+        assert value == pytest.approx(optimum, rel=1e-9)
+        if rho < 0.1:
+            # A switch costs more than the mismatch of node 1
+            assert list(path) == [1, 1, 1, 1]
+        else:
+            assert list(path[2:]) == [3, 3]
+            assert list(match.left) == [9, 0]
+        check_breakpoint_ranges(ts, match, args)
+
     @pytest.mark.parametrize("name", list(EXAMPLES))
     def test_exact_copy(self, name):
         # Each node that is in every tree and has a unique haplotype is
