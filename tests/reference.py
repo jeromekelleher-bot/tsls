@@ -11,6 +11,12 @@ otherwise reaching it again requires a recombination. Nodes entering the
 tree have probability zero, and so can only be reached by recombination.
 Recombination redistributes the total over all states at the previous site,
 including nodes that are no longer in the tree.
+
+There are three models (see model_arguments), which differ in two ways. A
+recombination chooses among n nodes: every node of the tree sequence, or
+the nodes in the tree at the site, a number that changes from site to site.
+And a node that is not in every tree between two sites either keeps only
+the part of its probability that recombines, or must recombine (forced).
 """
 
 import numpy as np
@@ -62,6 +68,38 @@ def node_states(ts, alleles=None):
     return A, present, continuous
 
 
+MODELS = ["all_nodes", "tree_nodes", "conserving"]
+
+
+def model_arguments(present, model):
+    """
+    Return the (n, forced) tuple of arguments that give the specified model
+    of tsls: the number of nodes that a recombination chooses among (a
+    number for every site, or an array of the number at each site), and
+    whether a node that is not in every tree between two sites must
+    recombine.
+    """
+    if model == "all_nodes":
+        return present.shape[1], False
+    num_tree_nodes = np.sum(present, axis=1)
+    if model == "tree_nodes":
+        return num_tree_nodes, False
+    if model == "conserving":
+        return num_tree_nodes, True
+    raise ValueError(f"Unknown model {model}")
+
+
+def site_num_nodes(n, j):
+    """
+    Return the number of nodes that a recombination chooses among at site
+    j, from a number for every site or an array of the number at each site.
+    A site with no nodes in the tree has no states, so the number is not
+    used there, and is 1 so that nothing is divided by zero.
+    """
+    n = np.asarray(n)
+    return max(n if n.ndim == 0 else n[j], 1)
+
+
 def site_num_alleles(num_alleles, j):
     """
     Return the number of alleles at site j, from a number for every site or
@@ -76,20 +114,24 @@ def emission(A_site, h_site, mu, num_alleles):
     return np.where(match, 1 - (num_alleles - 1) * mu, mu)
 
 
-def forward(A, present, continuous, h, rho, mu, num_alleles, n):
+def forward(A, present, continuous, h, rho, mu, num_alleles, n, *, forced=False):
     """
     Return the (F, c) tuple of normalised forward probabilities and
     normalisation factors. We start from the uniform distribution over the
     n nodes, of which the nodes not in the tree at the first site are lost.
+    If forced is true, the nodes that are not in every tree up to a site
+    recombine with all of their probability, and not just rho of it.
     """
     m, N = A.shape
     F = np.zeros((m, N))
     c = np.zeros(m)
-    f = present[0] / n
+    f = present[0] / site_num_nodes(n, 0)
     for j in range(m):
         total = np.sum(f)
+        left = np.sum(np.where(continuous[j], 0, f)) if forced else 0
         f = np.where(continuous[j], f, 0)
-        f = (f * (1 - rho[j]) + rho[j] / n * total) * emission(
+        recombining = rho[j] * total + (1 - rho[j]) * left
+        f = (f * (1 - rho[j]) + recombining / site_num_nodes(n, j)) * emission(
             A[j], h[j], mu[j], site_num_alleles(num_alleles, j)
         )
         f = np.where(present[j], f, 0)
@@ -99,7 +141,7 @@ def forward(A, present, continuous, h, rho, mu, num_alleles, n):
     return F, c
 
 
-def backward(A, present, continuous, h, rho, mu, num_alleles, n, c):
+def backward(A, present, continuous, h, rho, mu, num_alleles, n, c, *, forced=False):
     """
     Return the backward probabilities, scaled by the forward normalisation
     factors c.
@@ -110,8 +152,10 @@ def backward(A, present, continuous, h, rho, mu, num_alleles, n, c):
     total = 0
     for j in range(m - 1, -1, -1):
         if j < m - 1:
-            b = np.where(continuous[j + 1], b, 0)
-            b = ((1 - rho[j + 1]) * b + rho[j + 1] * total / n) / c[j + 1]
+            recombined = total / site_num_nodes(n, j + 1)
+            # (1 - rho) x + rho * recombined is recombined when x is
+            b = np.where(continuous[j + 1], b, recombined if forced else 0)
+            b = ((1 - rho[j + 1]) * b + rho[j + 1] * recombined) / c[j + 1]
             b = np.where(present[j], b, 0)
         B[j] = b
         b = np.where(
@@ -123,20 +167,26 @@ def backward(A, present, continuous, h, rho, mu, num_alleles, n, c):
     return B
 
 
-def viterbi_matrix(A, present, continuous, h, rho, mu, num_alleles, n):
+def viterbi_matrix(A, present, continuous, h, rho, mu, num_alleles, n, *, forced=False):
     """
     Return the (V, c) tuple of Viterbi values normalised by the maximum at
     each site, and the maximum values c, where staying on a node has
     probability (1 - rho + rho / n) and switching to a given node has
-    probability rho / n.
+    probability rho / n. If forced is true, switching from a node that is
+    not in every tree up to the site has probability 1 / n.
     """
     m, N = A.shape
     V = np.zeros((m, N))
     c = np.zeros(m)
     v = present[0].astype(float)
     for j in range(m):
+        n_j = site_num_nodes(n, j)
+        # The best value at the last site is 1
+        switch = rho[j] / n_j
+        if forced:
+            switch = max(switch, np.max(np.where(continuous[j], 0, v)) / n_j)
         v = np.where(continuous[j], v, 0)
-        v = np.maximum(v * (1 - rho[j] + rho[j] / n), rho[j] / n)
+        v = np.maximum(v * (1 - rho[j] + rho[j] / n_j), switch)
         v = np.where(
             present[j],
             v * emission(A[j], h[j], mu[j], site_num_alleles(num_alleles, j)),
@@ -148,15 +198,21 @@ def viterbi_matrix(A, present, continuous, h, rho, mu, num_alleles, n):
     return V, c
 
 
-def viterbi_log_likelihood(A, present, continuous, h, rho, mu, num_alleles, n):
+def viterbi_log_likelihood(
+    A, present, continuous, h, rho, mu, num_alleles, n, *, forced=False
+):
     """
     Return the log likelihood of the most likely path.
     """
-    _, c = viterbi_matrix(A, present, continuous, h, rho, mu, num_alleles, n)
+    _, c = viterbi_matrix(
+        A, present, continuous, h, rho, mu, num_alleles, n, forced=forced
+    )
     return np.sum(np.log(c))
 
 
-def path_log_likelihood(A, present, continuous, h, rho, mu, num_alleles, n, path):
+def path_log_likelihood(
+    A, present, continuous, h, rho, mu, num_alleles, n, path, *, forced=False
+):
     """
     Return the log likelihood of the specified path (the node copied at
     each site) under the same model as viterbi_log_likelihood. Copying the
@@ -166,17 +222,33 @@ def path_log_likelihood(A, present, continuous, h, rho, mu, num_alleles, n, path
     log_likelihood = 0
     for j, u in enumerate(path):
         assert present[j, u]
+        n_j = site_num_nodes(n, j)
         if j == 0 or (path[j - 1] == u and continuous[j, u]):
-            p_t = 1 - rho[j] + rho[j] / n
+            p_t = 1 - rho[j] + rho[j] / n_j
+        elif forced and not continuous[j, path[j - 1]]:
+            p_t = 1 / n_j
         else:
-            p_t = rho[j] / n
+            p_t = rho[j] / n_j
         e = emission(A[j, u], h[j], mu[j], site_num_alleles(num_alleles, j))
         log_likelihood += np.log(p_t * e)
     return log_likelihood
 
 
 def breakpoint_range(
-    A, present, continuous, h, rho, mu, num_alleles, n, path, first, site, last
+    A,
+    present,
+    continuous,
+    h,
+    rho,
+    mu,
+    num_alleles,
+    n,
+    path,
+    first,
+    site,
+    last,
+    *,
+    forced=False,
 ):
     """
     Return the (first, last) tuple of the sites that a breakpoint of the
@@ -202,10 +274,11 @@ def breakpoint_range(
         inside = sites[(sites != first) & (sites != j)]
         if not np.all(continuous[inside, moved[inside]]):
             return -np.inf
-        value = path_log_likelihood(*args, moved)
+        value = path_log_likelihood(*args, moved, forced=forced)
         if u == v and continuous[j, u]:
             # The switch at j was counted as staying
-            value += np.log(rho[j] / n) - np.log(1 - rho[j] + rho[j] / n)
+            n_j = site_num_nodes(n, j)
+            value += np.log(rho[j] / n_j) - np.log(1 - rho[j] + rho[j] / n_j)
         return value
 
     value = log_likelihood(site)
