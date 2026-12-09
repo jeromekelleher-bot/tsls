@@ -467,6 +467,34 @@ class TestViterbiPaths:
             assert list(match.right) == [ts.sequence_length]
             np.testing.assert_array_equal(match.matched_haplotype, h)
 
+    def test_threads(self):
+        # Each worker reuses its own Hmm and all workers share one Index.
+        leaves = [[1, 0, 0], [0, 1, 0], [0, 0, 0]]
+        index = tsls.Index(leaves_ts(leaves), alleles=["0", "1"])
+        # The root and leaf 3 have the same haplotype. No node has 1 at site 2.
+        cases = [
+            (leaves[0], (1,)),
+            (leaves[1], (2,)),
+            (leaves[2], (0, 3)),
+            ([0, 0, 1], ()),
+        ]
+
+        def run(offset):
+            hmm = tsls.Hmm(index)
+            for j in range(200):
+                haplotype, parents = cases[(j + offset) % len(cases)]
+                if parents:
+                    match = hmm.viterbi(haplotype, recombination=0.01, mismatch=0)
+                    np.testing.assert_array_equal(match.matched_haplotype, haplotype)
+                    assert len(match.parent) == 1
+                    assert match.parent[0] in parents
+                else:
+                    with pytest.raises(tsls.MatchImpossible):
+                        hmm.viterbi(haplotype, recombination=0.01, mismatch=0)
+
+        with concurrent.futures.ThreadPoolExecutor(4) as executor:
+            list(executor.map(run, range(8)))
+
     def test_two_tree_recombinant(self):
         # Copy node 4 (only in the left tree) then node 7 (only in the right)
         ts = two_tree_ts()
