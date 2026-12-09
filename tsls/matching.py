@@ -521,6 +521,7 @@ class Hmm(_tsls.Hmm):
         *,
         prune_threshold=None,
         sparse_min_sites=None,
+        seed=None,
     ):
         """
         Run the Viterbi algorithm on a haplotype over the sites
@@ -547,12 +548,15 @@ class Hmm(_tsls.Hmm):
             numbered. A tree is numbered if it has at least this many
             sites to match, so 1 numbers every tree, and a number larger
             than the number of sites numbers none. The default is 16.
+        :param int seed: An optional unsigned 64-bit seed. At the right end
+            and at each switch, choose uniformly among connected groups
+            of tied nodes and report the oldest node of the chosen group.
         :return: The :class:`tsls.ViterbiMatch`.
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
         """
         if end is None:
             end = self.index.ts.num_sites
-        options = {}
+        options = {"seed": seed}
         if prune_threshold is not None:
             options["prune_threshold"] = prune_threshold
         if sparse_min_sites is not None:
@@ -576,6 +580,7 @@ class Hmm(_tsls.Hmm):
         end=None,
         *,
         prune_threshold=None,
+        seed=None,
     ):
         """
         Run the Viterbi algorithm as :meth:`viterbi` does, and also return
@@ -589,6 +594,7 @@ class Hmm(_tsls.Hmm):
         :param int end: One past the last site to match. The default is the
             number of sites.
         :param float prune_threshold: As for :meth:`viterbi`.
+        :param int seed: As for :meth:`viterbi`.
         :return: The :class:`tsls.ViterbiMatch`, whose ``matrix`` is the
             :class:`tsls.CompressedMatrix` of the values stored in the
             traceback.
@@ -596,7 +602,7 @@ class Hmm(_tsls.Hmm):
         """
         if end is None:
             end = self.index.ts.num_sites
-        options = {}
+        options = {"seed": seed}
         if prune_threshold is not None:
             options["prune_threshold"] = prune_threshold
         result = super().viterbi_matrix(

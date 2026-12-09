@@ -502,7 +502,7 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *recombinatio
     PyArrayObject *mismatch_array = NULL;
     PyArrayObject *forward_norm_array = NULL;
     const size_t num_sites = self->hmm->num_sites;
-    tsls_hmm_params_t params;
+    tsls_hmm_params_t params = { 0 };
     tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
 
@@ -580,9 +580,10 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     PyObject *ret = NULL;
     PyObject *matrix = NULL;
     static char *kwlist[] = { "haplotype", "recombination", "mismatch", "start", "end",
-        "prune_threshold", "sparse_min_sites", NULL };
+        "prune_threshold", "sparse_min_sites", "seed", NULL };
     static char *matrix_kwlist[] = { "haplotype", "recombination", "mismatch", "start",
-        "end", "prune_threshold", NULL };
+        "end", "prune_threshold", "seed", NULL };
+    PyObject *seed = Py_None;
     PyObject *haplotype = NULL;
     PyObject *recombination = NULL;
     PyObject *mismatch = NULL;
@@ -595,7 +596,7 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     PyArrayObject *match = NULL;
     PyArrayObject *left_min = NULL;
     PyArrayObject *left_max = NULL;
-    tsls_hmm_params_t params;
+    tsls_hmm_params_t params = { 0 };
     tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
     size_t num_edges;
@@ -609,15 +610,15 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     }
     params.prune_threshold = 0;
     if (with_matrix) {
-        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|d", matrix_kwlist,
+        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|d$O", matrix_kwlist,
                 &haplotype, &recombination, &mismatch, &start, &end,
-                &params.prune_threshold)) {
+                &params.prune_threshold, &seed)) {
             goto out;
         }
     } else {
-        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|di", kwlist, &haplotype,
+        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|di$O", kwlist, &haplotype,
                 &recombination, &mismatch, &start, &end, &params.prune_threshold,
-                &sparse_min_sites)) {
+                &sparse_min_sites, &seed)) {
             goto out;
         }
         /* Set for every run, so that it never carries over from the last */
@@ -626,6 +627,13 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
             handle_library_error(err);
             goto out;
         }
+    }
+    if (seed != Py_None) {
+        params.seed = PyLong_AsUnsignedLongLong(seed);
+        if (PyErr_Occurred()) {
+            goto out;
+        }
+        params.sample_ties = true;
     }
     num_sites = self->hmm->num_sites;
     haplotype_array = parse_haplotype(haplotype, self->hmm->num_sites);

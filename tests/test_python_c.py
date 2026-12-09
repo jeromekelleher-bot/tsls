@@ -707,6 +707,16 @@ class TestHmm:
         assert list(result[3][: result[0]]) == [0]
         assert list(result[4]) == NODE_HAPLOTYPES[0]
 
+    @pytest.mark.parametrize("method", ["viterbi", "viterbi_matrix"])
+    @pytest.mark.parametrize(
+        ("seed", "error"),
+        [(-1, OverflowError), (2**64, OverflowError), (1.5, TypeError)],
+    )
+    def test_bad_seed(self, method, seed, error):
+        hmm = _tsls.Hmm(example_index())
+        with pytest.raises(error):
+            getattr(hmm, method)([0] * NUM_SITES, RATE, RATE, 0, NUM_SITES, seed=seed)
+
     def test_viterbi_matrix_no_sparse_min_sites(self):
         # Storing the values processes every site in full
         hmm = _tsls.Hmm(example_index())

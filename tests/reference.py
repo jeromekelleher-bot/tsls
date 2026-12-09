@@ -71,6 +71,31 @@ def node_states(ts, alleles=None):
 MODELS = ["all_nodes", "tree_nodes", "conserving"]
 
 
+def draw(seed, site, stream, item):
+    """The unsigned 64-bit rank used by the C traceback."""
+    mask = (1 << 64) - 1
+
+    def mix(x):
+        x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & mask
+        x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & mask
+        return x ^ (x >> 31)
+
+    return mix(mix(seed ^ mix((int(site) << 32) | stream)) ^ int(item))
+
+
+def tied_groups(tree, values, present, weight=1, leaving=None):
+    """The tops of connected groups attaining the best weighted predecessor."""
+    scores = values * weight
+    tied = present & (scores == np.max(scores[present]))
+    return [
+        u
+        for u in np.flatnonzero(tied)
+        if (leaving is not None and leaving[u])
+        or tree.parent(u) == -1
+        or not tied[tree.parent(u)]
+    ]
+
+
 def model_arguments(present, model):
     """
     Return the (n, forced) tuple of arguments that give the specified model

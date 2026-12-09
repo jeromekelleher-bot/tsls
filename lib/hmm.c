@@ -166,6 +166,32 @@ tsls_large_free(void *p, size_t size)
         array = NULL;                                                                   \
     } while (0)
 
+/* Separate decisions at a site have separate streams. SplitMix64's
+ * bijective finaliser gives each item a distinct rank within a draw. */
+enum {
+    TSLS_STREAM_TIE,
+    TSLS_STREAM_LEFT,
+    TSLS_STREAM_STAY,
+    TSLS_STREAM_END,
+    TSLS_STREAM_RECOMBINE,
+    TSLS_STREAM_FROM_LEFT
+};
+
+static inline uint64_t
+tsls_mix64(uint64_t x)
+{
+    x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
+    return x ^ (x >> 31);
+}
+
+static inline uint64_t
+tsls_draw(uint64_t seed, tsk_id_t site, uint64_t stream, tsk_id_t item)
+{
+    uint64_t key = ((uint64_t) site << 32) | stream;
+    return tsls_mix64(tsls_mix64(seed ^ tsls_mix64(key)) ^ (uint64_t) item);
+}
+
 #define MODE_VITERBI  0
 #define MODE_FORWARD  1
 #define MODE_BACKWARD 2
@@ -3018,6 +3044,88 @@ tsls_hmm_same_cost(double x, double y)
            || fabs(x - y) <= TSLS_TIE_TOLERANCE * TSK_MAX(1, TSK_MIN(fabs(x), fabs(y)));
 }
 
+/* Keep the enumerable list in sync with the flag while restoring a delta.
+ * The usual traceback only needs the flag. */
+static inline void
+tsls_hmm_restore_entries(tsls_hmm_t *self, const tsls_traceback_delta_t *delta,
+    int start, int stop, tsls_node_t *tree)
+{
+    int j, pos;
+    tsk_id_t u, last;
+    if (self->params.sample_ties) {
+        for (j = start; j < stop; j++) {
+            const uint32_t node = delta->entries[j].node;
+            u = (tsk_id_t) (node & ~TSLS_DELTA_LISTED);
+            if ((node & TSLS_DELTA_LISTED) && tree[u].traceback_flag < 0) {
+                self->list_position[u] = self->num_likelihood_nodes;
+                self->likelihood_nodes[self->num_likelihood_nodes++] = u;
+            } else if (!(node & TSLS_DELTA_LISTED) && tree[u].traceback_flag > 0) {
+                pos = self->list_position[u];
+                last = self->likelihood_nodes[--self->num_likelihood_nodes];
+                self->likelihood_nodes[pos] = last;
+                self->list_position[last] = pos;
+            }
+        }
+    }
+    tsls_hmm_undo_traceback_entries(self, delta, start, stop, tree);
+}
+
+static inline double
+tsls_hmm_traceback_cost(const tsls_hmm_t *self, tsk_id_t u, tsk_id_t site)
+{
+    const tsls_likelihood_t *L = &self->likelihood[u];
+    double cost = L->value;
+    while (site > L->site) {
+        cost = TSK_MIN(cost, self->ceiling[site]);
+        site = self->ceiling_pse[site];
+    }
+    return cost;
+}
+
+/* Draw among the tops of connected groups at the right end or immediately
+ * before a switch. Both undo passes have restored the list at site, but the
+ * tree may still be to its right. Put it back afterwards for the bounds. */
+static tsk_id_t
+tsls_hmm_traceback_draw_node(tsls_hmm_t *self, tsk_tree_position_t *tp, tsk_id_t site)
+{
+    const tsk_id_t root = (tsk_id_t) self->num_nodes;
+    const bool at_end = site + 1 == self->end_site;
+    const double weight = at_end ? 0 : self->switch_cost[site + 1];
+    const double target = at_end ? self->best_cost : self->ceiling[site + 1];
+    const double x = self->sites_position[site];
+    uint64_t rank, best_rank = UINT64_MAX;
+    tsk_id_t u, a, pick = NULL_NODE;
+    int j, steps = 0;
+
+    while (x < tp->interval.left) {
+        tsls_hmm_traceback_step(self, tp, TSK_DIR_REVERSE);
+        steps++;
+    }
+    for (j = 0; j < self->num_likelihood_nodes; j++) {
+        u = self->likelihood_nodes[j];
+        if (tsls_hmm_traceback_cost(self, u, site) + weight != target) {
+            continue;
+        }
+        a = self->tree[u].parent;
+        while (a != root && self->tree[a].traceback_flag < 0) {
+            a = self->tree[a].parent;
+        }
+        if (a != root && tsls_hmm_traceback_cost(self, a, site) + weight == target) {
+            continue;
+        }
+        rank = tsls_draw(self->params.seed, site, TSLS_STREAM_TIE, u);
+        if (pick == NULL_NODE || rank < best_rank) {
+            best_rank = rank;
+            pick = u;
+        }
+    }
+    while (steps-- > 0) {
+        tsls_hmm_traceback_step(self, tp, TSK_DIR_FORWARD);
+    }
+    assert(pick != NULL_NODE);
+    return pick;
+}
+
 /* Returns the last site that the path's breakpoint at site can move to
  * without changing the path's cost (see tsls_hmm_run_traceback), given that
  * moving it to site + 1 leaves the costs of the emissions and switches the
@@ -3200,6 +3308,12 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
             tree[in[j].child].parent = in[j].parent;
         }
     }
+    if (self->params.sample_ties) {
+        for (j = 0; j < self->num_likelihood_nodes; j++) {
+            self->list_position[self->likelihood_nodes[j]] = j;
+        }
+        path_parent[0] = tsls_hmm_traceback_draw_node(self, &tp, end - 1);
+    }
     for (site = end - 1; site >= start; site--) {
         while (sites_position[site] < tp.interval.left) {
             tsls_hmm_traceback_step(self, &tp, TSK_DIR_REVERSE);
@@ -3224,12 +3338,11 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
             assert(u != virtual_root);
         }
         delta = &self->traceback[site];
-        tsls_hmm_undo_traceback_entries(
-            self, delta, delta->num_transition, delta->size, tree);
+        tsls_hmm_restore_entries(self, delta, delta->num_transition, delta->size, tree);
         assert(L[u].value >= 0);
         recombine = site > start && L[u].value >= self->ceiling[site]
                     && self->ceiling_pse[site] <= L[u].site;
-        tsls_hmm_undo_traceback_entries(self, delta, 0, delta->num_transition, tree);
+        tsls_hmm_restore_entries(self, delta, 0, delta->num_transition, tree);
         v = NULL_NODE;
         forced = false;
         if (recombine) {
@@ -3238,7 +3351,9 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
             v = self->forced_source[site];
             forced = v != NULL_NODE;
             if (!forced) {
-                v = self->max_likelihood_node[site - 1];
+                v = self->params.sample_ties
+                        ? tsls_hmm_traceback_draw_node(self, &tp, site - 1)
+                        : self->max_likelihood_node[site - 1];
             }
             assert(v != NULL_NODE);
             left_allele = tsls_hmm_traceback_allele(tree, v);

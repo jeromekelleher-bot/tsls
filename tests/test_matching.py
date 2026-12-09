@@ -447,7 +447,8 @@ class TestNumTreeNodes:
 @pytest.mark.parametrize("rate", RATES)
 @pytest.mark.parametrize(("rho", "mu"), PARAMS)
 class TestAgainstReference:
-    def test_viterbi(self, example, rate, rho, mu):
+    @pytest.mark.parametrize("seed", [None, 42])
+    def test_viterbi(self, example, rate, rho, mu, seed):
         ts, A, present, continuous = example
         rho = model_rho(ts, rho, rate)
         am = make_matcher(ts)
@@ -456,7 +457,7 @@ class TestAgainstReference:
         rho_a = np.full(m, rho)
         mu_a = np.full(m, mu)
         for h in queries(ts, A, present):
-            match = am.viterbi(h, rho, mu)
+            match = am.viterbi(h, rho, mu, seed=seed)
             path = path_by_site(ts, match.left, match.right, match.parent)
             np.testing.assert_array_equal(match.matched_haplotype, A[np.arange(m), path])
             assert np.all(present[np.arange(m), path])
@@ -2879,3 +2880,53 @@ def test_removed_arguments():
         am.viterbi(h, 0.01, 0.01, 0, ts.num_sites, np.zeros(ts.num_sites, dtype=np.int8))
     with pytest.raises(TypeError):
         am.viterbi(h)
+
+
+@pytest.mark.parametrize("model", ["all_nodes", "tree_nodes"])
+def test_seeded_tied_groups(model):
+    ts = leaves_ts([[1, 1, 0, 0]] * 3 + [[0, 0, 1, 1]] * 2)
+    hmm = tsls.Hmm(tsls.Index(ts), model=model)
+    h = np.ones(4, dtype=np.int8)
+    A, present, continuous = reference.node_states(ts)
+    n, forced = reference.model_arguments(present, model)
+    V, _ = reference.viterbi_matrix(
+        A,
+        present,
+        continuous,
+        h,
+        np.full(4, 0.1),
+        np.full(4, 0.001),
+        2,
+        n,
+        forced=forced,
+    )
+    groups = [reference.tied_groups(ts.first(), V[j], present[j]) for j in (3, 1)]
+    counts = np.zeros(ts.num_nodes)
+    for seed in range(600):
+        expected = [
+            min(nodes, key=lambda u, site=j: reference.draw(seed, site, 0, u))
+            for nodes, j in zip(groups, (3, 1))
+        ]
+        match = hmm.viterbi(h, 0.1, 0.001, seed=seed, sparse_min_sites=1)
+        np.testing.assert_array_equal(match.parent, expected)
+        counts[match.parent] += 1
+        if seed < 10:
+            dense = hmm.viterbi_matrix(h, 0.1, 0.001, seed=seed)
+            np.testing.assert_array_equal(dense.parent, expected)
+            np.testing.assert_array_equal(dense.left, match.left)
+    np.testing.assert_allclose(counts[1:], [200] * 3 + [300] * 2, rtol=0.18)
+
+
+@pytest.mark.parametrize("model", ["all_nodes", "tree_nodes"])
+def test_seeded_sparse_dense(example, model):
+    ts, A, present, _ = example
+    hmm = tsls.Hmm(tsls.Index(ts, alleles=ALLELES), model=model)
+    for j, h in enumerate(queries(ts, A, present)):
+        for threshold in [0, 1e-3]:
+            args = dict(seed=j, prune_threshold=threshold)
+            sparse = hmm.viterbi(h, 0.12, 0.01, sparse_min_sites=1, **args)
+            dense = hmm.viterbi(h, 0.12, 0.01, sparse_min_sites=FULL, **args)
+            for field in ["parent", "left", "left_min", "left_max", "matched_haplotype"]:
+                np.testing.assert_array_equal(
+                    getattr(sparse, field), getattr(dense, field)
+                )
