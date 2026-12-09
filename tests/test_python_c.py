@@ -379,8 +379,52 @@ def acgt_index():
     )
 
 
+def isolated_node_index():
+    """
+    Return the Index for example_ts with one more node, which is in no
+    tree.
+    """
+    tables = example_ts().dump_tables()
+    tables.nodes.add_row(time=0)
+    return _tsls.Index(tables_dict(tables.tree_sequence()))
+
+
+# The likelihood models, and the number of nodes that a recombination
+# chooses among in each for isolated_node_index
+MODEL_NUM_NODES = [
+    (_tsls.MODEL_ALL_NODES, NUM_NODES + 1),
+    (_tsls.MODEL_TREE_NODES, NUM_NODES),
+]
+BAD_MODELS = [-1, 2, 100]
+
+
 def haplotype(values):
     return np.array(values, dtype=np.int8)
+
+
+def certain_recombination():
+    """
+    Return the (h, recombination, mismatch) tuple of a haplotype with no
+    alleles and the rates of a certain recombination and of no mismatch.
+    The normalisation factor of each site in the forward algorithm is then
+    the proportion of the nodes that a recombination chooses among that are
+    in the tree (see certain_recombination_norm).
+    """
+    h = haplotype([_tsls.MISSING_DATA] * NUM_SITES)
+    return h, np.ones(NUM_SITES), np.zeros(NUM_SITES)
+
+
+def certain_recombination_norm(num_nodes):
+    """
+    Return the normalisation factors of the forward algorithm for
+    certain_recombination when NUM_NODES nodes are in the tree at every
+    site, of the num_nodes that a recombination chooses among. The first
+    site has the factor twice: for the start, which is uniform over the
+    same nodes, and for the recombination into the site.
+    """
+    norm = np.full(NUM_SITES, NUM_NODES / num_nodes)
+    norm[0] *= NUM_NODES / num_nodes
+    return norm
 
 
 def run_method(hmm, method, h, recombination=RATE, mismatch=RATE, **kwargs):
@@ -488,6 +532,39 @@ class TestHmm:
             assert right[0] == 8
             assert parent[0] in SAME_HAPLOTYPE[node]
             assert list(matched) == h
+
+    @pytest.mark.parametrize(("model", "num_nodes"), MODEL_NUM_NODES)
+    def test_model(self, model, num_nodes):
+        index = isolated_node_index()
+        assert list(index.num_tree_nodes) == [NUM_NODES] * NUM_SITES
+        hmm = _tsls.Hmm(index, model=model)
+        norm = hmm.forward_matrix(*certain_recombination())[0]
+        np.testing.assert_allclose(norm, certain_recombination_norm(num_nodes))
+
+    def test_default_model(self):
+        index = isolated_node_index()
+        norms = [
+            hmm.forward_matrix(*certain_recombination())[0]
+            for hmm in [_tsls.Hmm(index), _tsls.Hmm(index, model=_tsls.MODEL_ALL_NODES)]
+        ]
+        np.testing.assert_array_equal(norms[0], norms[1])
+
+    @pytest.mark.parametrize("model", BAD_MODELS)
+    def test_bad_model(self, model):
+        with pytest.raises(ValueError, match="Bad parameter value"):
+            _tsls.Hmm(example_index(), model=model)
+
+    @pytest.mark.parametrize("model", ["all_nodes", None, 1.5, []])
+    def test_bad_model_type(self, model):
+        with pytest.raises(TypeError):
+            _tsls.Hmm(example_index(), model=model)
+
+    def test_bad_model_not_initialised(self):
+        hmm = _tsls.Hmm.__new__(_tsls.Hmm)
+        with pytest.raises(ValueError, match="Bad parameter value"):
+            hmm.__init__(example_index(), model=BAD_MODELS[0])
+        with pytest.raises(SystemError, match="not initialised"):
+            hmm.viterbi(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
 
     def test_keeps_index(self):
         # The Hmm has a reference to its Index
@@ -1100,6 +1177,40 @@ class TestSweep:
         )
         assert list(np.argmax(probabilities, axis=1)) == NODE_HAPLOTYPES[1]
 
+    @pytest.mark.parametrize(("model", "num_nodes"), MODEL_NUM_NODES)
+    def test_model(self, model, num_nodes):
+        sweep = _tsls.Sweep(isolated_node_index(), model=model)
+        norm = sweep.allele_probabilities(*certain_recombination())[1]
+        np.testing.assert_allclose(norm, certain_recombination_norm(num_nodes))
+
+    def test_default_model(self):
+        index = isolated_node_index()
+        norms = [
+            sweep.allele_probabilities(*certain_recombination())[1]
+            for sweep in [
+                _tsls.Sweep(index),
+                _tsls.Sweep(index, model=_tsls.MODEL_ALL_NODES),
+            ]
+        ]
+        np.testing.assert_array_equal(norms[0], norms[1])
+
+    @pytest.mark.parametrize("model", BAD_MODELS)
+    def test_bad_model(self, model):
+        with pytest.raises(ValueError, match="Bad parameter value"):
+            _tsls.Sweep(example_index(), model=model)
+
+    @pytest.mark.parametrize("model", ["all_nodes", None, 1.5, []])
+    def test_bad_model_type(self, model):
+        with pytest.raises(TypeError):
+            _tsls.Sweep(example_index(), model=model)
+
+    def test_bad_model_not_initialised(self):
+        sweep = _tsls.Sweep.__new__(_tsls.Sweep)
+        with pytest.raises(ValueError, match="Bad parameter value"):
+            sweep.__init__(example_index(), model=BAD_MODELS[0])
+        with pytest.raises(SystemError, match="not initialised"):
+            sweep.allele_probabilities(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE)
+
     def test_many_sweeps_for_an_index(self):
         # A Sweep has a reference to its Index
         index = example_index()
@@ -1303,6 +1414,8 @@ class TestModule:
             "Index",
             "LibraryError",
             "MISSING_DATA",
+            "MODEL_ALL_NODES",
+            "MODEL_TREE_NODES",
             "MatchImpossible",
             "Sweep",
         }
@@ -1310,6 +1423,11 @@ class TestModule:
     def test_missing_data(self):
         assert isinstance(_tsls.MISSING_DATA, int)
         assert _tsls.MISSING_DATA == -1
+
+    def test_models(self):
+        assert isinstance(_tsls.MODEL_ALL_NODES, int)
+        assert _tsls.MODEL_ALL_NODES == 0
+        assert _tsls.MODEL_TREE_NODES == 1
 
     @pytest.mark.parametrize("name", ["LibraryError", "MatchImpossible"])
     def test_exceptions(self, name):

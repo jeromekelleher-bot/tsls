@@ -35,6 +35,13 @@
 /* Matcher flags */
 #define TSLS_EXTENDED_CHECKS (1 << 0)
 
+/* The likelihood models (see docs/likelihood_model.md), which differ in
+ * the nodes that a recombination chooses among: all the nodes of the tree
+ * sequence, of which those not in the tree are lost, or the nodes in the
+ * tree at the site. */
+#define TSLS_MODEL_ALL_NODES  0
+#define TSLS_MODEL_TREE_NODES 1
+
 /* The default for tsls_hmm_set_sparse_min_sites */
 #define TSLS_DEFAULT_SPARSE_MIN_SITES 16
 
@@ -224,6 +231,8 @@ typedef struct {
  * memory of a run, and can be run any number of times, with any parameters. */
 typedef struct {
     int flags;
+    /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
+    int model;
     const tsls_index_t *index;
     const tsk_treeseq_t *tree_sequence;
     size_t num_nodes;
@@ -397,6 +406,8 @@ typedef struct {
  * method in hmm.c). The index is borrowed. */
 typedef struct {
     const tsls_index_t *index;
+    /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
+    int model;
     /* The inputs of the current run, which are borrowed and are NULL
      * between runs */
     const tsls_allele_t *haplotype;
@@ -469,7 +480,9 @@ int tsls_index_init(tsls_index_t *self, const tsk_treeseq_t *tree_sequence,
     const char **alleles, const tsk_size_t *num_site_alleles);
 int tsls_index_free(tsls_index_t *self);
 
-int tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int flags);
+/* Initialise the HMM for the specified index, which must outlive it, and
+ * likelihood model (TSLS_MODEL_ALL_NODES etc.). */
+int tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int model, int flags);
 int tsls_hmm_set_sparse_min_sites(tsls_hmm_t *self, int min_sites);
 int tsls_hmm_free(tsls_hmm_t *self);
 double tsls_hmm_get_mean_num_values(const tsls_hmm_t *self);
@@ -489,10 +502,10 @@ double tsls_hmm_get_mean_delta_size(const tsls_hmm_t *self);
 size_t tsls_hmm_get_total_memory(tsls_hmm_t *self);
 int tsls_hmm_release_memory(tsls_hmm_t *self);
 
-/* Initialise the sweep for the specified index, which must outlive it. A
- * sweep is for one thread at a time, and sweeps in different threads can
- * share an index. */
-int tsls_sweep_alloc(tsls_sweep_t *self, const tsls_index_t *index);
+/* Initialise the sweep for the specified index, which must outlive it, and
+ * likelihood model (TSLS_MODEL_ALL_NODES etc.). A sweep is for one thread at
+ * a time, and sweeps in different threads can share an index. */
+int tsls_sweep_alloc(tsls_sweep_t *self, const tsls_index_t *index, int model);
 int tsls_sweep_free(tsls_sweep_t *self);
 /* Set probabilities[j * num_alleles + a] to the probability that site j of
  * the haplotype was copied from a node with allele a, given the alleles of

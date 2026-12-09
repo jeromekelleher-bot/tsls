@@ -389,6 +389,24 @@ class ViterbiMatch:
         self.num_sparse_sites = num_sparse_sites
 
 
+# The likelihood models, and what the library calls them
+_MODELS = {
+    "all_nodes": _tsls.MODEL_ALL_NODES,
+    "tree_nodes": _tsls.MODEL_TREE_NODES,
+}
+
+
+def _model_code(model):
+    """
+    Return the library's code for the likelihood model with the specified
+    name.
+    """
+    if not isinstance(model, str) or model not in _MODELS:
+        names = ", ".join(f'"{name}"' for name in _MODELS)
+        raise ValueError(f"Unknown model {model!r}: the models are {names}")
+    return _MODELS[model]
+
+
 def _site_rate(rate, num_sites):
     """
     Return the specified rate as an array with a value for each site, if it
@@ -429,24 +447,33 @@ class Hmm(_tsls.Hmm):
 
     :param tsls.Index index: The index of the tree sequence to match
         against.
+    :param str model: The likelihood model, which sets the nodes that a
+        recombination chooses among: ``"all_nodes"`` (the default), every
+        node of the tree sequence, of which those that are not in the tree
+        at the site are lost; or ``"tree_nodes"``, the nodes in the tree at
+        the site. See :ref:`sec_likelihood_model`.
 
     The attributes of an Hmm are:
 
     - ``index``: the :class:`tsls.Index`.
+    - ``model``: the name of the likelihood model.
     - ``total_memory``: the memory held for the Viterbi traceback, in bytes.
       This grows to what the largest run needed, and is kept for the runs
       after it. The rest of the working memory is not counted: it is in
       proportion to the number of nodes, and does not change.
     """
 
-    def __init__(self, index, *, extended_checks=False):
+    def __init__(self, index, *, model="all_nodes", extended_checks=False):
         # extended_checks is for the tests of tsls, and can change at any
         # time: it checks the internal state as the algorithms run, which
         # is slow.
         if not isinstance(index, Index):
             raise TypeError("index must be a tsls.Index")
         self.index = index
-        super().__init__(index, extended_checks=extended_checks)
+        self.model = model
+        super().__init__(
+            index, model=_model_code(model), extended_checks=extended_checks
+        )
 
     def _viterbi_match(self, result, start, end):
         """
@@ -627,17 +654,24 @@ class Sweep(_tsls.Sweep):
 
     :param tsls.Index index: The index of the tree sequence to match
         against.
+    :param str model: The likelihood model, which sets the nodes that a
+        recombination chooses among: ``"all_nodes"`` (the default), every
+        node of the tree sequence, of which those that are not in the tree
+        at the site are lost; or ``"tree_nodes"``, the nodes in the tree at
+        the site. See :ref:`sec_likelihood_model`.
 
     The attributes of a Sweep are:
 
     - ``index``: the :class:`tsls.Index`.
+    - ``model``: the name of the likelihood model.
     """
 
-    def __init__(self, index):
+    def __init__(self, index, *, model="all_nodes"):
         if not isinstance(index, Index):
             raise TypeError("index must be a tsls.Index")
         self.index = index
-        super().__init__(index)
+        self.model = model
+        super().__init__(index, model=_model_code(model))
 
     def allele_probabilities(self, h, recombination, mismatch):
         """
@@ -707,6 +741,8 @@ class MatchingManager:
 
     :param tsls.Index index: The index of the tree sequence to match
         against.
+    :param str model: The likelihood model of the Hmms, as for
+        :class:`tsls.Hmm`.
     :param int num_threads: The number of worker threads. The default is 0,
         which runs the matches in the calling thread.
     :param int memory_limit: The limit on the traceback memory of the Hmms,
@@ -715,19 +751,22 @@ class MatchingManager:
     The attributes of a MatchingManager are:
 
     - ``index``: the :class:`tsls.Index`.
+    - ``model``: the name of the likelihood model.
     - ``num_threads``: the number of worker threads.
     - ``memory_limit``: the memory limit, or None.
     - ``total_memory``: the sum of the ``total_memory`` of its Hmms.
     """
 
-    def __init__(self, index, *, num_threads=0, memory_limit=None):
+    def __init__(self, index, *, model="all_nodes", num_threads=0, memory_limit=None):
         if not isinstance(index, Index):
             raise TypeError("index must be a tsls.Index")
+        _model_code(model)
         if num_threads < 0:
             raise ValueError("num_threads must be at least 0")
         if memory_limit is not None and memory_limit < 0:
             raise ValueError("memory_limit must be at least 0")
         self.index = index
+        self.model = model
         self.num_threads = num_threads
         self.memory_limit = memory_limit
         self._executor = None
@@ -779,7 +818,7 @@ class MatchingManager:
             if len(self._idle) > 0:
                 hmm = self._idle.pop()
             else:
-                hmm = Hmm(self.index)
+                hmm = Hmm(self.index, model=self.model)
                 self._hmms.append(hmm)
             if self._over_limit():
                 hmm._release_memory()

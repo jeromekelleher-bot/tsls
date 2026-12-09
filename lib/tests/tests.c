@@ -225,7 +225,7 @@ test_forest_matching(void)
     build_forest_ts(&ts, false);
     ret = index_init_acgt(&index, &ts);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_alloc(&hmm, &index, TSLS_EXTENDED_CHECKS);
+    ret = tsls_hmm_alloc(&hmm, &index, TSLS_MODEL_ALL_NODES, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
 
     ret = tsls_hmm_viterbi(&hmm, &params, 0, 4, h, match, &path_length, left, right,
@@ -327,7 +327,7 @@ test_bad_inputs(void)
     build_forest_ts(&ts, false);
     ret = index_init_acgt(&index, &ts);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_alloc(&hmm, &index, 0);
+    ret = tsls_hmm_alloc(&hmm, &index, TSLS_MODEL_ALL_NODES, 0);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
 
     ret = tsls_hmm_viterbi(&hmm, &params, 0, 4, bad_h, match, &path_length, left, right,
@@ -385,7 +385,7 @@ verify_params(tsls_hmm_t *hmm, const tsls_index_t *index,
     size_t path_length[2];
     size_t j, k;
 
-    ret = tsls_hmm_alloc(&fresh, index, TSLS_EXTENDED_CHECKS);
+    ret = tsls_hmm_alloc(&fresh, index, TSLS_MODEL_ALL_NODES, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     for (j = 0; j < 2; j++) {
         ret = tsls_hmm_viterbi(hmms[j], params, 0, 4, h, match[j], &path_length[j],
@@ -438,7 +438,7 @@ test_params_change(void)
     build_forest_ts(&ts, false);
     ret = index_init_acgt(&index, &ts);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_alloc(&hmm, &index, TSLS_EXTENDED_CHECKS);
+    ret = tsls_hmm_alloc(&hmm, &index, TSLS_MODEL_ALL_NODES, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
 
     /* The results depend only on the parameters of the run, and not on those
@@ -639,6 +639,8 @@ build_wf_ts(tsk_treeseq_t *ts, uint64_t seed, double num_trees_hint)
  * edge table, and the states are encoded as ACGT. Arrays are indexed by
  * site * num_nodes + node. */
 typedef struct {
+    /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
+    int model;
     tsk_size_t num_sites;
     tsk_size_t num_nodes;
     double sequence_length;
@@ -647,6 +649,8 @@ typedef struct {
     tsls_allele_t *allele;
     bool *present;
     bool *continuous;
+    /* The number of nodes in the tree at each site */
+    tsk_size_t *num_tree_nodes;
 } reference_t;
 
 #define REFERENCE_NUM_ALLELES 4
@@ -674,7 +678,7 @@ tree_at(const tsk_treeseq_t *ts, double x, tsk_id_t *parent, bool *in_tree)
 }
 
 static void
-reference_init(reference_t *self, const tsk_treeseq_t *ts)
+reference_init(reference_t *self, const tsk_treeseq_t *ts, int model)
 {
     const tsk_size_t N = tsk_treeseq_get_num_nodes(ts);
     const tsk_size_t m = tsk_treeseq_get_num_sites(ts);
@@ -690,9 +694,11 @@ reference_init(reference_t *self, const tsk_treeseq_t *ts)
     tsk_id_t v;
     tsls_allele_t ancestral;
 
+    self->model = model;
     self->num_sites = m;
     self->num_nodes = N;
     self->sequence_length = tsk_treeseq_get_sequence_length(ts);
+    self->num_tree_nodes = test_malloc((m + 1) * sizeof(tsk_size_t));
     self->position = sites->position;
     self->parent = test_malloc(m * N * sizeof(tsk_id_t));
     self->allele = test_malloc(m * N * sizeof(tsls_allele_t));
@@ -710,8 +716,10 @@ reference_init(reference_t *self, const tsk_treeseq_t *ts)
         site_tree[j] = t;
         parent = self->parent + j * N;
         tree_at(ts, sites->position[j], parent, self->present + j * N);
+        self->num_tree_nodes[j] = 0;
         for (u = 0; u < N; u++) {
             state[u] = -1;
+            self->num_tree_nodes[j] += self->present[j * N + u];
         }
         /* Later mutations on a node replace earlier ones */
         for (k = 0; k < ts->site_mutations_length[j]; k++) {
@@ -744,6 +752,20 @@ reference_free(reference_t *self)
     free(self->allele);
     free(self->present);
     free(self->continuous);
+    free(self->num_tree_nodes);
+}
+
+/* Returns the number of nodes that a recombination chooses among at site j
+ * in the reference's model: every node, or the nodes in the tree at the
+ * site. A site with no nodes in the tree has no states, so the number is
+ * not used there, and is 1 so that nothing is divided by zero. */
+static double
+reference_num_nodes(const reference_t *self, tsk_size_t j)
+{
+    if (self->model == TSLS_MODEL_ALL_NODES) {
+        return (double) self->num_nodes;
+    }
+    return (double) TSK_MAX(self->num_tree_nodes[j], 1);
 }
 
 static double
@@ -765,11 +787,10 @@ reference_viterbi(const reference_t *self, const tsls_hmm_params_t *params,
     tsk_id_t start, tsk_id_t end, const tsls_allele_t *h, double *V, double *c)
 {
     const tsk_size_t N = self->num_nodes;
-    const double n = (double) N;
     double *v = test_malloc(N * sizeof(double));
     const bool *present, *continuous;
     double log_likelihood = 0;
-    double rho, x, max;
+    double n, rho, x, max;
     tsk_size_t u;
     tsk_id_t j;
 
@@ -777,6 +798,7 @@ reference_viterbi(const reference_t *self, const tsls_hmm_params_t *params,
         v[u] = self->present[(tsk_size_t) start * N + u];
     }
     for (j = start; j < end; j++) {
+        n = reference_num_nodes(self, (tsk_size_t) j);
         rho = params->recombination_rate[j];
         present = self->present + (tsk_size_t) j * N;
         continuous = j == start ? present : self->continuous + (tsk_size_t) j * N;
@@ -813,14 +835,14 @@ reference_path_log_likelihood(const reference_t *self, const tsls_hmm_params_t *
     tsk_id_t start, tsk_id_t end, const tsls_allele_t *h, const tsk_id_t *path)
 {
     const tsk_size_t N = self->num_nodes;
-    const double n = (double) N;
     double log_likelihood = 0;
-    double rho, p_t;
+    double n, rho, p_t;
     tsk_size_t k;
     tsk_id_t j;
 
     for (j = start; j < end; j++) {
         k = (tsk_size_t) j * N + (tsk_size_t) path[j];
+        n = reference_num_nodes(self, (tsk_size_t) j);
         rho = params->recombination_rate[j];
         CU_ASSERT_FATAL(self->present[k]);
         if (j == start || (path[j - 1] == path[j] && self->continuous[k])) {
@@ -847,7 +869,7 @@ reference_moved_log_likelihood(const reference_t *self, const tsls_hmm_params_t 
     tsk_id_t first, tsk_id_t j, tsk_id_t last)
 {
     const tsk_size_t N = self->num_nodes;
-    const double n = (double) N;
+    const double n = reference_num_nodes(self, (tsk_size_t) j);
     const double rho = params->recombination_rate[j];
     const tsk_id_t v = path[first];
     const tsk_id_t u = path[last - 1];
@@ -923,15 +945,16 @@ reference_forward(const reference_t *self, const tsls_hmm_params_t *params,
 {
     const tsk_size_t N = self->num_nodes;
     const tsk_size_t m = self->num_sites;
-    const double n = (double) N;
     double *f = test_malloc(N * sizeof(double));
-    double rho, total, sum;
+    double n, rho, total, sum;
     tsk_size_t j, u, k;
 
+    n = reference_num_nodes(self, 0);
     for (u = 0; u < N; u++) {
         f[u] = self->present[u] / n;
     }
     for (j = 0; j < m; j++) {
+        n = reference_num_nodes(self, j);
         rho = params->recombination_rate[j];
         total = 0;
         for (u = 0; u < N; u++) {
@@ -964,9 +987,8 @@ reference_backward(const reference_t *self, const tsls_hmm_params_t *params,
 {
     const tsk_size_t N = self->num_nodes;
     const tsk_size_t m = self->num_sites;
-    const double n = (double) N;
     double *b = test_malloc(N * sizeof(double));
-    double rho;
+    double n, rho;
     double total = 0;
     tsk_size_t j, u, k;
 
@@ -976,6 +998,7 @@ reference_backward(const reference_t *self, const tsls_hmm_params_t *params,
     for (j = m; j-- > 0;) {
         if (j < m - 1) {
             rho = params->recombination_rate[j + 1];
+            n = reference_num_nodes(self, j + 1);
             for (u = 0; u < N; u++) {
                 b[u] = self->continuous[(j + 1) * N + u] ? b[u] : 0;
                 b[u] = ((1 - rho) * b[u] + rho * total / n) / c[j + 1];
@@ -1016,6 +1039,8 @@ is_close(double a, double b)
 enum { HMM_DEFAULT, HMM_SPARSE, HMM_DENSE, NUM_HMMS };
 
 typedef struct {
+    /* The likelihood model of the reference, the HMMs and the sweep */
+    int model;
     tsk_treeseq_t ts;
     tsls_index_t index;
     reference_t reference;
@@ -1045,19 +1070,26 @@ fixture_check_num_tree_nodes(const fixture_t *self)
     }
 }
 
-/* Set up the fixture for the tree sequence built in self->ts. */
+/* The likelihood model of the fixtures, which a test that runs other tests
+ * under each model changes (see run_with_model). */
+static int fixture_model = TSLS_MODEL_ALL_NODES;
+
+/* Set up the fixture for the tree sequence built in self->ts, with the
+ * current model of the fixtures. */
 static void
 fixture_init(fixture_t *self)
 {
     int ret, j;
 
+    self->model = fixture_model;
     self->num_sites = tsk_treeseq_get_num_sites(&self->ts);
     self->num_nodes = tsk_treeseq_get_num_nodes(&self->ts);
     ret = index_init_acgt(&self->index, &self->ts);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    reference_init(&self->reference, &self->ts);
+    reference_init(&self->reference, &self->ts, self->model);
     for (j = 0; j < NUM_HMMS; j++) {
-        ret = tsls_hmm_alloc(&self->hmm[j], &self->index, TSLS_EXTENDED_CHECKS);
+        ret = tsls_hmm_alloc(
+            &self->hmm[j], &self->index, self->model, TSLS_EXTENDED_CHECKS);
         CU_ASSERT_EQUAL_FATAL(ret, 0);
         self->num_sparse_sites[j] = 0;
     }
@@ -1066,7 +1098,7 @@ fixture_init(fixture_t *self)
     /* No tree has this many sites, so every site is dense */
     ret = tsls_hmm_set_sparse_min_sites(&self->hmm[HMM_DENSE], INT_MAX);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_sweep_alloc(&self->sweep, &self->index);
+    ret = tsls_sweep_alloc(&self->sweep, &self->index, self->model);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     fixture_check_num_tree_nodes(self);
 }
@@ -1779,7 +1811,7 @@ test_many_alleles(void)
         CU_ASSERT_EQUAL(index.mutation_derived_state[j], (tsls_allele_t) (j + 1));
     }
     /* Node 0 has the state of its last mutation */
-    ret = tsls_hmm_alloc(&hmm, &index, TSLS_EXTENDED_CHECKS);
+    ret = tsls_hmm_alloc(&hmm, &index, TSLS_MODEL_ALL_NODES, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     h[0] = TSLS_MAX_ALLELES - 1;
     ret = tsls_hmm_viterbi(&hmm, &params, 0, 1, h, match, &path_length, left, right,
@@ -1841,7 +1873,7 @@ test_no_sites(void)
     CU_ASSERT_EQUAL_FATAL(tsk_treeseq_get_num_sites(&ts), 0);
     ret = tsls_index_init(&index, &ts, NULL, NULL);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_alloc(&hmm, &index, TSLS_EXTENDED_CHECKS);
+    ret = tsls_hmm_alloc(&hmm, &index, TSLS_MODEL_ALL_NODES, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_compressed_matrix_alloc(&matrix, 0, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
@@ -1853,7 +1885,7 @@ test_no_sites(void)
     ret = tsls_hmm_backward(&hmm, &params, h, norm, &matrix);
     CU_ASSERT_EQUAL(ret, 0);
     CU_ASSERT_EQUAL(tsls_compressed_matrix_get_total_values(&matrix), 0);
-    ret = tsls_sweep_alloc(&sweep, &index);
+    ret = tsls_sweep_alloc(&sweep, &index, TSLS_MODEL_ALL_NODES);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_sweep_allele_probabilities(&sweep, h, rho, mu, 1, norm, left);
     CU_ASSERT_EQUAL(ret, 0);
@@ -1883,8 +1915,10 @@ test_bad_arguments(void)
     tsk_treeseq_t ts;
     tsls_index_t index;
     tsls_hmm_t hmm;
+    tsls_sweep_t sweep;
     tsls_compressed_matrix_t matrix;
     tsls_hmm_params_t params = { rho, mu, 0 };
+    const int bad_models[] = { -1, 2, 100 };
     tsls_allele_t h[] = { 1, 0, 0, 0 };
     tsls_allele_t low_h[] = { 1, -2, 0, 0 };
     double norm[] = { 1, 1, 1, 1 };
@@ -1896,8 +1930,17 @@ test_bad_arguments(void)
     build_plain_forest_ts(&ts, 0, true);
     ret = index_init_acgt(&index, &ts);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
+    /* A model that there isn't: what is left can be freed */
+    for (j = 0; j < sizeof(bad_models) / sizeof(*bad_models); j++) {
+        ret = tsls_hmm_alloc(&hmm, &index, bad_models[j], 0);
+        CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PARAM_VALUE);
+        tsls_hmm_free(&hmm);
+        ret = tsls_sweep_alloc(&sweep, &index, bad_models[j]);
+        CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PARAM_VALUE);
+        tsls_sweep_free(&sweep);
+    }
     /* Without the extended checks that the other tests run with */
-    ret = tsls_hmm_alloc(&hmm, &index, 0);
+    ret = tsls_hmm_alloc(&hmm, &index, TSLS_MODEL_ALL_NODES, 0);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
 
     for (j = 0; j < sizeof(bad_windows) / sizeof(*bad_windows); j++) {
@@ -2407,13 +2450,24 @@ test_breakpoint_ranges(void)
     viterbi_result_t result;
     fixture_t fixture;
     uint64_t rng = 1;
-    double rho_value, mu_value;
+    double rho_value, mu_value, first;
     tsk_size_t j;
     int k, num_before_last;
+    bool rounding;
 
     for (j = 0; j < sizeof(examples) / sizeof(*examples); j++) {
         build_range_ts(&fixture.ts, examples[j].num_edges, examples[j].edges);
         fixture_init(&fixture);
+        first = examples[j].first;
+        rounding = examples[j].rounding;
+        if (fixture.model != TSLS_MODEL_ALL_NODES
+            && examples[j].edges == left_node_leaves) {
+            /* A switch into site 8 chooses among the two nodes that are
+             * left in the tree, so it costs less than a switch into the
+             * sites before, and the breakpoint can only be there */
+            first = 8;
+            rounding = false;
+        }
         num_before_last = 0;
         for (k = 0; k < 400; k++) {
             rho_value = 0.05 + 0.25 * rng_uniform(&rng);
@@ -2426,7 +2480,7 @@ test_breakpoint_ranges(void)
             CU_ASSERT_EQUAL_FATAL(result.path_length, 2);
             CU_ASSERT_EQUAL(result.parent[0], 2);
             CU_ASSERT_EQUAL(result.parent[1], 1);
-            CU_ASSERT_EQUAL(result.left_min[0], examples[j].first);
+            CU_ASSERT_EQUAL(result.left_min[0], first);
             CU_ASSERT_EQUAL(result.left_max[0], examples[j].last);
             CU_ASSERT_EQUAL(result.left_min[1], 0);
             CU_ASSERT_EQUAL(result.left_max[1], 0);
@@ -2435,7 +2489,7 @@ test_breakpoint_ranges(void)
                 num_before_last++;
             }
         }
-        CU_ASSERT_EQUAL(num_before_last > 0, examples[j].rounding);
+        CU_ASSERT_EQUAL(num_before_last > 0, rounding);
         fixture_free(&fixture);
     }
 
@@ -2687,7 +2741,7 @@ test_matrix_block_too_small(void)
     build_star_ts(&ts, 130);
     ret = index_init_acgt(&index, &ts);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_alloc(&hmm, &index, TSLS_EXTENDED_CHECKS);
+    ret = tsls_hmm_alloc(&hmm, &index, TSLS_MODEL_ALL_NODES, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_compressed_matrix_alloc(&matrix, 3, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
@@ -2870,7 +2924,7 @@ test_sweep(void)
     CU_ASSERT(sweep->haplotype == NULL);
     CU_ASSERT(sweep->recombination_rate == NULL);
     CU_ASSERT(sweep->mismatch_rate == NULL);
-    ret = tsls_sweep_alloc(&other, &fixture.index);
+    ret = tsls_sweep_alloc(&other, &fixture.index, fixture.model);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_sweep_allele_probabilities(
         &other, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, other_norm, other_Q);
@@ -3146,7 +3200,7 @@ test_release_memory(void)
     build_forest_ts(&ts, false);
     ret = index_init_acgt(&index, &ts);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_alloc(&hmm, &index, TSLS_EXTENDED_CHECKS);
+    ret = tsls_hmm_alloc(&hmm, &index, TSLS_MODEL_ALL_NODES, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
 
     /* A new HMM can be released, and a run that fits in the first block
@@ -3230,6 +3284,36 @@ handle_cunit_error(void)
     exit(EXIT_FAILURE);
 }
 
+/* Run the tests that compare the HMMs and the sweep with the reference,
+ * with the fixtures in the specified model. */
+static void
+run_with_model(int model)
+{
+    fixture_model = model;
+    test_against_reference();
+    test_match_impossible();
+    test_tree_transitions();
+    test_best_node_returns();
+    test_breakpoint_ranges();
+    test_walk_caches();
+    test_sparse_many_nodes();
+    test_windows();
+    test_missing_data();
+    test_sweep();
+    test_pruning();
+    test_statistics();
+    test_stamp_wraparound();
+    test_traceback_realloc();
+    test_large_arrays();
+    fixture_model = TSLS_MODEL_ALL_NODES;
+}
+
+static void
+test_tree_nodes_model(void)
+{
+    run_with_model(TSLS_MODEL_TREE_NODES);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3266,6 +3350,7 @@ main(int argc, char **argv)
         { "test_large_arrays", test_large_arrays },
         { "test_release_memory", test_release_memory },
         { "test_strerror", test_strerror },
+        { "test_tree_nodes_model", test_tree_nodes_model },
         { NULL, NULL },
     };
 
