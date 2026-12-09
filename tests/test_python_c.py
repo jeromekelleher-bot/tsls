@@ -394,8 +394,9 @@ def isolated_node_index():
 MODEL_NUM_NODES = [
     (_tsls.MODEL_ALL_NODES, NUM_NODES + 1),
     (_tsls.MODEL_TREE_NODES, NUM_NODES),
+    (_tsls.MODEL_CONSERVING, NUM_NODES),
 ]
-BAD_MODELS = [-1, 2, 100]
+BAD_MODELS = [-1, 3, 100]
 
 
 def haplotype(values):
@@ -1415,6 +1416,7 @@ class TestModule:
             "LibraryError",
             "MISSING_DATA",
             "MODEL_ALL_NODES",
+            "MODEL_CONSERVING",
             "MODEL_TREE_NODES",
             "MatchImpossible",
             "Sweep",
@@ -1428,6 +1430,7 @@ class TestModule:
         assert isinstance(_tsls.MODEL_ALL_NODES, int)
         assert _tsls.MODEL_ALL_NODES == 0
         assert _tsls.MODEL_TREE_NODES == 1
+        assert _tsls.MODEL_CONSERVING == 2
 
     @pytest.mark.parametrize("name", ["LibraryError", "MatchImpossible"])
     def test_exceptions(self, name):

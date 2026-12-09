@@ -1196,6 +1196,7 @@ init_tsls(void)
     PyModule_AddIntConstant(module, "MISSING_DATA", TSLS_MISSING_DATA);
     PyModule_AddIntConstant(module, "MODEL_ALL_NODES", TSLS_MODEL_ALL_NODES);
     PyModule_AddIntConstant(module, "MODEL_TREE_NODES", TSLS_MODEL_TREE_NODES);
+    PyModule_AddIntConstant(module, "MODEL_CONSERVING", TSLS_MODEL_CONSERVING);
 
 #if PY_MAJOR_VERSION >= 3
     return module;

@@ -768,6 +768,14 @@ reference_num_nodes(const reference_t *self, tsk_size_t j)
     return (double) TSK_MAX(self->num_tree_nodes[j], 1);
 }
 
+/* Returns whether a node that is not in every tree between two sites must
+ * recombine in the reference's model, with all of its probability. */
+static bool
+reference_forced(const reference_t *self)
+{
+    return self->model == TSLS_MODEL_CONSERVING;
+}
+
 static double
 reference_emission(tsls_allele_t node_state, tsls_allele_t state, double mu)
 {
@@ -946,7 +954,7 @@ reference_forward(const reference_t *self, const tsls_hmm_params_t *params,
     const tsk_size_t N = self->num_nodes;
     const tsk_size_t m = self->num_sites;
     double *f = test_malloc(N * sizeof(double));
-    double n, rho, total, sum;
+    double n, rho, total, left, recombining, sum;
     tsk_size_t j, u, k;
 
     n = reference_num_nodes(self, 0);
@@ -957,14 +965,22 @@ reference_forward(const reference_t *self, const tsls_hmm_params_t *params,
         n = reference_num_nodes(self, j);
         rho = params->recombination_rate[j];
         total = 0;
+        left = 0;
         for (u = 0; u < N; u++) {
             total += f[u];
+            if (!self->continuous[j * N + u]) {
+                left += f[u];
+            }
+        }
+        recombining = rho / n * total;
+        if (reference_forced(self)) {
+            recombining += (1 - rho) * left / n;
         }
         sum = 0;
         for (u = 0; u < N; u++) {
             k = j * N + u;
             f[u] = self->continuous[k] ? f[u] : 0;
-            f[u] = (f[u] * (1 - rho) + rho / n * total)
+            f[u] = (f[u] * (1 - rho) + recombining)
                    * reference_emission(self->allele[k], h[j], params->mismatch_rate[j]);
             f[u] = self->present[k] ? f[u] : 0;
             sum += f[u];
@@ -1000,7 +1016,10 @@ reference_backward(const reference_t *self, const tsls_hmm_params_t *params,
             rho = params->recombination_rate[j + 1];
             n = reference_num_nodes(self, j + 1);
             for (u = 0; u < N; u++) {
-                b[u] = self->continuous[(j + 1) * N + u] ? b[u] : 0;
+                if (!self->continuous[(j + 1) * N + u]) {
+                    /* (1 - rho) x + rho total / n is total / n when x is */
+                    b[u] = reference_forced(self) ? total / n : 0;
+                }
                 b[u] = ((1 - rho) * b[u] + rho * total / n) / c[j + 1];
                 b[u] = self->present[j * N + u] ? TSK_MAX(b[u], DBL_MIN) : 0;
             }
@@ -1918,7 +1937,7 @@ test_bad_arguments(void)
     tsls_sweep_t sweep;
     tsls_compressed_matrix_t matrix;
     tsls_hmm_params_t params = { rho, mu, 0 };
-    const int bad_models[] = { -1, 2, 100 };
+    const int bad_models[] = { -1, 3, 100 };
     tsls_allele_t h[] = { 1, 0, 0, 0 };
     tsls_allele_t low_h[] = { 1, -2, 0, 0 };
     double norm[] = { 1, 1, 1, 1 };
@@ -3314,6 +3333,16 @@ test_tree_nodes_model(void)
     run_with_model(TSLS_MODEL_TREE_NODES);
 }
 
+/* The forward and backward algorithms and the sweep in the conserving
+ * model */
+static void
+test_conserving_model(void)
+{
+    fixture_model = TSLS_MODEL_CONSERVING;
+    test_sweep();
+    fixture_model = TSLS_MODEL_ALL_NODES;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3351,6 +3380,7 @@ main(int argc, char **argv)
         { "test_release_memory", test_release_memory },
         { "test_strerror", test_strerror },
         { "test_tree_nodes_model", test_tree_nodes_model },
+        { "test_conserving_model", test_conserving_model },
         { NULL, NULL },
     };
 

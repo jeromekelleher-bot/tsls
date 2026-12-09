@@ -41,6 +41,7 @@
  * tree at the site. */
 #define TSLS_MODEL_ALL_NODES  0
 #define TSLS_MODEL_TREE_NODES 1
+#define TSLS_MODEL_CONSERVING 2
 
 /* The default for tsls_hmm_set_sparse_min_sites */
 #define TSLS_DEFAULT_SPARSE_MIN_SITES 16
@@ -233,6 +234,13 @@ typedef struct {
     int flags;
     /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
     int model;
+    /* The value that a node has when it enters the tree: one that can only
+     * be reached by a recombination, or in the backward algorithm of the
+     * conserving model, one that can only recombine */
+    double entering_value;
+    /* The sum of the forward values of the nodes that have left the tree
+     * since the last site, which the conserving model recombines */
+    double left_total;
     const tsls_index_t *index;
     const tsk_treeseq_t *tree_sequence;
     size_t num_nodes;
@@ -408,6 +416,11 @@ typedef struct {
     const tsls_index_t *index;
     /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
     int model;
+    /* For the conserving model: the sum of the forward values of the nodes
+     * that have left the tree since the last site, and the backward value
+     * that a node has when it enters the tree (0 in the other models) */
+    double left_total;
+    double entering_value;
     /* The inputs of the current run, which are borrowed and are NULL
      * between runs */
     const tsls_allele_t *haplotype;
