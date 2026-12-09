@@ -586,20 +586,52 @@ class Hmm(_tsls.Hmm):
         )
         return CompressedMatrix(self.index.ts, *arrays)
 
+
+class Sweep(_tsls.Sweep):
+    """
+    The probability that each site of a haplotype was copied from a node
+    with each allele, by the forward and backward algorithms of the
+    :class:`tsls.Hmm`, without storing either matrix. See
+    :meth:`allele_probabilities`.
+
+    A Sweep has its own working memory, in proportion to the number of
+    nodes in a tree and to the number of sites of a haplotype that have
+    alleles, which it keeps between runs. Reuse a Sweep across runs in one
+    thread. For concurrent runs, share the :class:`tsls.Index` and create
+    one Sweep per thread.
+
+    :param tsls.Index index: The index of the tree sequence to match
+        against.
+
+    The attributes of a Sweep are:
+
+    - ``index``: the :class:`tsls.Index`.
+    """
+
+    def __init__(self, index):
+        if not isinstance(index, Index):
+            raise TypeError("index must be a tsls.Index")
+        self.index = index
+        super().__init__(index)
+
     def allele_probabilities(self, h, recombination, mismatch):
         """
         Return the probability that each site of a haplotype was copied
         from a node with each allele, given the alleles of the haplotype.
         This is the sum, over the nodes with the allele at the site, of the
-        product of their forward and backward values, computed without
-        storing either matrix. Sites at which the haplotype is
-        :data:`tsls.MISSING_DATA` cost little: a haplotype with alleles at
-        few of the sites is much faster than one with alleles at all of
+        product of the forward and backward values that
+        :meth:`tsls.Hmm.forward_matrix` and
+        :meth:`tsls.Hmm.backward_matrix` give. Sites at which the haplotype
+        is :data:`tsls.MISSING_DATA` cost little: a haplotype with alleles
+        at few of the sites is much faster than one with alleles at all of
         them.
 
-        :param h: The haplotype.
-        :param recombination: The recombination probability at each site.
-        :param mismatch: The probability of each alternative allele at each site.
+        :param h: The haplotype: an int8 array with an allele index or
+            :data:`tsls.MISSING_DATA` for each site.
+        :param recombination: The recombination probability at each site:
+            a scalar or an array with one entry per site.
+        :param mismatch: The probability of each alternative allele at each
+            site: a scalar or an array with one entry per site.
         :return: A tuple ``(probabilities, normalisation_factor)``.
             ``probabilities[j, a]`` is the probability that site ``j`` was
             copied from a node with allele ``a`` of ``index.alleles[j]``.
@@ -607,8 +639,8 @@ class Hmm(_tsls.Hmm):
             alleles (``max(index.num_alleles)``). Each row sums to 1 up to
             rounding, so a probability can be a little below 0 or above 1.
             ``normalisation_factor`` is the array that
-            :meth:`forward_matrix` gives for the haplotype: the sum of its
-            logs is the log likelihood.
+            :meth:`tsls.Hmm.forward_matrix` gives for the haplotype: the
+            sum of its logs is the log likelihood.
         :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
         """
         return super().allele_probabilities(

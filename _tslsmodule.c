@@ -33,6 +33,12 @@ typedef struct {
     Index *index;
 } Hmm;
 
+typedef struct {
+    PyObject_HEAD
+    tsls_sweep_t *sweep;
+    Index *index;
+} Sweep;
+
 static void
 handle_library_error(int err)
 {
@@ -334,7 +340,7 @@ out:
 /* Return a new reference to the specified rate as an array of doubles with a
  * value for each site, or NULL with an exception set. */
 static PyArrayObject *
-Hmm_parse_rate(Hmm *self, PyObject *rate, const char *name)
+parse_rate(PyObject *rate, const char *name, size_t num_sites)
 {
     PyArrayObject *ret = NULL;
     PyArrayObject *array = NULL;
@@ -344,7 +350,7 @@ Hmm_parse_rate(Hmm *self, PyObject *rate, const char *name)
     if (array == NULL) {
         goto out;
     }
-    if (PyArray_DIM(array, 0) != (npy_intp) self->hmm->num_sites) {
+    if (PyArray_DIM(array, 0) != (npy_intp) num_sites) {
         PyErr_Format(PyExc_ValueError, "Size of %s array must be num_sites", name);
         goto out;
     }
@@ -358,7 +364,7 @@ out:
 /* Return a new reference to the specified haplotype as an array with a value
  * for each site, or NULL with an exception set. */
 static PyArrayObject *
-Hmm_parse_haplotype(Hmm *self, PyObject *haplotype)
+parse_haplotype(PyObject *haplotype, size_t num_sites)
 {
     PyArrayObject *ret = NULL;
     PyArrayObject *array = NULL;
@@ -368,7 +374,7 @@ Hmm_parse_haplotype(Hmm *self, PyObject *haplotype)
     if (array == NULL) {
         goto out;
     }
-    if (PyArray_DIM(array, 0) != (npy_intp) self->hmm->num_sites) {
+    if (PyArray_DIM(array, 0) != (npy_intp) num_sites) {
         PyErr_SetString(PyExc_ValueError, "Incorrect size for input haplotype.");
         goto out;
     }
@@ -469,15 +475,16 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *recombinatio
     tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
 
-    haplotype_array = Hmm_parse_haplotype(self, haplotype);
+    haplotype_array = parse_haplotype(haplotype, self->hmm->num_sites);
     if (haplotype_array == NULL) {
         goto out;
     }
-    recombination_array = Hmm_parse_rate(self, recombination, "recombination");
+    recombination_array
+        = parse_rate(recombination, "recombination", self->hmm->num_sites);
     if (recombination_array == NULL) {
         goto out;
     }
-    mismatch_array = Hmm_parse_rate(self, mismatch, "mismatch");
+    mismatch_array = parse_rate(mismatch, "mismatch", self->hmm->num_sites);
     if (mismatch_array == NULL) {
         goto out;
     }
@@ -588,15 +595,16 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
         }
     }
     num_sites = self->hmm->num_sites;
-    haplotype_array = Hmm_parse_haplotype(self, haplotype);
+    haplotype_array = parse_haplotype(haplotype, self->hmm->num_sites);
     if (haplotype_array == NULL) {
         goto out;
     }
-    recombination_array = Hmm_parse_rate(self, recombination, "recombination");
+    recombination_array
+        = parse_rate(recombination, "recombination", self->hmm->num_sites);
     if (recombination_array == NULL) {
         goto out;
     }
-    mismatch_array = Hmm_parse_rate(self, mismatch, "mismatch");
+    mismatch_array = parse_rate(mismatch, "mismatch", self->hmm->num_sites);
     if (mismatch_array == NULL) {
         goto out;
     }
@@ -719,82 +727,6 @@ Hmm_backward_matrix(Hmm *self, PyObject *args, PyObject *kwds)
     ret = Hmm_run_compressed_matrix(
         self, haplotype, recombination, mismatch, forward_norm);
 out:
-    return ret;
-}
-
-/* Returns (probabilities, normalisation_factor): probabilities[j, a] is
- * the probability that site j was copied from a node with allele a, given
- * the haplotype, with a column for each allele of the site with the most
- * alleles, and normalisation_factor is that of the forward algorithm. */
-static PyObject *
-Hmm_allele_probabilities(Hmm *self, PyObject *args, PyObject *kwds)
-{
-    int err;
-    PyObject *ret = NULL;
-    static char *kwlist[] = { "haplotype", "recombination", "mismatch", NULL };
-    PyObject *haplotype = NULL;
-    PyObject *recombination = NULL;
-    PyObject *mismatch = NULL;
-    PyArrayObject *haplotype_array = NULL;
-    PyArrayObject *recombination_array = NULL;
-    PyArrayObject *mismatch_array = NULL;
-    PyArrayObject *probabilities = NULL;
-    PyArrayObject *normalisation_factor = NULL;
-    tsls_hmm_params_t params;
-    tsk_size_t num_alleles = 0;
-    npy_intp dims[2];
-    size_t j;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-    if (!PyArg_ParseTupleAndKeywords(
-            args, kwds, "OOO", kwlist, &haplotype, &recombination, &mismatch)) {
-        goto out;
-    }
-    haplotype_array = Hmm_parse_haplotype(self, haplotype);
-    if (haplotype_array == NULL) {
-        goto out;
-    }
-    recombination_array = Hmm_parse_rate(self, recombination, "recombination");
-    if (recombination_array == NULL) {
-        goto out;
-    }
-    mismatch_array = Hmm_parse_rate(self, mismatch, "mismatch");
-    if (mismatch_array == NULL) {
-        goto out;
-    }
-    for (j = 0; j < self->hmm->num_sites; j++) {
-        num_alleles = TSK_MAX(num_alleles, self->hmm->index->num_alleles[j]);
-    }
-    dims[0] = (npy_intp) self->hmm->num_sites;
-    dims[1] = (npy_intp) num_alleles;
-    probabilities = (PyArrayObject *) PyArray_ZEROS(2, dims, NPY_FLOAT64, 0);
-    normalisation_factor = (PyArrayObject *) PyArray_ZEROS(1, dims, NPY_FLOAT64, 0);
-    if (probabilities == NULL || normalisation_factor == NULL) {
-        goto out;
-    }
-    params.recombination_rate = PyArray_DATA(recombination_array);
-    params.mismatch_rate = PyArray_DATA(mismatch_array);
-    params.prune_threshold = 0;
-
-    Py_BEGIN_ALLOW_THREADS
-    err = tsls_hmm_allele_probabilities(self->hmm, &params,
-        (tsls_allele_t *) PyArray_DATA(haplotype_array), num_alleles,
-        (double *) PyArray_DATA(normalisation_factor),
-        (double *) PyArray_DATA(probabilities));
-    Py_END_ALLOW_THREADS
-    if (err != 0) {
-        handle_library_error(err);
-        goto out;
-    }
-    ret = Py_BuildValue("OO", probabilities, normalisation_factor);
-out:
-    Py_XDECREF(haplotype_array);
-    Py_XDECREF(recombination_array);
-    Py_XDECREF(mismatch_array);
-    Py_XDECREF(probabilities);
-    Py_XDECREF(normalisation_factor);
     return ret;
 }
 
@@ -949,10 +881,6 @@ static PyMethodDef Hmm_methods[] = {
         "Runs the forward algorithm and returns the compressed matrix arrays." },
     { "backward_matrix", (PyCFunction) Hmm_backward_matrix, METH_VARARGS | METH_KEYWORDS,
         "Runs the backward algorithm and returns the compressed matrix arrays." },
-    { "allele_probabilities", (PyCFunction) Hmm_allele_probabilities,
-        METH_VARARGS | METH_KEYWORDS,
-        "Returns the probability that each site was copied from a node with "
-        "each allele, and the normalisation factors of the forward algorithm." },
     { "_release_memory", (PyCFunction) Hmm_release_memory, METH_NOARGS,
         "Frees the memory of the traceback. The Hmm must not be running." },
     { NULL } /* Sentinel */
@@ -969,6 +897,169 @@ static PyTypeObject HmmType = {
     .tp_methods = Hmm_methods,
     .tp_getset = Hmm_getsetters,
     .tp_init = (initproc) Hmm_init,
+    .tp_new = PyType_GenericNew,
+    // clang-format on
+};
+
+/*===================================================================
+ * Sweep
+ *===================================================================
+ */
+
+/* The state of the two passes that give the probability of each allele at
+ * each site of a haplotype, for an Index. A Sweep must not be used by two
+ * threads at once; Sweeps in different threads can share an Index. */
+
+static int
+Sweep_check_state(Sweep *self)
+{
+    int ret = 0;
+    if (self->sweep == NULL) {
+        PyErr_SetString(PyExc_SystemError, "Sweep not initialised");
+        ret = -1;
+    }
+    return ret;
+}
+
+static void
+Sweep_dealloc(Sweep *self)
+{
+    if (self->sweep != NULL) {
+        tsls_sweep_free(self->sweep);
+        PyMem_Free(self->sweep);
+        self->sweep = NULL;
+    }
+    Py_XDECREF(self->index);
+    Py_TYPE(self)->tp_free((PyObject *) self);
+}
+
+static int
+Sweep_init(Sweep *self, PyObject *args, PyObject *kwds)
+{
+    int ret = -1;
+    int err;
+    static char *kwlist[] = { "index", NULL };
+    Index *index = NULL;
+
+    self->sweep = NULL;
+    self->index = NULL;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!", kwlist, &IndexType, &index)) {
+        goto out;
+    }
+    self->index = index;
+    Py_INCREF(self->index);
+    if (Index_check_state(self->index) != 0) {
+        goto out;
+    }
+    self->sweep = PyMem_Calloc(1, sizeof(tsls_sweep_t));
+    if (self->sweep == NULL) {
+        PyErr_NoMemory();
+        goto out;
+    }
+    err = tsls_sweep_alloc(self->sweep, self->index->index);
+    if (err != 0) {
+        handle_library_error(err);
+        goto out;
+    }
+    ret = 0;
+out:
+    return ret;
+}
+
+/* Returns (probabilities, normalisation_factor): probabilities[j, a] is
+ * the probability that site j was copied from a node with allele a, given
+ * the haplotype, with a column for each allele of the site with the most
+ * alleles, and normalisation_factor is that of the forward algorithm. */
+static PyObject *
+Sweep_allele_probabilities(Sweep *self, PyObject *args, PyObject *kwds)
+{
+    int err;
+    PyObject *ret = NULL;
+    static char *kwlist[] = { "haplotype", "recombination", "mismatch", NULL };
+    PyObject *haplotype = NULL;
+    PyObject *recombination = NULL;
+    PyObject *mismatch = NULL;
+    PyArrayObject *haplotype_array = NULL;
+    PyArrayObject *recombination_array = NULL;
+    PyArrayObject *mismatch_array = NULL;
+    PyArrayObject *probabilities = NULL;
+    PyArrayObject *normalisation_factor = NULL;
+    const tsls_index_t *index;
+    tsk_size_t num_alleles = 0;
+    npy_intp dims[2];
+    size_t j;
+
+    if (Sweep_check_state(self) != 0) {
+        goto out;
+    }
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwds, "OOO", kwlist, &haplotype, &recombination, &mismatch)) {
+        goto out;
+    }
+    index = self->sweep->index;
+    haplotype_array = parse_haplotype(haplotype, index->num_sites);
+    if (haplotype_array == NULL) {
+        goto out;
+    }
+    recombination_array = parse_rate(recombination, "recombination", index->num_sites);
+    if (recombination_array == NULL) {
+        goto out;
+    }
+    mismatch_array = parse_rate(mismatch, "mismatch", index->num_sites);
+    if (mismatch_array == NULL) {
+        goto out;
+    }
+    for (j = 0; j < index->num_sites; j++) {
+        num_alleles = TSK_MAX(num_alleles, index->num_alleles[j]);
+    }
+    dims[0] = (npy_intp) index->num_sites;
+    dims[1] = (npy_intp) num_alleles;
+    probabilities = (PyArrayObject *) PyArray_ZEROS(2, dims, NPY_FLOAT64, 0);
+    normalisation_factor = (PyArrayObject *) PyArray_ZEROS(1, dims, NPY_FLOAT64, 0);
+    if (probabilities == NULL || normalisation_factor == NULL) {
+        goto out;
+    }
+
+    Py_BEGIN_ALLOW_THREADS
+    err = tsls_sweep_allele_probabilities(self->sweep,
+        (tsls_allele_t *) PyArray_DATA(haplotype_array),
+        (double *) PyArray_DATA(recombination_array),
+        (double *) PyArray_DATA(mismatch_array), num_alleles,
+        (double *) PyArray_DATA(normalisation_factor),
+        (double *) PyArray_DATA(probabilities));
+    Py_END_ALLOW_THREADS
+    if (err != 0) {
+        handle_library_error(err);
+        goto out;
+    }
+    ret = Py_BuildValue("OO", probabilities, normalisation_factor);
+out:
+    Py_XDECREF(haplotype_array);
+    Py_XDECREF(recombination_array);
+    Py_XDECREF(mismatch_array);
+    Py_XDECREF(probabilities);
+    Py_XDECREF(normalisation_factor);
+    return ret;
+}
+
+static PyMethodDef Sweep_methods[] = {
+    { "allele_probabilities", (PyCFunction) Sweep_allele_probabilities,
+        METH_VARARGS | METH_KEYWORDS,
+        "Returns the probability that each site was copied from a node with "
+        "each allele, and the normalisation factors of the forward algorithm." },
+    { NULL } /* Sentinel */
+};
+
+static PyTypeObject SweepType = {
+    // clang-format off
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_tsls.Sweep",
+    .tp_basicsize = sizeof(Sweep),
+    .tp_dealloc = (destructor) Sweep_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_doc = "Sweep objects",
+    .tp_methods = Sweep_methods,
+    .tp_init = (initproc) Sweep_init,
     .tp_new = PyType_GenericNew,
     // clang-format on
 };
@@ -1039,6 +1130,13 @@ init_tsls(void)
     }
     Py_INCREF(&HmmType);
     PyModule_AddObject(module, "Hmm", (PyObject *) &HmmType);
+
+    SweepType.tp_new = PyType_GenericNew;
+    if (PyType_Ready(&SweepType) < 0) {
+        INITERROR;
+    }
+    Py_INCREF(&SweepType);
+    PyModule_AddObject(module, "Sweep", (PyObject *) &SweepType);
 
     TslsLibraryError = PyErr_NewException("tsls.LibraryError", NULL, NULL);
     Py_INCREF(TslsLibraryError);

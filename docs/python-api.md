@@ -12,10 +12,12 @@
 .. autoclass:: tsls.Index
 
 .. autoclass:: tsls.Hmm(index)
-    :members: viterbi, viterbi_matrix, forward_matrix, backward_matrix,
-        allele_probabilities
+    :members: viterbi, viterbi_matrix, forward_matrix, backward_matrix
 
 .. autoclass:: tsls.ViterbiMatch
+
+.. autoclass:: tsls.Sweep(index)
+    :members: allele_probabilities
 
 .. autoclass:: tsls.MatchingManager
     :members: run, close

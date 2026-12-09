@@ -133,23 +133,6 @@ class TestResults:
                 for attr in ["normalisation_factor", "offsets", "nodes", "values"]:
                     np.testing.assert_array_equal(getattr(x, attr), getattr(y, attr))
 
-    @pytest.mark.parametrize("name", list(EXAMPLES))
-    def test_allele_probabilities(self, name, num_threads):
-        ts = EXAMPLES[name]()
-        index = tsls.Index(ts, alleles=ALLELES)
-        work = viterbi_work(ts)
-
-        def run_match(hmm, item):
-            key, h, rho, mu, _ = item
-            return key, hmm.allele_probabilities(h, rho, mu)
-
-        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
-            results = run_all(manager, run_match, work)
-        for item, result in zip(work, results):
-            _, expected = run_match(tsls.Hmm(index), item)
-            for x, y in zip(result, expected):
-                np.testing.assert_array_equal(x, y)
-
     def test_function_returns_none(self, num_threads):
         index = tsls.Index(single_tree_ts())
         with tsls.MatchingManager(index, num_threads=num_threads) as manager:

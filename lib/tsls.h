@@ -357,11 +357,99 @@ typedef struct {
     double *values_tmp;
     size_t traceback_block_size;
     size_t traceback_realloc_size;
-    /* The working memory of tsls_hmm_allele_probabilities, which its first
-     * run allocates and tsls_hmm_release_memory frees. It is not part of
-     * the total memory. */
-    struct tsls_sweep_t *sweep;
 } tsls_hmm_t;
+
+/* A node has a slot of a tsls_sweep_t while it is in the tree. This is
+ * what a walk to the root reads for the node in a slot. */
+typedef struct {
+    /* The sums of 1, f, g and f * g over the nodes below the node,
+     * including itself */
+    double sums[4];
+    /* The slot of the parent, or -1 */
+    int32_t parent;
+    int32_t num_children;
+} tsls_slot_tree_t;
+
+/* The rest of the state of the node in a slot */
+typedef struct {
+    /* The node in the slot, or TSK_NULL if it is free */
+    tsk_id_t node;
+    /* The y of the forward and backward values. The forward pass uses f. */
+    double f;
+    double g;
+    /* The node's value in the snapshot snap_key */
+    double snap_value;
+    tsk_id_t snap_key;
+    /* The node's allele at allele_site */
+    tsk_id_t allele_site;
+    tsls_allele_t allele;
+    /* The last change of tree at which the node was left with no edges */
+    uint32_t isolated_at;
+    /* The number of children not yet added to the node's sums */
+    int32_t pending;
+} tsls_slot_value_t;
+
+/* The state of the two passes that give the probability of each allele at
+ * each site of a haplotype (see tsls_sweep_allele_probabilities, and the
+ * method in hmm.c). The index is borrowed. */
+typedef struct {
+    const tsls_index_t *index;
+    /* The inputs of the current run, which are borrowed and are NULL
+     * between runs */
+    const tsls_allele_t *haplotype;
+    const double *recombination_rate;
+    const double *mismatch_rate;
+    /* The slot of each node, or -1 if it is not in the tree */
+    int32_t *slot;
+    /* The f of the nodes that the forward pass saw leave the tree, for
+     * when they come back in the backward pass */
+    double *returning;
+    tsls_slot_tree_t *tree;
+    tsls_slot_value_t *value;
+    int32_t *free_slots;
+    /* The slots of the nodes left with no edges by the removals of a
+     * change of tree: they have left the tree unless an edge is inserted
+     * for them */
+    int32_t *isolated;
+    int32_t *stack;
+    int32_t num_slots;
+    int32_t num_free;
+    int32_t num_isolated;
+    uint32_t tree_change;
+    /* The number of nodes in the tree, and the sums of f, g and f * g
+     * over them */
+    double num_tree;
+    double total_f;
+    double total_g;
+    double total_fg;
+    /* The current frame */
+    double P;
+    double S;
+    /* The frame of the forward values at each site */
+    double *frame_P;
+    double *frame_S;
+    /* For each break, the frame before it and the recombination term */
+    bool *is_break;
+    double *pre_P;
+    double *pre_S;
+    double *pre_b;
+    /* The snapshot before the break at site j is entries snap_start[j] to
+     * snap_end[j] of snap_nodes and snap_values. Snapshot num_sites is of
+     * the y after the last site, if it is not a break. */
+    size_t *snap_start;
+    size_t *snap_end;
+    tsk_id_t *snap_nodes;
+    double *snap_values;
+    size_t snap_size;
+    size_t snap_capacity;
+    /* The nodes that leave the tree in the forward pass, with the left
+     * end of the tree that they are not in and their y */
+    double *leave_position;
+    tsk_id_t *leave_node;
+    double *leave_value;
+    size_t num_left;
+    size_t leave_capacity;
+} tsls_sweep_t;
 
 int tsls_compressed_matrix_alloc(
     tsls_compressed_matrix_t *self, size_t num_sites, size_t block_size);
@@ -392,14 +480,26 @@ int tsls_hmm_forward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
 int tsls_hmm_backward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
     const tsls_allele_t *haplotype, const double *forward_normalisation_factor,
     tsls_compressed_matrix_t *output);
-int tsls_hmm_allele_probabilities(tsls_hmm_t *self, const tsls_hmm_params_t *params,
-    const tsls_allele_t *haplotype, tsk_size_t num_alleles, double *normalisation_factor,
-    double *probabilities);
 int tsls_hmm_print_state(tsls_hmm_t *self, FILE *out);
 double tsls_hmm_get_mean_traceback_size(tsls_hmm_t *self);
 double tsls_hmm_get_mean_delta_size(const tsls_hmm_t *self);
 size_t tsls_hmm_get_total_memory(tsls_hmm_t *self);
 int tsls_hmm_release_memory(tsls_hmm_t *self);
+
+/* Initialise the sweep for the specified index, which must outlive it. A
+ * sweep is for one thread at a time, and sweeps in different threads can
+ * share an index. */
+int tsls_sweep_alloc(tsls_sweep_t *self, const tsls_index_t *index);
+int tsls_sweep_free(tsls_sweep_t *self);
+/* Set probabilities[j * num_alleles + a] to the probability that site j of
+ * the haplotype was copied from a node with allele a, given the alleles of
+ * the haplotype, and normalisation_factor[j] to the normalisation factor of
+ * the forward algorithm at site j. The rates and normalisation_factor have
+ * an entry for each site. num_alleles is at least the number of alleles of
+ * every site. The memory of a run is kept for the runs after it. */
+int tsls_sweep_allele_probabilities(tsls_sweep_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_rate, const double *mismatch_rate,
+    tsk_size_t num_alleles, double *normalisation_factor, double *probabilities);
 
 #define tsls_safe_free(pointer)                                                         \
     do {                                                                                \
