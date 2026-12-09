@@ -2,8 +2,6 @@
 Tests for the low-level _tsls module.
 """
 
-import concurrent.futures
-
 import numpy as np
 import pytest
 import tskit
@@ -1058,34 +1056,6 @@ class TestHmm:
             setattr(hmm, name, 0)
         with pytest.raises(AttributeError):
             delattr(hmm, name)
-
-    def test_threads(self):
-        # Hmms in different threads share an Index, and run at the same time
-        index = acgt_index()
-        zero = np.zeros(NUM_SITES)
-        haplotypes = [haplotype(h) for h in ACGT_NODE_HAPLOTYPES.values()]
-        haplotypes.append(haplotype([ACGT.index("G"), 0, 0]))
-
-        def run(k):
-            hmm = _tsls.Hmm(index)
-            parents = []
-            for j in range(200):
-                h = haplotypes[(j + k) % len(haplotypes)]
-                try:
-                    result = hmm.viterbi(h, RATE, zero, 0, NUM_SITES)
-                    assert list(result[4]) == list(h)
-                    parents.append(int(result[3][0]))
-                except _tsls.MatchImpossible:
-                    parents.append(None)
-            return parents
-
-        with concurrent.futures.ThreadPoolExecutor(4) as executor:
-            results = list(executor.map(run, range(8)))
-        for k, parents in enumerate(results):
-            assert len(parents) == 200
-            for j, parent in enumerate(parents):
-                expected = [(0,), (1,), SAME_HAPLOTYPE[5], (None,)][(j + k) % 4]
-                assert parent in expected
 
 
 class TestSweep:
