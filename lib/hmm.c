@@ -2724,11 +2724,136 @@ tsls_hmm_undo_traceback_entries(tsls_hmm_t *self, const tsls_traceback_delta_t *
     }
 }
 
+/* Returns whether u is in the traceback's tree, in which the parent of a
+ * root is the virtual root. */
+static inline bool
+tsls_hmm_traceback_in_tree(const tsls_hmm_t *self, tsk_id_t u)
+{
+    return self->tree[u].parent != (tsk_id_t) self->num_nodes
+           || self->num_children[u] > 0;
+}
+
+/* Move the traceback's tree to the next tree in the specified direction.
+ * Only the parent of each node and its number of children are kept. */
+static void
+tsls_hmm_traceback_step(tsls_hmm_t *self, tsk_tree_position_t *tp, int direction)
+{
+    tsls_node_t *restrict tree = self->tree;
+    int32_t *restrict num_children = self->num_children;
+    const tsk_id_t virtual_root = (tsk_id_t) self->num_nodes;
+    const tsls_edge_t *restrict in;
+    const tsls_edge_t *restrict out;
+    tsk_id_t j;
+    bool valid;
+
+    valid = direction == TSK_DIR_FORWARD ? tsk_tree_position_next(tp)
+                                         : tsk_tree_position_prev(tp);
+    assert(valid);
+    (void) valid;
+    out = tsls_index_get_edges(self->index, tp->out.order);
+    in = tsls_index_get_edges(self->index, tp->in.order);
+    for (j = tp->out.start; j != tp->out.stop; j += direction) {
+        tree[out[j].child].parent = virtual_root;
+        num_children[out[j].parent]--;
+    }
+    for (j = tp->in.start; j != tp->in.stop; j += direction) {
+        tree[in[j].child].parent = in[j].parent;
+        num_children[in[j].parent]++;
+    }
+}
+
+/* Returns the allele of u in the traceback's tree, at the site whose
+ * allelic states are set (see tsls_hmm_run_traceback). */
+static inline tsls_allele_t
+tsls_hmm_traceback_allele(const tsls_node_t *restrict tree, tsk_id_t u)
+{
+    while (tree[u].allelic_state == TSK_NULL) {
+        u = tree[u].parent;
+    }
+    return tree[u].allelic_state;
+}
+
+/* Returns the cost of emitting state at the site from a node with the
+ * specified allele. */
+static inline double
+tsls_hmm_emission_cost(
+    const tsls_hmm_t *self, tsk_id_t site, tsls_allele_t state, tsls_allele_t allele)
+{
+    return state == TSLS_MISSING_DATA || allele == state ? self->match_cost[site]
+                                                         : self->mismatch_cost[site];
+}
+
+/* Returns the last site that the path's breakpoint at site can move to
+ * without changing the path's cost (see tsls_hmm_run_traceback), given that
+ * moving it to site + 1 leaves the costs of the emissions and switches the
+ * same, and that v, the node that the path copies to the left of the
+ * breakpoint, is in the tree at site. The path copies its node to the right
+ * of the breakpoint up to segment_end, and match holds that node's alleles.
+ *
+ * Moving the breakpoint from t to t + 1 has v copied at t instead, which
+ * needs v to be in every tree from site t - 1 to site t, and the node to
+ * the right to keep a site. The traceback's tree is moved to the right
+ * through the sites tested and back again. This is rare: the traceback
+ * finds the last such site itself unless rounding breaks a tie. */
+static tsk_id_t
+tsls_hmm_traceback_right_bound(tsls_hmm_t *self, tsk_tree_position_t *tp,
+    const tsls_allele_t *restrict haplotype, const tsls_allele_t *restrict match,
+    tsk_id_t v, tsk_id_t site, tsk_id_t segment_end)
+{
+    tsls_node_t *restrict tree = self->tree;
+    const double *restrict sites_position = self->sites_position;
+    const double *restrict switch_cost = self->switch_cost;
+    const tsk_id_t virtual_root = (tsk_id_t) self->num_nodes;
+    tsk_id_t bound = site;
+    tsk_id_t t;
+    tsls_allele_t allele;
+    int num_steps = 0;
+    bool in_tree = true;
+
+    while (sites_position[site - 1] < tp->interval.left) {
+        tsls_hmm_traceback_step(self, tp, TSK_DIR_REVERSE);
+        num_steps--;
+        in_tree = in_tree && tsls_hmm_traceback_in_tree(self, v);
+    }
+    while (num_steps < 0) {
+        tsls_hmm_traceback_step(self, tp, TSK_DIR_FORWARD);
+        num_steps++;
+    }
+    if (in_tree) {
+        bound = site + 1;
+        for (t = site + 1; t + 1 < segment_end; t++) {
+            while (sites_position[t] >= tp->interval.right) {
+                tsls_hmm_traceback_step(self, tp, TSK_DIR_FORWARD);
+                num_steps++;
+                in_tree = in_tree && tsls_hmm_traceback_in_tree(self, v);
+            }
+            if (!in_tree) {
+                break;
+            }
+            tree[virtual_root].allelic_state = self->index->ancestral_state[t];
+            tsls_hmm_set_allelic_state(self, t);
+            allele = tsls_hmm_traceback_allele(tree, v);
+            tsls_hmm_clear_allelic_state(self, t);
+            if (tsls_hmm_emission_cost(self, t, haplotype[t], match[t]) + switch_cost[t]
+                != tsls_hmm_emission_cost(self, t, haplotype[t], allele)
+                       + switch_cost[t + 1]) {
+                break;
+            }
+            bound = t + 1;
+        }
+        while (num_steps > 0) {
+            tsls_hmm_traceback_step(self, tp, TSK_DIR_REVERSE);
+            num_steps--;
+        }
+    }
+    return bound;
+}
+
 /* Run the traceback over sites [start, end), moving right-to-left through
- * the trees. Only the parent array of the tree is needed. The state starts
- * as the forward pass left it, after the last site, and each site's delta
- * is undone after it is processed, so that the state ends as it was before
- * the first site.
+ * the trees. Only the parent of each node and its number of children are
+ * needed. The state starts as the forward pass left it, after the last
+ * site, and each site's delta is undone after it is processed, so that the
+ * state ends as it was before the first site.
  *
  * The flag at site j of the path's node u, whether the path switched into
  * it at j, is C >= ceiling[j] where C is u's cost after site j - 1 (and the
@@ -2738,31 +2863,62 @@ tsls_hmm_undo_traceback_entries(tsls_hmm_t *self, const tsls_traceback_delta_t *
  * is restored by undoing the site's own changes, and gives C as the cost it
  * last changed to, at a site s, lowered by any smaller ceiling since: so
  * the flag is C >= ceiling[j] and no ceiling after s and before j is
- * smaller than ceiling[j] (ceiling_pse[j] <= s). */
+ * smaller than ceiling[j] (ceiling_pse[j] <= s).
+ *
+ * A breakpoint of the path, where it switches from a node v to a node u,
+ * can often move without changing the path's cost. path_left_min and
+ * path_left_max give the first and last positions that it can move to
+ * through positions that all cost the same, with the rest of the path as it
+ * is. Moving the breakpoint from site t + 1 to site t has u copied at t
+ * instead of v, and the switch made at t instead of t + 1, so the cost is
+ * the same if
+ *
+ *     emission cost of v at t + switch_cost[t + 1]
+ *         == emission cost of u at t + switch_cost[t],
+ *
+ * u is in every tree from site t to site t + 1, and v keeps a site. This
+ * doesn't use the costs of the forward pass, which are not exact for every
+ * node (see tsls_hmm_process_site_viterbi_dense). The first position is
+ * found by following u to the left of the breakpoint, as well as the path,
+ * until the test fails. If ties were exact the breakpoint would be at the
+ * last position already, as the flag is set on a tie. But the costs of two
+ * nodes that tie are sums of the same terms in different orders, which can
+ * differ in the last place, so the test is made to the right too (see
+ * tsls_hmm_traceback_right_bound). */
 static int WARN_UNUSED
 tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
-    tsls_allele_t *restrict match, size_t *path_length_out, double *restrict path_left,
-    double *restrict path_right, tsk_id_t *restrict path_parent)
+    const tsls_allele_t *restrict haplotype, tsls_allele_t *restrict match,
+    size_t *path_length_out, double *restrict path_left, double *restrict path_right,
+    tsk_id_t *restrict path_parent, double *restrict path_left_min,
+    double *restrict path_left_max)
 {
     int ret = 0;
     tsk_tree_position_t tp;
-    tsk_id_t site, j, u, max_likelihood_node;
+    tsk_id_t site, j, u, v, max_likelihood_node, bound;
     double x;
-    bool valid, recombine;
+    bool recombine, tie;
     tsls_node_t *restrict tree = self->tree;
     const tsls_likelihood_t *restrict L = self->likelihood;
     const tsls_traceback_delta_t *delta;
     const double *restrict sites_position = self->sites_position;
+    const double *restrict switch_cost = self->switch_cost;
     /* Every root of the traceback tree has the virtual root as its parent,
      * whose allelic state is the site's ancestral state, so the walk to find
      * a node's allele doesn't need to check for the root. */
     const tsk_id_t virtual_root = (tsk_id_t) self->num_nodes;
     const tsls_edge_t *restrict in;
-    const tsls_edge_t *restrict out;
     const double start_pos = start == 0 ? 0 : sites_position[start];
     const double end_pos = end == (tsk_id_t) self->num_sites ? self->sequence_length
                                                              : sites_position[end];
     size_t path_length = 0;
+    /* The node to the right of the last breakpoint and its segment, while
+     * the first position of the breakpoint is being found */
+    tsk_id_t right_node = NULL_NODE;
+    size_t right_segment = 0;
+    tsls_allele_t right_allele = TSK_NULL;
+    tsls_allele_t left_allele = TSK_NULL;
+    /* The site after the last of the path's current segment */
+    tsk_id_t segment_end = end;
 
     tsk_tree_position_init(&tp, self->tree_sequence, 0);
 
@@ -2774,7 +2930,8 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
     path_parent[path_length] = max_likelihood_node;
 
     /* Build the tree at the last site, and then go through the trees in
-     * reverse, running the traceback at each site. */
+     * reverse, running the traceback at each site. The forward pass left
+     * the number of children of each node in this tree. */
     for (u = 0; u < virtual_root; u++) {
         tree[u].parent = virtual_root;
         tree[u].allelic_state = TSK_NULL;
@@ -2794,26 +2951,18 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
     }
     for (site = end - 1; site >= start; site--) {
         while (sites_position[site] < tp.interval.left) {
-            valid = tsk_tree_position_prev(&tp);
-            assert(valid);
-            (void) valid;
-            out = tsls_index_get_edges(self->index, tp.out.order);
-            in = tsls_index_get_edges(self->index, tp.in.order);
-            for (j = tp.out.start; j != tp.out.stop; j--) {
-                tree[out[j].child].parent = virtual_root;
-            }
-            for (j = tp.in.start; j != tp.in.stop; j--) {
-                tree[in[j].child].parent = in[j].parent;
+            tsls_hmm_traceback_step(self, &tp, TSK_DIR_REVERSE);
+            if (right_node != NULL_NODE
+                && !tsls_hmm_traceback_in_tree(self, right_node)) {
+                right_node = NULL_NODE;
             }
         }
         tree[virtual_root].allelic_state = self->index->ancestral_state[site];
         tsls_hmm_set_allelic_state(self, site);
-        u = path_parent[path_length];
-        while (tree[u].allelic_state == TSK_NULL) {
-            u = tree[u].parent;
+        match[site] = tsls_hmm_traceback_allele(tree, path_parent[path_length]);
+        if (right_node != NULL_NODE) {
+            right_allele = tsls_hmm_traceback_allele(tree, right_node);
         }
-        match[site] = tree[u].allelic_state;
-        tsls_hmm_clear_allelic_state(self, site);
 
         /* Traverse up the tree from the current node. The first node in the
          * list after this site that we meet tells us whether we need to
@@ -2827,17 +2976,53 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
         tsls_hmm_undo_traceback_entries(
             self, delta, delta->num_transition, delta->size, tree);
         assert(L[u].value >= 0);
-        recombine
-            = L[u].value >= self->ceiling[site] && self->ceiling_pse[site] <= L[u].site;
+        recombine = site > start && L[u].value >= self->ceiling[site]
+                    && self->ceiling_pse[site] <= L[u].site;
         tsls_hmm_undo_traceback_entries(self, delta, 0, delta->num_transition, tree);
-        if (recombine && site > start) {
-            max_likelihood_node = self->max_likelihood_node[site - 1];
-            assert(max_likelihood_node != NULL_NODE);
+        v = NULL_NODE;
+        if (recombine) {
+            v = self->max_likelihood_node[site - 1];
+            assert(v != NULL_NODE);
+            left_allele = tsls_hmm_traceback_allele(tree, v);
+        }
+        tsls_hmm_clear_allelic_state(self, site);
+
+        if (right_node != NULL_NODE) {
+            /* Whether the breakpoint to the right can move to this site,
+             * which the path's node here must not lose as its last */
+            tie = tsls_hmm_emission_cost(self, site, haplotype[site], match[site])
+                      + switch_cost[site + 1]
+                  == tsls_hmm_emission_cost(self, site, haplotype[site], right_allele)
+                         + switch_cost[site];
+            if (tie && !recombine && site > start) {
+                path_left_min[right_segment] = sites_position[site];
+            } else {
+                right_node = NULL_NODE;
+            }
+        }
+        if (recombine) {
+            /* Whether the breakpoint can move to the next site, which the
+             * path's node there must not lose as its last */
+            bound = site;
+            if (site + 1 < segment_end && tsls_hmm_traceback_in_tree(self, v)
+                && tsls_hmm_emission_cost(self, site, haplotype[site], match[site])
+                           + switch_cost[site]
+                       == tsls_hmm_emission_cost(
+                              self, site, haplotype[site], left_allele)
+                              + switch_cost[site + 1]) {
+                bound = tsls_hmm_traceback_right_bound(
+                    self, &tp, haplotype, match, v, site, segment_end);
+            }
             path_left[path_length] = sites_position[site];
+            path_left_min[path_length] = sites_position[site];
+            path_left_max[path_length] = sites_position[bound];
+            right_node = path_parent[path_length];
+            right_segment = path_length;
+            segment_end = site;
             path_length++;
             /* Start the next output edge */
             path_right[path_length] = sites_position[site];
-            path_parent[path_length] = max_likelihood_node;
+            path_parent[path_length] = v;
         }
     }
     if (self->flags & TSLS_EXTENDED_CHECKS) {
@@ -2849,6 +3034,8 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
         }
     }
     path_left[path_length] = start_pos;
+    path_left_min[path_length] = start_pos;
+    path_left_max[path_length] = start_pos;
     path_length++;
     *path_length_out = path_length;
 out:
@@ -2893,15 +3080,19 @@ out:
     return ret;
 }
 
-/* Run the Viterbi algorithm and traceback. If output is not NULL, the
- * normalised values and recombination_required flags stored in the
- * traceback at each site are also stored in output, with the maximum
- * likelihood (before normalisation) as the normalisation factor. */
+/* Run the Viterbi algorithm and traceback. The path's segments are listed
+ * from right to left. path_left_min and path_left_max give, for each
+ * segment, the first and last positions that its left end can move to
+ * without changing the likelihood of the path (see tsls_hmm_run_traceback).
+ * If output is not NULL, the normalised values and recombination_required
+ * flags stored in the traceback at each site are also stored in output,
+ * with the maximum likelihood (before normalisation) as the normalisation
+ * factor. */
 int
 tsls_hmm_viterbi(tsls_hmm_t *self, const tsls_hmm_params_t *params, tsk_id_t start,
     tsk_id_t end, const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
     size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
-    tsls_compressed_matrix_t *output)
+    double *path_left_min, double *path_left_max, tsls_compressed_matrix_t *output)
 {
     int ret = 0;
     bool valid_window = false;
@@ -2927,8 +3118,8 @@ tsls_hmm_viterbi(tsls_hmm_t *self, const tsls_hmm_params_t *params, tsk_id_t sta
     if (ret != 0) {
         goto out;
     }
-    ret = tsls_hmm_run_traceback(self, start, end, matched_haplotype, path_length,
-        path_left, path_right, path_parent);
+    ret = tsls_hmm_run_traceback(self, start, end, haplotype, matched_haplotype,
+        path_length, path_left, path_right, path_parent, path_left_min, path_left_max);
 out:
     /* Reset the per-site state for the next call. Only the sites in the
      * window can have been set, and resetting just these matters for short

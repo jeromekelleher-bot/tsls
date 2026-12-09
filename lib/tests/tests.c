@@ -216,7 +216,7 @@ test_forest_matching(void)
     /* The haplotype of node 1: C (under 3), C (ancestral), G, A (back mutation) */
     tsls_allele_t h[] = { 1, 1, 2, 0 };
     tsls_allele_t match[4];
-    double left[4], right[4];
+    double left[4], right[4], left_min[4], left_max[4];
     tsk_id_t parent[4];
     size_t path_length, j, k, l;
     double total;
@@ -228,8 +228,8 @@ test_forest_matching(void)
     ret = tsls_hmm_alloc(&hmm, &index, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
 
-    ret = tsls_hmm_viterbi(
-        &hmm, &params, 0, 4, h, match, &path_length, left, right, parent, NULL);
+    ret = tsls_hmm_viterbi(&hmm, &params, 0, 4, h, match, &path_length, left, right,
+        parent, left_min, left_max, NULL);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_EQUAL(path_length, 1);
     CU_ASSERT_EQUAL(parent[0], 1);
@@ -243,23 +243,23 @@ test_forest_matching(void)
     tsls_hmm_print_state(&hmm, _devnull);
 
     /* A window within the right tree, which is found by seeking backwards */
-    ret = tsls_hmm_viterbi(
-        &hmm, &params, 2, 4, h, match, &path_length, left, right, parent, NULL);
+    ret = tsls_hmm_viterbi(&hmm, &params, 2, 4, h, match, &path_length, left, right,
+        parent, left_min, left_max, NULL);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_EQUAL(path_length, 1);
     CU_ASSERT_EQUAL(parent[0], 1);
     CU_ASSERT_EQUAL(left[0], 6);
     CU_ASSERT_EQUAL(right[0], 10);
 
-    ret = tsls_hmm_viterbi(
-        &hmm, &params, 2, 1, h, match, &path_length, left, right, parent, NULL);
+    ret = tsls_hmm_viterbi(&hmm, &params, 2, 1, h, match, &path_length, left, right,
+        parent, left_min, left_max, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
 
     /* Viterbi with the values recorded */
     ret = tsls_compressed_matrix_alloc(&fm, 4, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_hmm_viterbi(
-        &hmm, &params, 0, 4, h, match, &path_length, left, right, parent, &fm);
+    ret = tsls_hmm_viterbi(&hmm, &params, 0, 4, h, match, &path_length, left, right,
+        parent, left_min, left_max, &fm);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_EQUAL(path_length, 1);
     CU_ASSERT_EQUAL(parent[0], 1);
@@ -316,7 +316,7 @@ test_bad_inputs(void)
     tsls_allele_t bad_h[] = { 1, 4, 2, 0 };
     tsls_allele_t impossible_h[] = { 3, 3, 3, 3 };
     tsls_allele_t match[4];
-    double left[4], right[4];
+    double left[4], right[4], left_min[4], left_max[4];
     tsk_id_t parent[4];
     size_t path_length;
     tsls_hmm_params_t params = { rho, zero_mu, 0 };
@@ -330,11 +330,11 @@ test_bad_inputs(void)
     ret = tsls_hmm_alloc(&hmm, &index, 0);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
 
-    ret = tsls_hmm_viterbi(
-        &hmm, &params, 0, 4, bad_h, match, &path_length, left, right, parent, NULL);
+    ret = tsls_hmm_viterbi(&hmm, &params, 0, 4, bad_h, match, &path_length, left, right,
+        parent, left_min, left_max, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
     ret = tsls_hmm_viterbi(&hmm, &params, 0, 4, impossible_h, match, &path_length, left,
-        right, parent, NULL);
+        right, parent, left_min, left_max, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE_EXTREME_MUTATION_PROBA);
 
     ret = tsls_compressed_matrix_alloc(&cm, 4, 1024);
@@ -348,8 +348,8 @@ test_bad_inputs(void)
     for (j = 0; j < sizeof(bad_thresholds) / sizeof(*bad_thresholds); j++) {
         bad_params = params;
         bad_params.prune_threshold = bad_thresholds[j];
-        ret = tsls_hmm_viterbi(
-            &hmm, &bad_params, 0, 4, h, match, &path_length, left, right, parent, NULL);
+        ret = tsls_hmm_viterbi(&hmm, &bad_params, 0, 4, h, match, &path_length, left,
+            right, parent, left_min, left_max, NULL);
         CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PRUNING);
         ret = tsls_hmm_forward(&hmm, &bad_params, h, &cm);
         CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PRUNING);
@@ -380,7 +380,7 @@ verify_params(tsls_hmm_t *hmm, const tsls_index_t *index,
     tsls_compressed_matrix_t fm[2];
     tsls_hmm_t *hmms[] = { hmm, &fresh };
     tsls_allele_t match[2][4];
-    double left[2][4], right[2][4];
+    double left[2][4], right[2][4], left_min[2][4], left_max[2][4];
     tsk_id_t parent[2][4];
     size_t path_length[2];
     size_t j, k;
@@ -389,7 +389,7 @@ verify_params(tsls_hmm_t *hmm, const tsls_index_t *index,
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     for (j = 0; j < 2; j++) {
         ret = tsls_hmm_viterbi(hmms[j], params, 0, 4, h, match[j], &path_length[j],
-            left[j], right[j], parent[j], NULL);
+            left[j], right[j], parent[j], left_min[j], left_max[j], NULL);
         CU_ASSERT_EQUAL_FATAL(ret, 0);
         ret = tsls_compressed_matrix_alloc(&fm[j], 4, 1024);
         CU_ASSERT_EQUAL_FATAL(ret, 0);
@@ -834,6 +834,84 @@ reference_path_log_likelihood(const reference_t *self, const tsls_hmm_params_t *
     return log_likelihood;
 }
 
+/* Returns the log likelihood of the specified path with a breakpoint moved
+ * to site j, or minus infinity if that is not a path with the same
+ * switches. The path copies a node v over the sites [first, site) and a
+ * node u over [site, last), for some site, and so then v over [first, j)
+ * and u over [j, last). Each must be in the tree over the whole interval
+ * between the sites it is copied at, as the path has another switch
+ * otherwise. v and u can be the same node: the path still switches at j. */
+static double
+reference_moved_log_likelihood(const reference_t *self, const tsls_hmm_params_t *params,
+    tsk_id_t start, tsk_id_t end, const tsls_allele_t *h, const tsk_id_t *path,
+    tsk_id_t first, tsk_id_t j, tsk_id_t last)
+{
+    const tsk_size_t N = self->num_nodes;
+    const double n = (double) N;
+    const double rho = params->recombination_rate[j];
+    const tsk_id_t v = path[first];
+    const tsk_id_t u = path[last - 1];
+    tsk_id_t *moved = test_malloc(self->num_sites * sizeof(tsk_id_t));
+    double log_likelihood = -INFINITY;
+    bool valid = true;
+    tsk_size_t index;
+    tsk_id_t k;
+
+    memcpy(moved, path, self->num_sites * sizeof(tsk_id_t));
+    for (k = first; k < last; k++) {
+        moved[k] = k < j ? v : u;
+        index = (tsk_size_t) k * N + (tsk_size_t) moved[k];
+        valid = valid && self->present[index]
+                && (k == first || k == j || self->continuous[index]);
+    }
+    if (valid) {
+        log_likelihood
+            = reference_path_log_likelihood(self, params, start, end, h, moved);
+        if (u == v && self->continuous[(tsk_size_t) j * N + (tsk_size_t) u]) {
+            /* The switch at j was counted as staying */
+            log_likelihood += log(rho / n) - log(1 - rho + rho / n);
+        }
+    }
+    free(moved);
+    return log_likelihood;
+}
+
+/* Find the first and last sites that the breakpoint at site of the
+ * specified path can move to without changing the likelihood of the path,
+ * by moving it a site at a time for as long as the likelihood stays the
+ * same. The path copies one node over the sites [first, site) and another
+ * over [site, last), and both keep at least one site. */
+static void
+reference_breakpoint_range(const reference_t *self, const tsls_hmm_params_t *params,
+    tsk_id_t start, tsk_id_t end, const tsls_allele_t *h, const tsk_id_t *path,
+    tsk_id_t first, tsk_id_t site, tsk_id_t last, tsk_id_t *range_first,
+    tsk_id_t *range_last)
+{
+    const double value = reference_moved_log_likelihood(
+        self, params, start, end, h, path, first, site, last);
+    tsk_id_t j;
+
+    CU_ASSERT_FATAL(value > -INFINITY);
+    j = site;
+    while (j - 1 > first
+           && fabs(reference_moved_log_likelihood(
+                       self, params, start, end, h, path, first, j - 1, last)
+                   - value)
+                  < 1e-9) {
+        j--;
+    }
+    *range_first = j;
+    j = site;
+    while (j + 1 < last
+           && fabs(reference_moved_log_likelihood(
+                       self, params, start, end, h, path, first, j + 1, last)
+                   - value)
+                  < 1e-9) {
+        j++;
+    }
+    *range_last = j;
+}
+
 /* Compute the normalised forward probabilities F and the normalisation
  * factors c. We start from the uniform distribution over the n nodes, of
  * which the nodes not in the tree at the first site are lost. Recombination
@@ -1047,10 +1125,11 @@ decode_site(const fixture_t *self, const tsls_compressed_matrix_t *matrix,
 }
 
 /* Run Viterbi over the sites [start, end) and check the path: its segments
- * tile the window, its nodes are in the tree at each site, and the matched
- * haplotype is the alleles of its nodes. If matrix is not NULL, the values
- * are stored in it. Returns the log likelihood of the path under the
- * reference model. */
+ * tile the window, its nodes are in the tree at each site, the matched
+ * haplotype is the alleles of its nodes, and the range of positions that
+ * each breakpoint can have is that of the reference. If matrix is not NULL,
+ * the values are stored in it. Returns the log likelihood of the path under
+ * the reference model. */
 static double
 check_viterbi_path(const fixture_t *self, tsls_hmm_t *hmm,
     const tsls_hmm_params_t *params, tsk_id_t start, tsk_id_t end,
@@ -1064,13 +1143,17 @@ check_viterbi_path(const fixture_t *self, tsls_hmm_t *hmm,
     double *left = test_malloc(m * sizeof(double));
     double *right = test_malloc(m * sizeof(double));
     tsk_id_t *parent = test_malloc(m * sizeof(tsk_id_t));
+    double *left_min = test_malloc(m * sizeof(double));
+    double *left_max = test_malloc(m * sizeof(double));
     tsk_id_t *path = test_malloc(m * sizeof(tsk_id_t));
+    /* The first site of each segment, and the end of the window */
+    tsk_id_t *first = test_malloc((m + 1) * sizeof(tsk_id_t));
     size_t path_length, k;
     double log_likelihood;
-    tsk_id_t j;
+    tsk_id_t j, range_first, range_last;
 
-    ret = tsls_hmm_viterbi(
-        hmm, params, start, end, h, match, &path_length, left, right, parent, matrix);
+    ret = tsls_hmm_viterbi(hmm, params, start, end, h, match, &path_length, left, right,
+        parent, left_min, left_max, matrix);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_FATAL(path_length >= 1 && path_length <= (size_t) (end - start));
     /* The segments are listed from right to left */
@@ -1084,10 +1167,12 @@ check_viterbi_path(const fixture_t *self, tsls_hmm_t *hmm,
         }
     }
     k = path_length - 1;
+    first[k] = start;
     for (j = start; j < end; j++) {
         while (reference->position[j] >= right[k]) {
             CU_ASSERT_FATAL(k > 0);
             k--;
+            first[k] = j;
         }
         path[j] = parent[k];
         CU_ASSERT_FATAL(0 <= path[j] && path[j] < (tsk_id_t) N);
@@ -1096,11 +1181,22 @@ check_viterbi_path(const fixture_t *self, tsls_hmm_t *hmm,
     }
     log_likelihood
         = reference_path_log_likelihood(reference, params, start, end, h, path);
+    CU_ASSERT_EQUAL(left_min[path_length - 1], left[path_length - 1]);
+    CU_ASSERT_EQUAL(left_max[path_length - 1], left[path_length - 1]);
+    for (k = 0; k + 1 < path_length; k++) {
+        reference_breakpoint_range(reference, params, start, end, h, path, first[k + 1],
+            first[k], k == 0 ? end : first[k - 1], &range_first, &range_last);
+        CU_ASSERT_EQUAL(left_min[k], reference->position[range_first]);
+        CU_ASSERT_EQUAL(left_max[k], reference->position[range_last]);
+    }
     free(match);
     free(left);
     free(right);
     free(parent);
+    free(left_min);
+    free(left_max);
     free(path);
+    free(first);
     return log_likelihood;
 }
 
@@ -1482,6 +1578,8 @@ typedef struct {
     double left[MAX_TEST_SITES];
     double right[MAX_TEST_SITES];
     tsk_id_t parent[MAX_TEST_SITES];
+    double left_min[MAX_TEST_SITES];
+    double left_max[MAX_TEST_SITES];
     tsls_allele_t match[MAX_TEST_SITES];
 } viterbi_result_t;
 
@@ -1494,7 +1592,8 @@ run_viterbi(tsls_hmm_t *hmm, const tsls_hmm_params_t *params, tsk_id_t start,
     CU_ASSERT_FATAL(hmm->num_sites <= MAX_TEST_SITES);
     memset(result, 0, sizeof(*result));
     ret = tsls_hmm_viterbi(hmm, params, start, end, h, result->match,
-        &result->path_length, result->left, result->right, result->parent, NULL);
+        &result->path_length, result->left, result->right, result->parent,
+        result->left_min, result->left_max, NULL);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
 }
 
@@ -1506,6 +1605,10 @@ verify_results_equal(const viterbi_result_t *a, const viterbi_result_t *b)
     CU_ASSERT_EQUAL(memcmp(a->right, b->right, a->path_length * sizeof(*a->right)), 0);
     CU_ASSERT_EQUAL(
         memcmp(a->parent, b->parent, a->path_length * sizeof(*a->parent)), 0);
+    CU_ASSERT_EQUAL(
+        memcmp(a->left_min, b->left_min, a->path_length * sizeof(*a->left_min)), 0);
+    CU_ASSERT_EQUAL(
+        memcmp(a->left_max, b->left_max, a->path_length * sizeof(*a->left_max)), 0);
     CU_ASSERT_EQUAL(memcmp(a->match, b->match, sizeof(a->match)), 0);
 }
 
@@ -1630,7 +1733,7 @@ test_many_alleles(void)
     const char *missing_ancestral[] = { "d001", "d000" };
     tsk_size_t num_listed[] = { 3 };
     tsls_allele_t h[1], match[1];
-    double left[1], right[1];
+    double left[1], right[1], left_min[1], left_max[1];
     tsk_id_t parent[1];
     size_t path_length;
     double rho_values[] = { 0.1 };
@@ -1660,15 +1763,15 @@ test_many_alleles(void)
     ret = tsls_hmm_alloc(&hmm, &index, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     h[0] = TSLS_MAX_ALLELES - 1;
-    ret = tsls_hmm_viterbi(
-        &hmm, &params, 0, 1, h, match, &path_length, left, right, parent, NULL);
+    ret = tsls_hmm_viterbi(&hmm, &params, 0, 1, h, match, &path_length, left, right,
+        parent, left_min, left_max, NULL);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_EQUAL(path_length, 1);
     CU_ASSERT_EQUAL(parent[0], 0);
     CU_ASSERT_EQUAL(match[0], TSLS_MAX_ALLELES - 1);
     h[0] = TSLS_MAX_ALLELES;
-    ret = tsls_hmm_viterbi(
-        &hmm, &params, 0, 1, h, match, &path_length, left, right, parent, NULL);
+    ret = tsls_hmm_viterbi(&hmm, &params, 0, 1, h, match, &path_length, left, right,
+        parent, left_min, left_max, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
     tsls_hmm_free(&hmm);
     tsls_index_free(&index);
@@ -1711,7 +1814,7 @@ test_no_sites(void)
     tsls_allele_t h[1] = { 0 };
     tsls_allele_t match[1];
     double norm[1] = { 1 };
-    double left[1], right[1];
+    double left[1], right[1], left_min[1], left_max[1];
     tsk_id_t parent[1];
     size_t path_length;
 
@@ -1737,11 +1840,11 @@ test_no_sites(void)
     CU_ASSERT_EQUAL(ret, 0);
     CU_ASSERT_EQUAL(norm[0], 1);
     tsls_sweep_free(&sweep);
-    ret = tsls_hmm_viterbi(
-        &hmm, &params, 0, 0, h, match, &path_length, left, right, parent, NULL);
+    ret = tsls_hmm_viterbi(&hmm, &params, 0, 0, h, match, &path_length, left, right,
+        parent, left_min, left_max, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
-    ret = tsls_hmm_viterbi(
-        &hmm, &params, 0, 1, h, match, &path_length, left, right, parent, NULL);
+    ret = tsls_hmm_viterbi(&hmm, &params, 0, 1, h, match, &path_length, left, right,
+        parent, left_min, left_max, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
     CU_ASSERT_EQUAL(tsls_hmm_get_mean_traceback_size(&hmm), 0);
     CU_ASSERT_EQUAL(tsls_hmm_get_mean_delta_size(&hmm), 0);
@@ -1781,7 +1884,7 @@ test_bad_arguments(void)
     for (j = 0; j < sizeof(bad_windows) / sizeof(*bad_windows); j++) {
         ret = tsls_hmm_viterbi(&hmm, &params, bad_windows[j][0], bad_windows[j][1], h,
             result.match, &result.path_length, result.left, result.right, result.parent,
-            NULL);
+            result.left_min, result.left_max, NULL);
         CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
     }
 
@@ -1789,7 +1892,8 @@ test_bad_arguments(void)
     ret = tsls_compressed_matrix_alloc(&matrix, 4, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_hmm_viterbi(&hmm, &params, 0, 4, low_h, result.match, &result.path_length,
-        result.left, result.right, result.parent, NULL);
+        result.left, result.right, result.parent, result.left_min, result.left_max,
+        NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
     ret = tsls_hmm_forward(&hmm, &params, low_h, &matrix);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
@@ -1804,7 +1908,8 @@ test_bad_arguments(void)
     ret = tsls_compressed_matrix_alloc(&matrix, 3, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_hmm_viterbi(&hmm, &params, 0, 3, h, result.match, &result.path_length,
-        result.left, result.right, result.parent, &matrix);
+        result.left, result.right, result.parent, result.left_min, result.left_max,
+        &matrix);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
     ret = tsls_hmm_forward(&hmm, &params, h, &matrix);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
@@ -1868,7 +1973,8 @@ test_match_impossible(void)
     fixture_matrix_alloc(&fixture, &matrix);
 
     ret = tsls_hmm_viterbi(hmm, &params, 0, 3, h, result.match, &result.path_length,
-        result.left, result.right, result.parent, NULL);
+        result.left, result.right, result.parent, result.left_min, result.left_max,
+        NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
     ret = tsls_hmm_forward(hmm, &params, h, &matrix);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
@@ -1882,12 +1988,14 @@ test_match_impossible(void)
     /* The error says why, if the rates there are extreme */
     rho_values[1] = 0;
     ret = tsls_hmm_viterbi(hmm, &params, 0, 3, h, result.match, &result.path_length,
-        result.left, result.right, result.parent, NULL);
+        result.left, result.right, result.parent, result.left_min, result.left_max,
+        NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE_ZERO_RECOMB_PRECISION);
     for (j = 0; j < sizeof(extreme) / sizeof(*extreme); j++) {
         mu_values[1] = extreme[j];
         ret = tsls_hmm_viterbi(hmm, &params, 0, 3, h, result.match, &result.path_length,
-            result.left, result.right, result.parent, NULL);
+            result.left, result.right, result.parent, result.left_min, result.left_max,
+            NULL);
         CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE_EXTREME_MUTATION_PROBA);
     }
     rho_values[1] = 0.1;
@@ -1913,11 +2021,13 @@ test_match_impossible(void)
     fixture_init(&fixture);
     mu_values[2] = NAN;
     ret = tsls_hmm_viterbi(hmm, &params, 0, 4, h, result.match, &result.path_length,
-        result.left, result.right, result.parent, NULL);
+        result.left, result.right, result.parent, result.left_min, result.left_max,
+        NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
     rho_values[2] = 0;
     ret = tsls_hmm_viterbi(hmm, &params, 0, 4, h, result.match, &result.path_length,
-        result.left, result.right, result.parent, NULL);
+        result.left, result.right, result.parent, result.left_min, result.left_max,
+        NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE_ZERO_RECOMB_PRECISION);
     /* The site is outside this window */
     check_viterbi_window(&fixture, &params, 0, 2, h, CHECK_EXACT);
@@ -2043,6 +2153,150 @@ test_tree_transitions(void)
         CU_ASSERT_EQUAL(result.right[1], 9);
         CU_ASSERT_EQUAL(memcmp(result.match, h_k, sizeof(h_k)), 0);
     }
+    fixture_free(&fixture);
+}
+
+#define RANGE_NUM_SITES 12
+
+/* Node 0 is the root and nodes 1 and 2 are leaves, with a site at each of
+ * the positions 0 to 11, and the specified edges. Nodes 1 and 2 have C at
+ * sites 1, 4, 10 and 11, node 1 at site 2 and node 2 at site 9. The other
+ * nodes have no mutations. */
+static void
+build_range_ts(tsk_treeseq_t *ts, tsk_size_t num_edges, const edge_spec_t *edges)
+{
+    const double time[] = { 2, 0, 0, 1, 0.5 };
+    const tsk_id_t shared[] = { 1, 4, 10, 11 };
+    double position[RANGE_NUM_SITES];
+    mutation_spec_t mutations[10];
+    tsk_size_t j;
+
+    for (j = 0; j < RANGE_NUM_SITES; j++) {
+        position[j] = (double) j;
+    }
+    for (j = 0; j < 4; j++) {
+        mutations[2 * j].site = shared[j];
+        mutations[2 * j].node = 1;
+        mutations[2 * j].derived_state = "C";
+        mutations[2 * j + 1].site = shared[j];
+        mutations[2 * j + 1].node = 2;
+        mutations[2 * j + 1].derived_state = "C";
+    }
+    mutations[8].site = 2;
+    mutations[8].node = 1;
+    mutations[8].derived_state = "C";
+    mutations[9].site = 9;
+    mutations[9].node = 2;
+    mutations[9].derived_state = "C";
+    build_ts(ts, RANGE_NUM_SITES, 5, time, num_edges, edges, RANGE_NUM_SITES, position,
+        10, mutations);
+}
+
+/* The range of positions that a breakpoint of the path can have. The query
+ * has the allele of node 1 at site 2 and of node 2 at site 9, the only
+ * sites at which they differ, so that it copies node 1 and then node 2,
+ * with the breakpoint at any of the sites 3 to 9 if both are in the tree
+ * throughout. At sites 0 and 6 the query has an allele that neither has.
+ * The costs of nodes 1 and 2 at site 6 are sums of the same terms in a
+ * different order, which rounding can make differ: Viterbi then puts the
+ * breakpoint at site 6 rather than the last site it can be at, and the
+ * last is found by moving it. */
+static void
+test_breakpoint_ranges(void)
+{
+    const edge_spec_t one_tree[] = { { 0, 12, 0, 1 }, { 0, 12, 0, 2 } };
+    /* Node 4 moves at 5.5 and 7.5, so the trees change around site 6 */
+    const edge_spec_t trees_change[] = {
+        { 0, 12, 0, 1 },
+        { 0, 12, 0, 2 },
+        { 0, 12, 0, 3 },
+        { 0, 5.5, 3, 4 },
+        { 5.5, 7.5, 0, 4 },
+        { 7.5, 12, 3, 4 },
+    };
+    /* Node 1 is not in the tree from 7.5, so is last copied at site 7 */
+    const edge_spec_t left_node_leaves[] = { { 0, 7.5, 0, 1 }, { 0, 12, 0, 2 } };
+    /* Node 1 is not in the tree between sites 5 and 6, so copying it at
+     * both needs a switch */
+    const edge_spec_t left_node_gap[] = {
+        { 0, 5.2, 0, 1 },
+        { 5.6, 12, 0, 1 },
+        { 0, 12, 0, 2 },
+    };
+    /* Node 2 is not in the tree before 3.5, so is first copied at site 4 */
+    const edge_spec_t right_node_enters[] = { { 0, 12, 0, 1 }, { 3.5, 12, 0, 2 } };
+    /* Node 2 is not in the tree between sites 4 and 5 */
+    const edge_spec_t right_node_gap[] = {
+        { 0, 12, 0, 1 },
+        { 0, 4.2, 0, 2 },
+        { 4.6, 12, 0, 2 },
+    };
+    /* The edges of each example, the first and last sites that the
+     * breakpoint can be at, and whether rounding moves the breakpoint */
+    const struct {
+        const edge_spec_t *edges;
+        tsk_size_t num_edges;
+        double first;
+        double last;
+        bool rounding;
+    } examples[] = {
+        { one_tree, 2, 3, 9, true },
+        { trees_change, 6, 3, 9, true },
+        { left_node_leaves, 2, 3, 8, true },
+        { left_node_gap, 3, 3, 6, false },
+        { right_node_enters, 2, 4, 9, true },
+        { right_node_gap, 3, 5, 9, true },
+    };
+    const tsls_allele_t h[] = { 1, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1 };
+    double rho_values[RANGE_NUM_SITES], mu_values[RANGE_NUM_SITES];
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
+    viterbi_result_t result;
+    fixture_t fixture;
+    uint64_t rng = 1;
+    double rho_value, mu_value;
+    tsk_size_t j;
+    int k, num_before_last;
+
+    for (j = 0; j < sizeof(examples) / sizeof(*examples); j++) {
+        build_range_ts(&fixture.ts, examples[j].num_edges, examples[j].edges);
+        fixture_init(&fixture);
+        num_before_last = 0;
+        for (k = 0; k < 400; k++) {
+            rho_value = 0.05 + 0.25 * rng_uniform(&rng);
+            mu_value = 1e-4 + 9.9e-3 * rng_uniform(&rng);
+            constant_rates(RANGE_NUM_SITES, rho_value, mu_value, rho_values, mu_values);
+            /* The ranges of every HMM are checked against the reference */
+            check_viterbi(&fixture, &params, h);
+            run_viterbi(
+                &fixture.hmm[HMM_DEFAULT], &params, 0, RANGE_NUM_SITES, h, &result);
+            CU_ASSERT_EQUAL_FATAL(result.path_length, 2);
+            CU_ASSERT_EQUAL(result.parent[0], 2);
+            CU_ASSERT_EQUAL(result.parent[1], 1);
+            CU_ASSERT_EQUAL(result.left_min[0], examples[j].first);
+            CU_ASSERT_EQUAL(result.left_max[0], examples[j].last);
+            CU_ASSERT_EQUAL(result.left_min[1], 0);
+            CU_ASSERT_EQUAL(result.left_max[1], 0);
+            if (result.left[0] < result.left_max[0]) {
+                CU_ASSERT_EQUAL(result.left[0], 6);
+                num_before_last++;
+            }
+        }
+        CU_ASSERT_EQUAL(num_before_last > 0, examples[j].rounding);
+        fixture_free(&fixture);
+    }
+
+    /* A window that the path leaves no room in: the breakpoint is at the
+     * only site it can be at */
+    build_range_ts(&fixture.ts, 2, one_tree);
+    fixture_init(&fixture);
+    constant_rates(RANGE_NUM_SITES, 0.2, 1e-3, rho_values, mu_values);
+    run_viterbi(&fixture.hmm[HMM_DEFAULT], &params, 2, 10, h, &result);
+    CU_ASSERT_EQUAL_FATAL(result.path_length, 2);
+    CU_ASSERT_EQUAL(result.left_min[0], 3);
+    CU_ASSERT_EQUAL(result.left_max[0], 9);
+    CU_ASSERT_EQUAL(result.left_min[1], 2);
+    CU_ASSERT_EQUAL(result.left_max[1], 2);
+    check_viterbi_window(&fixture, &params, 2, 10, h, CHECK_EXACT);
     fixture_free(&fixture);
 }
 
@@ -2284,7 +2538,8 @@ test_matrix_block_too_small(void)
     ret = tsls_compressed_matrix_alloc(&matrix, 3, 1024);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_hmm_viterbi(&hmm, &params, 0, 3, h, result.match, &result.path_length,
-        result.left, result.right, result.parent, &matrix);
+        result.left, result.right, result.parent, result.left_min, result.left_max,
+        &matrix);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_NO_MEMORY);
     ret = tsls_hmm_forward(&hmm, &params, h, &matrix);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_NO_MEMORY);
@@ -2713,13 +2968,13 @@ verify_node1_path(tsls_hmm_t *hmm, tsk_id_t start, tsk_id_t end)
     int ret;
     tsls_allele_t h[] = { 1, 1, 2, 0 };
     tsls_allele_t match[4];
-    double left[4], right[4];
+    double left[4], right[4], left_min[4], left_max[4];
     tsk_id_t parent[4];
     size_t path_length;
     tsls_hmm_params_t params = { rho, mu, 0 };
 
-    ret = tsls_hmm_viterbi(
-        hmm, &params, start, end, h, match, &path_length, left, right, parent, NULL);
+    ret = tsls_hmm_viterbi(hmm, &params, start, end, h, match, &path_length, left, right,
+        parent, left_min, left_max, NULL);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_EQUAL(path_length, 1);
     CU_ASSERT_EQUAL(parent[0], 1);
@@ -2840,6 +3095,7 @@ main(int argc, char **argv)
         { "test_bad_arguments", test_bad_arguments },
         { "test_match_impossible", test_match_impossible },
         { "test_tree_transitions", test_tree_transitions },
+        { "test_breakpoint_ranges", test_breakpoint_ranges },
         { "test_walk_caches", test_walk_caches },
         { "test_sparse_sites", test_sparse_sites },
         { "test_sparse_many_nodes", test_sparse_many_nodes },

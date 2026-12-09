@@ -539,9 +539,9 @@ out:
 }
 
 /* Run the Viterbi algorithm, returning (path_length, left, right, parent,
- * matched_haplotype), followed, if with_matrix, by the compressed matrix of
- * normalised Viterbi values with flags. Storing the values processes every
- * site densely, so only a run without them takes sparse_min_sites. */
+ * matched_haplotype, left_min, left_max), followed, if with_matrix, by the
+ * compressed matrix of normalised Viterbi values with flags. Storing the values
+ * processes every site densely, so only a run without them takes sparse_min_sites. */
 static PyObject *
 Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
 {
@@ -562,6 +562,8 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     PyArrayObject *right = NULL;
     PyArrayObject *parent = NULL;
     PyArrayObject *match = NULL;
+    PyArrayObject *left_min = NULL;
+    PyArrayObject *left_max = NULL;
     tsls_hmm_params_t params;
     tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
@@ -615,7 +617,10 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     right = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
     parent = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT32);
     match = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT8);
-    if (left == NULL || right == NULL || parent == NULL || match == NULL) {
+    left_min = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
+    left_max = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
+    if (left == NULL || right == NULL || parent == NULL || match == NULL
+        || left_min == NULL || left_max == NULL) {
         goto out;
     }
     /* Sites outside [start, end) aren't matched, and are missing data */
@@ -633,7 +638,8 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     err = tsls_hmm_viterbi(self->hmm, &params, (tsk_id_t) start, (tsk_id_t) end,
         (tsls_allele_t *) PyArray_DATA(haplotype_array),
         (tsls_allele_t *) PyArray_DATA(match), &num_edges, PyArray_DATA(left),
-        PyArray_DATA(right), PyArray_DATA(parent), with_matrix ? &cm : NULL);
+        PyArray_DATA(right), PyArray_DATA(parent), PyArray_DATA(left_min),
+        PyArray_DATA(left_max), with_matrix ? &cm : NULL);
     Py_END_ALLOW_THREADS
     if (err != 0) {
         handle_library_error(err);
@@ -644,11 +650,11 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
         if (matrix == NULL) {
             goto out;
         }
-        ret = Py_BuildValue(
-            "(kNNNNN)", (unsigned long) num_edges, left, right, parent, match, matrix);
+        ret = Py_BuildValue("(kNNNNNNN)", (unsigned long) num_edges, left, right, parent,
+            match, left_min, left_max, matrix);
     } else {
-        ret = Py_BuildValue(
-            "(kNNNN)", (unsigned long) num_edges, left, right, parent, match);
+        ret = Py_BuildValue("(kNNNNNN)", (unsigned long) num_edges, left, right, parent,
+            match, left_min, left_max);
     }
     if (ret == NULL) {
         goto out;
@@ -657,6 +663,8 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     right = NULL;
     parent = NULL;
     match = NULL;
+    left_min = NULL;
+    left_max = NULL;
     matrix = NULL;
 out:
     if (cm_allocated) {
@@ -669,6 +677,8 @@ out:
     Py_XDECREF(right);
     Py_XDECREF(parent);
     Py_XDECREF(match);
+    Py_XDECREF(left_min);
+    Py_XDECREF(left_max);
     Py_XDECREF(matrix);
     return ret;
 }
