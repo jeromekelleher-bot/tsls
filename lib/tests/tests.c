@@ -115,6 +115,7 @@ test_allele_encoding(void)
     tsk_treeseq_t ts;
     tsls_index_t index;
     tsk_size_t j;
+    tsk_size_t num_parents = 0;
     tsk_mutation_t *mutation;
     site_alleles_t site_alleles;
     const char *too_few[] = { "A", "C" };
@@ -141,9 +142,13 @@ test_allele_encoding(void)
     for (j = 0; j < tsk_treeseq_get_num_mutations(&ts); j++) {
         mutation = &ts.site_mutations_mem[j];
         CU_ASSERT_EQUAL(index.mutation_node[mutation->id], mutation->node);
+        CU_ASSERT_EQUAL(index.mutation_parent[mutation->id], mutation->parent);
+        num_parents += mutation->parent != TSK_NULL;
         CU_ASSERT_EQUAL(index.mutation_derived_state[mutation->id],
             acgt_code(mutation->derived_state[0]));
     }
+    /* Some of the mutations are above others */
+    CU_ASSERT(num_parents > 0);
     for (j = 0; j < tsk_treeseq_get_num_sites(&ts); j++) {
         CU_ASSERT_EQUAL(
             index.site_mutations_offset[j + 1] - index.site_mutations_offset[j],
