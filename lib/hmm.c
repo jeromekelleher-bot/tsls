@@ -913,12 +913,9 @@ out:
     return ret;
 }
 
-static void tsls_hmm_free_sweep(tsls_hmm_t *self);
-
 int
 tsls_hmm_free(tsls_hmm_t *self)
 {
-    tsls_hmm_free_sweep(self);
     tsls_large_free_array(self->tree, self->num_nodes);
     tsls_large_free_array(self->likelihood, self->num_nodes);
     tsls_large_free_array(self->num_children, self->num_nodes);
@@ -1556,14 +1553,20 @@ emission_probability(
 }
 
 static inline int
-check_haplotype_state(const tsls_hmm_t *self, tsk_id_t site, tsls_allele_t state)
+check_site_allele(const tsls_index_t *index, tsk_id_t site, tsls_allele_t state)
 {
-    const tsk_size_t num_alleles = self->index->num_alleles[site];
+    const tsk_size_t num_alleles = index->num_alleles[site];
 
     if (state < TSLS_MISSING_DATA || (state >= 0 && (tsk_size_t) state >= num_alleles)) {
         return TSLS_ERR_BAD_HAPLOTYPE_ALLELE;
     }
     return 0;
+}
+
+static inline int
+check_haplotype_state(const tsls_hmm_t *self, tsk_id_t site, tsls_allele_t state)
+{
+    return check_site_allele(self->index, site, state);
 }
 
 static inline double
@@ -2854,15 +2857,13 @@ out:
 }
 
 /* Free the memory of the traceback, which grows to what the largest run
- * needed, and go back to one block, and the working memory of
- * tsls_hmm_allele_probabilities. The traceback of the last run is lost;
+ * needed, and go back to one block. The traceback of the last run is lost;
  * its statistics are kept. This must not be called during a run. */
 int
 tsls_hmm_release_memory(tsls_hmm_t *self)
 {
     int ret = 0;
 
-    tsls_hmm_free_sweep(self);
     memset(self->traceback, 0, self->num_sites * sizeof(*self->traceback));
     tsls_blockalloc_free(&self->traceback_allocator);
     if (tsls_blockalloc_init(&self->traceback_allocator, self->traceback_block_size)
@@ -2996,14 +2997,58 @@ out:
     return ret;
 }
 
+double
+tsls_hmm_get_mean_traceback_size(tsls_hmm_t *self)
+{
+    if (self->num_sites == 0) {
+        return 0;
+    }
+    return (double) self->total_traceback_size / ((double) self->num_sites);
+}
+
+double
+tsls_hmm_get_mean_delta_size(const tsls_hmm_t *self)
+{
+    if (self->stats_num_sites == 0) {
+        return 0;
+    }
+    return (double) self->total_delta_size / (double) self->stats_num_sites;
+}
+
+double
+tsls_hmm_get_mean_num_values(const tsls_hmm_t *self)
+{
+    if (self->stats_num_sites == 0) {
+        return 0;
+    }
+    return (double) self->stats_total_values / (double) self->stats_num_sites;
+}
+
+double
+tsls_hmm_get_mean_num_updated(const tsls_hmm_t *self)
+{
+    if (self->stats_num_sites == 0) {
+        return 0;
+    }
+    return (double) self->stats_total_updated / (double) self->stats_num_sites;
+}
+
+size_t
+tsls_hmm_get_total_memory(tsls_hmm_t *self)
+{
+    return self->traceback_allocator.total_size;
+}
+
 /*===================================================================
- * Allele probabilities
+ * Sweep
  *===================================================================
  */
 
-/* The probability that each site was copied from a node with each allele,
- * which is the sum over those nodes of the product of the forward and
- * backward values, without storing either matrix.
+/* A tsls_sweep_t gives the probability that each site of a haplotype was
+ * copied from a node with each allele, which is the sum over those nodes
+ * of the product of the forward and backward values, without storing
+ * either matrix. It has its own state, which is as large as a tree, and
+ * shares nothing with a tsls_hmm_t but the index.
  *
  * At a site where the haplotype is missing, every node has the same
  * emission, so the forward recursion applies one affine map to the value
@@ -3047,88 +3092,7 @@ out:
 #define SUM_G  2
 #define SUM_FG 3
 
-/* What a walk to the root reads for the node in a slot */
-typedef struct {
-    double sums[4];
-    /* The slot of the parent, or -1 */
-    int32_t parent;
-    int32_t num_children;
-} tsls_slot_tree_t;
-
-typedef struct {
-    /* The node in the slot, or TSK_NULL if it is free */
-    tsk_id_t node;
-    /* The y of the forward and backward values. The forward pass uses f. */
-    double f;
-    double g;
-    /* The node's value in the snapshot snap_key */
-    double snap_value;
-    tsk_id_t snap_key;
-    /* The node's allele at allele_site */
-    tsk_id_t allele_site;
-    tsls_allele_t allele;
-    /* The last change of tree at which the node was left with no edges */
-    uint32_t isolated_at;
-    /* The number of children not yet added to the node's sums */
-    int32_t pending;
-} tsls_slot_value_t;
-
-typedef struct tsls_sweep_t {
-    const tsls_hmm_t *hmm;
-    const tsls_allele_t *haplotype;
-    /* The slot of each node, or -1 if it is not in the tree */
-    int32_t *slot;
-    /* The f of the nodes that the forward pass saw leave the tree, for
-     * when they come back in the backward pass */
-    double *returning;
-    tsls_slot_tree_t *tree;
-    tsls_slot_value_t *value;
-    int32_t *free_slots;
-    /* The slots of the nodes left with no edges by the removals of a
-     * change of tree: they have left the tree unless an edge is inserted
-     * for them */
-    int32_t *isolated;
-    int32_t *stack;
-    int32_t num_slots;
-    int32_t num_free;
-    int32_t num_isolated;
-    uint32_t tree_change;
-    /* The number of nodes in the tree, and the sums of f, g and f * g
-     * over them */
-    double num_tree;
-    double total_f;
-    double total_g;
-    double total_fg;
-    /* The current frame */
-    double P;
-    double S;
-    /* The frame of the forward values at each site */
-    double *frame_P;
-    double *frame_S;
-    /* For each break, the frame before it and the recombination term */
-    bool *is_break;
-    double *pre_P;
-    double *pre_S;
-    double *pre_b;
-    /* The snapshot before the break at site j is entries snap_start[j] to
-     * snap_end[j] of snap_nodes and snap_values. Snapshot num_sites is of
-     * the y after the last site, if it is not a break. */
-    size_t *snap_start;
-    size_t *snap_end;
-    tsk_id_t *snap_nodes;
-    double *snap_values;
-    size_t snap_size;
-    size_t snap_capacity;
-    /* The nodes that leave the tree in the forward pass, with the left
-     * end of the tree that they are not in and their y */
-    double *leave_position;
-    tsk_id_t *leave_node;
-    double *leave_value;
-    size_t num_left;
-    size_t leave_capacity;
-} tsls_sweep_t;
-
-static void
+int
 tsls_sweep_free(tsls_sweep_t *self)
 {
     tsls_safe_free(self->slot);
@@ -3151,17 +3115,21 @@ tsls_sweep_free(tsls_sweep_t *self)
     tsls_safe_free(self->leave_position);
     tsls_safe_free(self->leave_node);
     tsls_safe_free(self->leave_value);
+    return 0;
 }
 
-static int WARN_UNUSED
-tsls_sweep_alloc(tsls_sweep_t *self, const tsls_hmm_t *hmm)
+/* The index is borrowed, and must not be changed or freed while the sweep
+ * is in use. An index can be shared between sweeps (including in
+ * different threads). */
+int
+tsls_sweep_alloc(tsls_sweep_t *self, const tsls_index_t *index)
 {
     int ret = 0;
-    const size_t N = TSK_MAX(hmm->num_nodes, 1);
-    const size_t num_sites = hmm->num_sites;
+    const size_t N = TSK_MAX(index->num_nodes, 1);
+    const size_t num_sites = index->num_sites;
 
     memset(self, 0, sizeof(*self));
-    self->hmm = hmm;
+    self->index = index;
     /* The arrays by slot are as long as the number of nodes, but only the
      * slots that are used are written to */
     self->slot = malloc(N * sizeof(*self->slot));
@@ -3171,12 +3139,12 @@ tsls_sweep_alloc(tsls_sweep_t *self, const tsls_hmm_t *hmm)
     self->free_slots = malloc(N * sizeof(*self->free_slots));
     self->isolated = malloc(N * sizeof(*self->isolated));
     self->stack = malloc(N * sizeof(*self->stack));
-    self->frame_P = malloc(num_sites * sizeof(*self->frame_P));
-    self->frame_S = malloc(num_sites * sizeof(*self->frame_S));
-    self->is_break = malloc(num_sites * sizeof(*self->is_break));
-    self->pre_P = malloc(num_sites * sizeof(*self->pre_P));
-    self->pre_S = malloc(num_sites * sizeof(*self->pre_S));
-    self->pre_b = malloc(num_sites * sizeof(*self->pre_b));
+    self->frame_P = malloc((num_sites + 1) * sizeof(*self->frame_P));
+    self->frame_S = malloc((num_sites + 1) * sizeof(*self->frame_S));
+    self->is_break = malloc((num_sites + 1) * sizeof(*self->is_break));
+    self->pre_P = malloc((num_sites + 1) * sizeof(*self->pre_P));
+    self->pre_S = malloc((num_sites + 1) * sizeof(*self->pre_S));
+    self->pre_b = malloc((num_sites + 1) * sizeof(*self->pre_b));
     self->snap_start = calloc(num_sites + 1, sizeof(*self->snap_start));
     self->snap_end = calloc(num_sites + 1, sizeof(*self->snap_end));
     if (self->slot == NULL || self->returning == NULL || self->tree == NULL
@@ -3189,51 +3157,11 @@ tsls_sweep_alloc(tsls_sweep_t *self, const tsls_hmm_t *hmm)
     return ret;
 }
 
-static void
-tsls_hmm_free_sweep(tsls_hmm_t *self)
-{
-    if (self->sweep != NULL) {
-        tsls_sweep_free(self->sweep);
-        free(self->sweep);
-        self->sweep = NULL;
-    }
-}
-
-/* Returns the sweep of the HMM, ready for a run on the haplotype, in
- * *sweep. The memory is kept between runs, so that a run does not map and
- * unmap it. */
-static int WARN_UNUSED
-tsls_hmm_get_sweep(
-    tsls_hmm_t *self, const tsls_allele_t *haplotype, tsls_sweep_t **sweep)
-{
-    int ret = 0;
-
-    if (self->sweep == NULL) {
-        self->sweep = malloc(sizeof(*self->sweep));
-        if (self->sweep == NULL) {
-            ret = TSLS_ERR_NO_MEMORY;
-            goto out;
-        }
-        ret = tsls_sweep_alloc(self->sweep, self);
-        if (ret != 0) {
-            tsls_hmm_free_sweep(self);
-            goto out;
-        }
-    }
-    self->sweep->haplotype = haplotype;
-    self->sweep->snap_size = 0;
-    self->sweep->num_left = 0;
-    memset(self->sweep->is_break, 0, self->num_sites * sizeof(*self->sweep->is_break));
-    *sweep = self->sweep;
-out:
-    return ret;
-}
-
 /* Empty the tree, at the start of a pass. */
 static void
 tsls_sweep_clear_tree(tsls_sweep_t *self)
 {
-    memset(self->slot, 0xff, TSK_MAX(self->hmm->num_nodes, 1) * sizeof(*self->slot));
+    memset(self->slot, 0xff, TSK_MAX(self->index->num_nodes, 1) * sizeof(*self->slot));
     self->num_slots = 0;
     self->num_free = 0;
     self->num_isolated = 0;
@@ -3398,7 +3326,7 @@ tsls_sweep_load_snapshot(tsls_sweep_t *self, tsk_id_t key)
 static void
 tsls_sweep_mark_mutations(tsls_sweep_t *self, tsk_id_t site)
 {
-    const tsls_index_t *index = self->hmm->index;
+    const tsls_index_t *index = self->index;
     const tsk_size_t stop = index->site_mutations_offset[site + 1];
     tsk_size_t j;
     int32_t s;
@@ -3428,7 +3356,7 @@ tsls_sweep_node_allele(tsls_sweep_t *self, int32_t s, tsk_id_t site)
     }
     if (value[v].allele_site != site) {
         value[v].allele_site = site;
-        value[v].allele = self->hmm->index->ancestral_state[site];
+        value[v].allele = self->index->ancestral_state[site];
     }
     allele = value[v].allele;
     for (; s != v; s = tree[s].parent) {
@@ -3464,7 +3392,7 @@ static int WARN_UNUSED
 tsls_sweep_update_tree_forward(tsls_sweep_t *self, const tsk_tree_position_t *tp)
 {
     int ret = 0;
-    const tsls_index_t *index = self->hmm->index;
+    const tsls_index_t *index = self->index;
     const tsls_edge_t *restrict out = tsls_index_get_edges(index, tp->out.order);
     const tsls_edge_t *restrict in = tsls_index_get_edges(index, tp->in.order);
     tsls_slot_tree_t *restrict tree = self->tree;
@@ -3534,14 +3462,13 @@ static int WARN_UNUSED
 tsls_sweep_forward(tsls_sweep_t *self, double *nf)
 {
     int ret = 0;
-    const tsls_hmm_t *hmm = self->hmm;
-    const tsls_index_t *index = hmm->index;
-    const double *restrict position = hmm->sites_position;
-    const double *restrict rho = hmm->params.recombination_rate;
-    const double *restrict mu = hmm->params.mismatch_rate;
+    const tsls_index_t *index = self->index;
+    const double *restrict position = index->sites_position;
+    const double *restrict rho = self->recombination_rate;
+    const double *restrict mu = self->mismatch_rate;
     const tsls_allele_t *restrict h = self->haplotype;
-    const double n = (double) hmm->num_nodes;
-    const tsk_id_t num_sites = (tsk_id_t) hmm->num_sites;
+    const double n = (double) index->num_nodes;
+    const tsk_id_t num_sites = (tsk_id_t) index->num_sites;
     tsls_slot_value_t *restrict value = self->value;
     const tsls_edge_t *restrict in;
     tsk_tree_position_t tp;
@@ -3550,7 +3477,7 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
     int32_t s;
     bool valid;
 
-    tsk_tree_position_init(&tp, hmm->tree_sequence, 0);
+    tsk_tree_position_init(&tp, index->tree_sequence, 0);
     tsls_sweep_clear_tree(self);
     ret = seek_tree_position(&tp, position[0]);
     if (ret != 0) {
@@ -3743,7 +3670,7 @@ static void
 tsls_sweep_update_tree_backward(
     tsls_sweep_t *self, const tsk_tree_position_t *tp, size_t *num_returned)
 {
-    const tsls_index_t *index = self->hmm->index;
+    const tsls_index_t *index = self->index;
     const tsls_edge_t *restrict out = tsls_index_get_edges(index, tp->out.order);
     const tsls_edge_t *restrict in = tsls_index_get_edges(index, tp->in.order);
     tsls_slot_tree_t *restrict tree = self->tree;
@@ -3797,14 +3724,13 @@ static int WARN_UNUSED
 tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, double *Q)
 {
     int ret = 0;
-    const tsls_hmm_t *hmm = self->hmm;
-    const tsls_index_t *index = hmm->index;
-    const double *restrict position = hmm->sites_position;
-    const double *restrict rho = hmm->params.recombination_rate;
-    const double *restrict mu = hmm->params.mismatch_rate;
+    const tsls_index_t *index = self->index;
+    const double *restrict position = index->sites_position;
+    const double *restrict rho = self->recombination_rate;
+    const double *restrict mu = self->mismatch_rate;
     const tsls_allele_t *restrict h = self->haplotype;
-    const double n = (double) hmm->num_nodes;
-    const tsk_id_t num_sites = (tsk_id_t) hmm->num_sites;
+    const double n = (double) index->num_nodes;
+    const tsk_id_t num_sites = (tsk_id_t) index->num_sites;
     tsls_slot_tree_t *restrict tree = self->tree;
     tsls_slot_value_t *restrict value = self->value;
     const tsls_edge_t *restrict in;
@@ -3823,7 +3749,7 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
     int32_t s;
     bool valid, rebuild;
 
-    tsk_tree_position_init(&tp, hmm->tree_sequence, 0);
+    tsk_tree_position_init(&tp, index->tree_sequence, 0);
     tsls_sweep_clear_tree(self);
     ret = seek_tree_position(&tp, position[num_sites - 1]);
     if (ret != 0) {
@@ -3947,90 +3873,51 @@ out:
 }
 
 /* Set probabilities[j * num_alleles + a] to the probability that site j
- * was copied from a node with allele a, given the haplotype, and
+ * was copied from a node with allele a, given the haplotype and the
+ * recombination and mismatch probability of each site, and
  * normalisation_factor to the normalisation factors of the forward
  * algorithm. num_alleles is at least the number of alleles of every site.
- * The probabilities of a site sum to 1, up to rounding. */
+ * The probabilities of a site sum to 1, up to rounding. The memory that a
+ * run needs is kept for the runs after it. */
 int
-tsls_hmm_allele_probabilities(tsls_hmm_t *self, const tsls_hmm_params_t *params,
-    const tsls_allele_t *haplotype, tsk_size_t num_alleles, double *normalisation_factor,
-    double *probabilities)
+tsls_sweep_allele_probabilities(tsls_sweep_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_rate, const double *mismatch_rate,
+    tsk_size_t num_alleles, double *normalisation_factor, double *probabilities)
 {
     int ret = 0;
-    tsls_sweep_t *sweep;
+    const tsls_index_t *index = self->index;
     size_t j;
 
-    ret = tsls_hmm_set_params(self, params);
-    if (ret != 0) {
-        goto out;
-    }
-    for (j = 0; j < self->num_sites; j++) {
-        if (self->index->num_alleles[j] > num_alleles) {
+    for (j = 0; j < index->num_sites; j++) {
+        if (index->num_alleles[j] > num_alleles) {
             ret = TSLS_ERR_BAD_PARAM_VALUE;
             goto out;
         }
-        ret = check_haplotype_state(self, (tsk_id_t) j, haplotype[j]);
+        ret = check_site_allele(index, (tsk_id_t) j, haplotype[j]);
         if (ret != 0) {
             goto out;
         }
     }
-    if (self->num_sites > 0) {
+    if (index->num_sites > 0) {
         memset(probabilities, 0,
-            self->num_sites * (size_t) num_alleles * sizeof(*probabilities));
-        ret = tsls_hmm_get_sweep(self, haplotype, &sweep);
-        if (ret != 0) {
-            goto out;
-        }
-        ret = tsls_sweep_forward(sweep, normalisation_factor);
+            index->num_sites * (size_t) num_alleles * sizeof(*probabilities));
+        /* The inputs of the run, which are borrowed */
+        self->haplotype = haplotype;
+        self->recombination_rate = recombination_rate;
+        self->mismatch_rate = mismatch_rate;
+        self->snap_size = 0;
+        self->num_left = 0;
+        memset(self->is_break, 0, index->num_sites * sizeof(*self->is_break));
+        ret = tsls_sweep_forward(self, normalisation_factor);
         if (ret != 0) {
             goto out;
         }
         ret = tsls_sweep_backward(
-            sweep, normalisation_factor, (size_t) num_alleles, probabilities);
+            self, normalisation_factor, (size_t) num_alleles, probabilities);
     }
 out:
-    tsls_hmm_clear_params(self);
+    self->haplotype = NULL;
+    self->recombination_rate = NULL;
+    self->mismatch_rate = NULL;
     return ret;
-}
-
-double
-tsls_hmm_get_mean_traceback_size(tsls_hmm_t *self)
-{
-    if (self->num_sites == 0) {
-        return 0;
-    }
-    return (double) self->total_traceback_size / ((double) self->num_sites);
-}
-
-double
-tsls_hmm_get_mean_delta_size(const tsls_hmm_t *self)
-{
-    if (self->stats_num_sites == 0) {
-        return 0;
-    }
-    return (double) self->total_delta_size / (double) self->stats_num_sites;
-}
-
-double
-tsls_hmm_get_mean_num_values(const tsls_hmm_t *self)
-{
-    if (self->stats_num_sites == 0) {
-        return 0;
-    }
-    return (double) self->stats_total_values / (double) self->stats_num_sites;
-}
-
-double
-tsls_hmm_get_mean_num_updated(const tsls_hmm_t *self)
-{
-    if (self->stats_num_sites == 0) {
-        return 0;
-    }
-    return (double) self->stats_total_updated / (double) self->stats_num_sites;
-}
-
-size_t
-tsls_hmm_get_total_memory(tsls_hmm_t *self)
-{
-    return self->traceback_allocator.total_size;
 }

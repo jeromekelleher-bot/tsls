@@ -10,6 +10,7 @@ from .matching import (
     Hmm,
     Index,
     MatchingManager,
+    Sweep,
     ViterbiMatch,
 )
 from .model import (
@@ -32,6 +33,7 @@ __all__ = [
     "LibraryError",
     "MatchImpossible",
     "MatchingManager",
+    "Sweep",
     "ViterbiMatch",
     "__version__",
     "mismatch_odds",

@@ -251,6 +251,8 @@ class TestIndex:
             _ = index.num_alleles
         with pytest.raises(SystemError, match="not initialised"):
             _tsls.Hmm(index)
+        with pytest.raises(SystemError, match="not initialised"):
+            _tsls.Sweep(index)
 
     def test_alleles(self):
         tables = tables_dict(example_ts())
@@ -385,13 +387,7 @@ def run_method(hmm, method, h, recombination=RATE, mismatch=RATE, **kwargs):
     return getattr(hmm, method)(*args, **kwargs)
 
 
-METHODS = [
-    "viterbi",
-    "viterbi_matrix",
-    "forward_matrix",
-    "backward_matrix",
-    "allele_probabilities",
-]
+METHODS = ["viterbi", "viterbi_matrix", "forward_matrix", "backward_matrix"]
 VITERBI_METHODS = ["viterbi", "viterbi_matrix"]
 MATRIX_METHODS = ["forward_matrix", "backward_matrix"]
 STATISTICS = [
@@ -509,8 +505,6 @@ class TestHmm:
             hmm.forward_matrix(h, RATE, RATE)
         with pytest.raises(SystemError, match="not initialised"):
             hmm.backward_matrix(h, RATE, RATE, np.ones(NUM_SITES))
-        with pytest.raises(SystemError, match="not initialised"):
-            hmm.allele_probabilities(h, RATE, RATE)
         for name in STATISTICS:
             with pytest.raises(SystemError, match="not initialised"):
                 getattr(hmm, name)
@@ -861,9 +855,7 @@ class TestHmm:
                 for a, b in zip(result, expected):
                     np.testing.assert_array_equal(a, b)
 
-    @pytest.mark.parametrize(
-        "method", ["viterbi", "viterbi_matrix", "forward_matrix", "allele_probabilities"]
-    )
+    @pytest.mark.parametrize("method", ["viterbi", "viterbi_matrix", "forward_matrix"])
     def test_match_impossible(self, method):
         # No node has G at the first site, and there is no mismatch
         hmm = _tsls.Hmm(acgt_index())
@@ -1006,75 +998,6 @@ class TestHmm:
         with pytest.raises(TypeError):
             getattr(hmm, method)(*args, 0.5)
 
-    def test_allele_probabilities(self):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[1])
-        result = hmm.allele_probabilities(h, RATE, RATE)
-        assert isinstance(result, tuple)
-        assert len(result) == 2
-        probabilities, norm = result
-        # A column for each allele of the site with the most alleles
-        assert probabilities.dtype == np.float64
-        assert probabilities.shape == (NUM_SITES, 3)
-        assert np.all(probabilities[[0, 2], 2] == 0)
-        np.testing.assert_allclose(np.sum(probabilities, axis=1), 1)
-        # Node 1 is the most likely, so its alleles are
-        assert list(np.argmax(probabilities, axis=1)) == NODE_HAPLOTYPES[1]
-        assert norm.dtype == np.float64
-        assert norm.shape == (NUM_SITES,)
-        np.testing.assert_allclose(norm, hmm.forward_matrix(h, RATE, RATE)[0])
-
-    def test_allele_probabilities_no_data(self):
-        # Every node is in the tree, so with no alleles they are equally
-        # likely, and the probability of an allele is the fraction of the
-        # nodes that have it
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype([_tsls.MISSING_DATA] * NUM_SITES)
-        probabilities, norm = hmm.allele_probabilities(h, RATE, RATE)
-        states = np.array(ALL_NODE_HAPLOTYPES)
-        for allele in range(3):
-            np.testing.assert_allclose(
-                probabilities[:, allele], np.mean(states == allele, axis=0), atol=1e-12
-            )
-        # The sites have 2, 3 and 2 alleles
-        np.testing.assert_allclose(norm, 1 - np.array([1, 2, 1]) * RATE)
-
-    def test_allele_probabilities_keywords(self):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[1])
-        expected = hmm.allele_probabilities(h, RATE, RATE)
-        result = hmm.allele_probabilities(haplotype=h, recombination=RATE, mismatch=RATE)
-        for a, b in zip(result, expected):
-            np.testing.assert_array_equal(a, b)
-
-    def test_allele_probabilities_arguments(self):
-        hmm = _tsls.Hmm(example_index())
-        args = [haplotype(NODE_HAPLOTYPES[1]), RATE, RATE]
-        for k in range(len(args)):
-            with pytest.raises(TypeError):
-                hmm.allele_probabilities(*args[:k])
-        with pytest.raises(TypeError):
-            hmm.allele_probabilities(*args, np.ones(NUM_SITES))
-        # The sites are not a window, and there is no pruning
-        for name in ["start", "end", "prune_threshold", "normalisation_factor"]:
-            with pytest.raises(TypeError):
-                hmm.allele_probabilities(*args, **{name: 0})
-
-    def test_allele_probabilities_release_memory(self):
-        # The working memory of a run is kept for the next, and freed with
-        # the traceback. It is not part of the total memory.
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        total_memory = hmm.total_memory
-        expected = hmm.allele_probabilities(h, RATE, RATE)
-        assert hmm.total_memory == total_memory
-        for _ in range(2):
-            hmm._release_memory()
-            for other in [NODE_HAPLOTYPES[5], NODE_HAPLOTYPES[0]]:
-                result = hmm.allele_probabilities(haplotype(other), RATE, RATE)
-            for a, b in zip(result, expected):
-                np.testing.assert_array_equal(a, b)
-
     @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
     def test_backward_matrix_normalisation_factor_size(self, size):
         hmm = _tsls.Hmm(example_index())
@@ -1154,6 +1077,227 @@ class TestHmm:
                 assert parent in expected
 
 
+class TestSweep:
+    """
+    Tests for the Sweep C Python interface.
+    """
+
+    def test_no_arguments(self):
+        with pytest.raises(TypeError):
+            _tsls.Sweep()
+
+    @pytest.mark.parametrize("index", [None, 1, "index", {}, tskit.TableCollection(1)])
+    def test_index_not_an_index(self, index):
+        with pytest.raises(TypeError):
+            _tsls.Sweep(index)
+
+    def test_tables_not_an_index(self):
+        with pytest.raises(TypeError):
+            _tsls.Sweep(tables_dict(example_ts()))
+
+    @pytest.mark.parametrize("name", ["extended_checks", "num_threads"])
+    def test_unknown_keyword(self, name):
+        with pytest.raises(TypeError):
+            _tsls.Sweep(example_index(), **{name: 1})
+
+    def test_index_keyword(self):
+        sweep = _tsls.Sweep(index=example_index())
+        probabilities, _ = sweep.allele_probabilities(
+            haplotype(NODE_HAPLOTYPES[1]), RATE, RATE
+        )
+        assert list(np.argmax(probabilities, axis=1)) == NODE_HAPLOTYPES[1]
+
+    def test_many_sweeps_for_an_index(self):
+        # A Sweep has a reference to its Index
+        index = example_index()
+        sweeps = [_tsls.Sweep(index) for _ in range(5)]
+        h = haplotype(NODE_HAPLOTYPES[1])
+        del index
+        expected = sweeps[0].allele_probabilities(h, RATE, RATE)
+        for sweep in sweeps:
+            for a, b in zip(sweep.allele_probabilities(h, RATE, RATE), expected):
+                np.testing.assert_array_equal(a, b)
+
+    def test_uninitialised(self):
+        sweep = _tsls.Sweep.__new__(_tsls.Sweep)
+        with pytest.raises(SystemError, match="not initialised"):
+            sweep.allele_probabilities(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE)
+
+    def test_failed_init(self):
+        # The Sweep is not initialised if its arguments are not parsed
+        sweep = _tsls.Sweep.__new__(_tsls.Sweep)
+        with pytest.raises(TypeError):
+            sweep.__init__(None)
+        with pytest.raises(SystemError, match="not initialised"):
+            sweep.allele_probabilities(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE)
+
+    def test_allele_probabilities(self):
+        index = example_index()
+        sweep = _tsls.Sweep(index)
+        h = haplotype(NODE_HAPLOTYPES[1])
+        result = sweep.allele_probabilities(h, RATE, RATE)
+        assert isinstance(result, tuple)
+        assert len(result) == 2
+        probabilities, norm = result
+        # A column for each allele of the site with the most alleles
+        assert probabilities.dtype == np.float64
+        assert probabilities.shape == (NUM_SITES, 3)
+        assert np.all(probabilities[[0, 2], 2] == 0)
+        np.testing.assert_allclose(np.sum(probabilities, axis=1), 1)
+        # Node 1 is the most likely, so its alleles are
+        assert list(np.argmax(probabilities, axis=1)) == NODE_HAPLOTYPES[1]
+        assert norm.dtype == np.float64
+        assert norm.shape == (NUM_SITES,)
+        # The normalisation factors of the forward algorithm
+        forward_norm = _tsls.Hmm(index).forward_matrix(h, RATE, RATE)[0]
+        np.testing.assert_allclose(norm, forward_norm)
+
+    def test_no_data(self):
+        # Every node is in the tree, so with no alleles they are equally
+        # likely, and the probability of an allele is the fraction of the
+        # nodes that have it
+        sweep = _tsls.Sweep(example_index())
+        h = haplotype([_tsls.MISSING_DATA] * NUM_SITES)
+        probabilities, norm = sweep.allele_probabilities(h, RATE, RATE)
+        states = np.array(ALL_NODE_HAPLOTYPES)
+        for allele in range(3):
+            np.testing.assert_allclose(
+                probabilities[:, allele], np.mean(states == allele, axis=0), atol=1e-12
+            )
+        # The sites have 2, 3 and 2 alleles
+        np.testing.assert_allclose(norm, 1 - np.array([1, 2, 1]) * RATE)
+
+    def test_all_alleles(self):
+        sweep = _tsls.Sweep(acgt_index())
+        h = haplotype(ACGT_NODE_HAPLOTYPES[0])
+        probabilities, _ = sweep.allele_probabilities(h, RATE, RATE)
+        assert probabilities.shape == (NUM_SITES, len(ACGT))
+        assert list(np.argmax(probabilities, axis=1)) == ACGT_NODE_HAPLOTYPES[0]
+
+    def test_keywords(self):
+        sweep = _tsls.Sweep(example_index())
+        h = haplotype(NODE_HAPLOTYPES[1])
+        expected = sweep.allele_probabilities(h, RATE, RATE)
+        result = sweep.allele_probabilities(
+            haplotype=h, recombination=RATE, mismatch=RATE
+        )
+        for a, b in zip(result, expected):
+            np.testing.assert_array_equal(a, b)
+
+    def test_arguments(self):
+        sweep = _tsls.Sweep(example_index())
+        args = [haplotype(NODE_HAPLOTYPES[1]), RATE, RATE]
+        for k in range(len(args)):
+            with pytest.raises(TypeError):
+                sweep.allele_probabilities(*args[:k])
+        with pytest.raises(TypeError):
+            sweep.allele_probabilities(*args, np.ones(NUM_SITES))
+        # The sites are not a window, and there is no pruning
+        for name in ["start", "end", "prune_threshold", "normalisation_factor"]:
+            with pytest.raises(TypeError):
+                sweep.allele_probabilities(*args, **{name: 0})
+
+    def test_repeated_runs(self):
+        # A run leaves nothing for the runs after it but its memory
+        index = example_index()
+        sweep = _tsls.Sweep(index)
+        for _ in range(2):
+            for h in NODE_HAPLOTYPES.values():
+                result = sweep.allele_probabilities(haplotype(h), RATE, RATE)
+                expected = _tsls.Sweep(index).allele_probabilities(
+                    haplotype(h), RATE, RATE
+                )
+                for a, b in zip(result, expected):
+                    np.testing.assert_array_equal(a, b)
+
+    @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
+    def test_haplotype_size(self, size):
+        sweep = _tsls.Sweep(example_index())
+        with pytest.raises(ValueError, match="haplotype"):
+            sweep.allele_probabilities(np.zeros(size, dtype=np.int8), RATE, RATE)
+
+    def test_bad_haplotype(self):
+        sweep = _tsls.Sweep(example_index())
+        for bad_value in [
+            np.zeros((NUM_SITES, 1), dtype=np.int8),
+            ["A", "C", "G"],
+            0,
+            None,
+        ]:
+            with pytest.raises(ValueError):
+                sweep.allele_probabilities(bad_value, RATE, RATE)
+        with pytest.raises(TypeError, match="Cannot cast"):
+            sweep.allele_probabilities(np.zeros(NUM_SITES, dtype=np.int64), RATE, RATE)
+
+    @pytest.mark.parametrize("allele", [-2, -128, 2, 127])
+    def test_bad_haplotype_allele(self, allele):
+        # The first site has two alleles
+        sweep = _tsls.Sweep(example_index())
+        with pytest.raises(ValueError, match="Haplotype allele"):
+            sweep.allele_probabilities(haplotype([allele, 0, 0]), RATE, RATE)
+        # The Sweep can be used after the error
+        sweep.allele_probabilities(haplotype([0, 0, 0]), RATE, RATE)
+
+    @pytest.mark.parametrize("name", ["recombination", "mismatch"])
+    @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
+    def test_rate_size(self, name, size):
+        sweep = _tsls.Sweep(example_index())
+        rates = {"recombination": RATE, "mismatch": RATE}
+        rates[name] = np.full(size, 0.01)
+        with pytest.raises(ValueError, match=f"Size of {name} array"):
+            sweep.allele_probabilities(haplotype(NODE_HAPLOTYPES[0]), **rates)
+
+    @pytest.mark.parametrize("name", ["recombination", "mismatch"])
+    def test_bad_rate(self, name):
+        sweep = _tsls.Sweep(example_index())
+        # The rates are arrays: a number is not a rate for every site
+        for bad_value in [0.01, np.full((NUM_SITES, 1), 0.01), ["a", "b", "c"], None]:
+            rates = {"recombination": RATE, "mismatch": RATE}
+            rates[name] = bad_value
+            with pytest.raises(ValueError):
+                sweep.allele_probabilities(haplotype(NODE_HAPLOTYPES[0]), **rates)
+
+    def test_array_like(self):
+        sweep = _tsls.Sweep(example_index())
+        expected = sweep.allele_probabilities(haplotype(NODE_HAPLOTYPES[0]), RATE, RATE)
+        spaced = np.zeros(2 * NUM_SITES, dtype=np.int8)
+        spaced[::2] = NODE_HAPLOTYPES[0]
+        read_only = haplotype(NODE_HAPLOTYPES[0])
+        read_only.flags.writeable = False
+        spaced_rate = np.zeros(2 * NUM_SITES)
+        spaced_rate[::2] = RATE
+        haplotypes = [NODE_HAPLOTYPES[0], tuple(NODE_HAPLOTYPES[0]), spaced[::2]]
+        haplotypes.append(read_only)
+        for h in haplotypes:
+            for rate in [RATE, list(RATE), tuple(RATE), spaced_rate[::2]]:
+                result = sweep.allele_probabilities(h, rate, rate)
+                for a, b in zip(result, expected):
+                    np.testing.assert_array_equal(a, b)
+
+    def test_arguments_not_changed(self):
+        sweep = _tsls.Sweep(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        recombination = np.full(NUM_SITES, 0.02)
+        mismatch = np.full(NUM_SITES, 0.03)
+        sweep.allele_probabilities(h, recombination, mismatch)
+        assert list(h) == NODE_HAPLOTYPES[0]
+        assert np.all(recombination == 0.02)
+        assert np.all(mismatch == 0.03)
+
+    def test_match_impossible(self):
+        # No node has G at the first site, and there is no mismatch
+        sweep = _tsls.Sweep(acgt_index())
+        h = haplotype([ACGT.index("G"), 0, 0])
+        zero = np.zeros(NUM_SITES)
+        with pytest.raises(_tsls.MatchImpossible) as excinfo:
+            sweep.allele_probabilities(h, RATE, zero)
+        assert not isinstance(excinfo.value, (ValueError, _tsls.LibraryError))
+        # The Sweep can be used after the error
+        h = haplotype(ACGT_NODE_HAPLOTYPES[1])
+        probabilities, _ = sweep.allele_probabilities(h, RATE, zero)
+        assert list(np.argmax(probabilities, axis=1)) == ACGT_NODE_HAPLOTYPES[1]
+
+
 class TestModule:
     """
     Tests for the contents of the module.
@@ -1167,6 +1311,7 @@ class TestModule:
             "LibraryError",
             "MISSING_DATA",
             "MatchImpossible",
+            "Sweep",
         }
 
     def test_missing_data(self):
@@ -1187,7 +1332,7 @@ class TestModule:
         assert not issubclass(_tsls.MatchImpossible, _tsls.LibraryError)
         assert not issubclass(_tsls.LibraryError, _tsls.MatchImpossible)
 
-    @pytest.mark.parametrize("name", ["Index", "Hmm"])
+    @pytest.mark.parametrize("name", ["Index", "Hmm", "Sweep"])
     def test_types(self, name):
         cls = getattr(_tsls, name)
         assert isinstance(cls, type)
@@ -1195,13 +1340,19 @@ class TestModule:
         assert cls.__name__ == name
 
     def test_subclasses(self):
-        # tsls.Index and tsls.Hmm are subclasses, with their own attributes
+        # tsls.Index, tsls.Hmm and tsls.Sweep are subclasses, with their own
+        # attributes
         class Index(_tsls.Index):
             def __init__(self, ts):
                 self.ts = ts
                 super().__init__(tables_dict(ts))
 
         class Hmm(_tsls.Hmm):
+            def __init__(self, index):
+                self.index = index
+                super().__init__(index)
+
+        class Sweep(_tsls.Sweep):
             def __init__(self, index):
                 self.index = index
                 super().__init__(index)
@@ -1214,3 +1365,9 @@ class TestModule:
         assert hmm.index is index
         result = hmm.viterbi(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
         assert list(result[3][: result[0]]) == [1]
+        sweep = Sweep(index)
+        assert sweep.index is index
+        probabilities, _ = sweep.allele_probabilities(
+            haplotype(NODE_HAPLOTYPES[1]), RATE, RATE
+        )
+        assert list(np.argmax(probabilities, axis=1)) == NODE_HAPLOTYPES[1]

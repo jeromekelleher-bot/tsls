@@ -942,6 +942,7 @@ typedef struct {
     tsls_index_t index;
     reference_t reference;
     tsls_hmm_t hmm[NUM_HMMS];
+    tsls_sweep_t sweep;
     tsk_size_t num_sites;
     tsk_size_t num_nodes;
     /* The total number of sites processed sparsely by each HMM */
@@ -969,6 +970,8 @@ fixture_init(fixture_t *self)
     /* No tree has this many sites, so every site is dense */
     ret = tsls_hmm_set_sparse_min_sites(&self->hmm[HMM_DENSE], INT_MAX);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
+    ret = tsls_sweep_alloc(&self->sweep, &self->index);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
 }
 
 static void
@@ -979,6 +982,7 @@ fixture_free(fixture_t *self)
     for (j = 0; j < NUM_HMMS; j++) {
         tsls_hmm_free(&self->hmm[j]);
     }
+    tsls_sweep_free(&self->sweep);
     reference_free(&self->reference);
     tsls_index_free(&self->index);
     tsk_treeseq_free(&self->ts);
@@ -1181,8 +1185,8 @@ check_viterbi(fixture_t *self, const tsls_hmm_params_t *params, const tsls_allel
     check_viterbi_window(self, params, 0, (tsk_id_t) self->num_sites, h, CHECK_EXACT);
 }
 
-/* Check the probability of copying a node with each allele at each site,
- * and the normalisation factors, against the forward and backward values
+/* Check the sweep's probability of copying a node with each allele at each
+ * site, and the normalisation factors, against the forward and backward values
  * F and B and the normalisation factors c of the reference. */
 static void
 check_allele_probabilities(fixture_t *self, const tsls_hmm_params_t *params,
@@ -1200,7 +1204,8 @@ check_allele_probabilities(fixture_t *self, const tsls_hmm_params_t *params,
     double total;
     tsk_size_t j, u, a;
 
-    ret = tsls_hmm_allele_probabilities(&self->hmm[HMM_DEFAULT], params, h, A, norm, Q);
+    ret = tsls_sweep_allele_probabilities(
+        &self->sweep, h, params->recombination_rate, params->mismatch_rate, A, norm, Q);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     for (j = 0; j < m; j++) {
         CU_ASSERT(is_close(norm[j], c[j]));
@@ -1700,6 +1705,7 @@ test_no_sites(void)
     tsk_treeseq_t ts;
     tsls_index_t index;
     tsls_hmm_t hmm;
+    tsls_sweep_t sweep;
     tsls_compressed_matrix_t matrix;
     tsls_hmm_params_t params = { rho, mu, 0 };
     tsls_allele_t h[1] = { 0 };
@@ -1725,9 +1731,12 @@ test_no_sites(void)
     ret = tsls_hmm_backward(&hmm, &params, h, norm, &matrix);
     CU_ASSERT_EQUAL(ret, 0);
     CU_ASSERT_EQUAL(tsls_compressed_matrix_get_total_values(&matrix), 0);
-    ret = tsls_hmm_allele_probabilities(&hmm, &params, h, 1, norm, left);
+    ret = tsls_sweep_alloc(&sweep, &index);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    ret = tsls_sweep_allele_probabilities(&sweep, h, rho, mu, 1, norm, left);
     CU_ASSERT_EQUAL(ret, 0);
     CU_ASSERT_EQUAL(norm[0], 1);
+    tsls_sweep_free(&sweep);
     ret = tsls_hmm_viterbi(
         &hmm, &params, 0, 0, h, match, &path_length, left, right, parent, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
@@ -1864,10 +1873,11 @@ test_match_impossible(void)
     ret = tsls_hmm_forward(hmm, &params, h, &matrix);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
     /* With or without an allele at the site that has no nodes */
-    ret = tsls_hmm_allele_probabilities(hmm, &params, h, REFERENCE_NUM_ALLELES, norm, Q);
+    ret = tsls_sweep_allele_probabilities(
+        &fixture.sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
-    ret = tsls_hmm_allele_probabilities(
-        hmm, &params, missing, REFERENCE_NUM_ALLELES, norm, Q);
+    ret = tsls_sweep_allele_probabilities(
+        &fixture.sweep, missing, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
     /* The error says why, if the rates there are extreme */
     rho_values[1] = 0;
@@ -2377,10 +2387,11 @@ test_missing_data(void)
     }
 }
 
-/* The allele probabilities for haplotypes that are mostly missing, as
- * when imputing: the sites with no allele are not passes over the nodes. */
+/* The allele probabilities of a sweep for haplotypes that are mostly
+ * missing, as when imputing: the sites with no allele are not passes over
+ * the nodes. */
 static void
-test_allele_probabilities(void)
+test_sweep(void)
 {
     int ret;
     const double num_trees_hint[] = { 0, 6, 30 };
@@ -2391,9 +2402,12 @@ test_allele_probabilities(void)
     tsls_hmm_params_t params = { rho_values, mu_values, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
     double Q[MAX_TEST_SITES * REFERENCE_NUM_ALLELES];
+    double other_Q[MAX_TEST_SITES * REFERENCE_NUM_ALLELES];
     double norm[MAX_TEST_SITES];
+    double other_norm[MAX_TEST_SITES];
     fixture_t fixture;
-    tsls_hmm_t *hmm = &fixture.hmm[HMM_DEFAULT];
+    tsls_sweep_t *sweep = &fixture.sweep;
+    tsls_sweep_t other;
     uint64_t rng;
     uint64_t seed;
     size_t j, k, x;
@@ -2435,30 +2449,42 @@ test_allele_probabilities(void)
     constant_rates(m, 0.02, 0.01, rho_values, mu_values);
     make_query(&fixture, &rng, h);
 
-    /* The working memory is allocated by the first run, and freed with
-     * the traceback */
-    CU_ASSERT(hmm->sweep == NULL);
-    ret = tsls_hmm_allele_probabilities(hmm, &params, h, REFERENCE_NUM_ALLELES, norm, Q);
+    /* A sweep keeps the memory of its runs, and nothing else: a new sweep
+     * gives the same values as one that has run other haplotypes */
+    check_forward_backward(&fixture, &params, h);
+    for (site = 0; site < m; site += 3) {
+        h[site] = TSLS_MISSING_DATA;
+    }
+    ret = tsls_sweep_allele_probabilities(
+        sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    CU_ASSERT(hmm->sweep != NULL);
-    ret = tsls_hmm_release_memory(hmm);
+    CU_ASSERT(sweep->haplotype == NULL);
+    CU_ASSERT(sweep->recombination_rate == NULL);
+    CU_ASSERT(sweep->mismatch_rate == NULL);
+    ret = tsls_sweep_alloc(&other, &fixture.index);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    CU_ASSERT(hmm->sweep == NULL);
+    ret = tsls_sweep_allele_probabilities(
+        &other, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, other_norm, other_Q);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    CU_ASSERT_EQUAL(memcmp(norm, other_norm, m * sizeof(*norm)), 0);
+    CU_ASSERT_EQUAL(memcmp(Q, other_Q, m * REFERENCE_NUM_ALLELES * sizeof(*Q)), 0);
+    tsls_sweep_free(&other);
 
     /* Fewer columns than a site has alleles */
-    ret = tsls_hmm_allele_probabilities(
-        hmm, &params, h, REFERENCE_NUM_ALLELES - 1, norm, Q);
+    ret = tsls_sweep_allele_probabilities(
+        sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES - 1, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PARAM_VALUE);
     /* An allele that the site does not have */
     h[m - 1] = REFERENCE_NUM_ALLELES;
-    ret = tsls_hmm_allele_probabilities(hmm, &params, h, REFERENCE_NUM_ALLELES, norm, Q);
+    ret = tsls_sweep_allele_probabilities(
+        sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
     h[m - 1] = -2;
-    ret = tsls_hmm_allele_probabilities(hmm, &params, h, REFERENCE_NUM_ALLELES, norm, Q);
+    ret = tsls_sweep_allele_probabilities(
+        sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
-    CU_ASSERT(hmm->sweep == NULL);
 
-    /* The HMM still works after the errors */
+    /* The sweep still works after the errors */
     h[m - 1] = TSLS_MISSING_DATA;
     check_forward_backward(&fixture, &params, h);
     fixture_free(&fixture);
@@ -2820,7 +2846,7 @@ main(int argc, char **argv)
         { "test_matrix_block_too_small", test_matrix_block_too_small },
         { "test_windows", test_windows },
         { "test_missing_data", test_missing_data },
-        { "test_allele_probabilities", test_allele_probabilities },
+        { "test_sweep", test_sweep },
         { "test_pruning", test_pruning },
         { "test_statistics", test_statistics },
         { "test_stamp_wraparound", test_stamp_wraparound },

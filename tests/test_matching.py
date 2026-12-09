@@ -3,6 +3,8 @@ Tests for the tsls HMM engine on small hand-built examples, compared with
 the matrix-based reference implementation in reference.py.
 """
 
+import concurrent.futures
+
 import msprime
 import numpy as np
 import pytest
@@ -276,15 +278,15 @@ def make_matcher(ts):
     return tsls.Hmm(tsls.Index(ts, alleles=ALLELES), extended_checks=True)
 
 
-def check_allele_probabilities(am, h, rho, mu, A, F, B, c, *, rtol=1e-12):
+def check_allele_probabilities(index, h, rho, mu, A, F, B, c, *, rtol=1e-12):
     """
-    Check the allele probabilities and normalisation factors of the Hmm for
+    Check the allele probabilities and normalisation factors of a Sweep for
     the haplotype against the forward and backward values F and B and the
     normalisation factors c of the reference: the probability of an allele at
     a site is the sum of F * B over the nodes that have it.
     """
-    Q, norm = am.allele_probabilities(h, rho, mu)
-    num_alleles = int(np.max(am.index.num_alleles))
+    Q, norm = tsls.Sweep(index).allele_probabilities(h, rho, mu)
+    num_alleles = int(np.max(index.num_alleles))
     assert Q.dtype == np.float64
     assert Q.shape == (len(A), num_alleles)
     assert norm.dtype == np.float64
@@ -384,7 +386,7 @@ class TestAgainstReference:
             )
             np.testing.assert_allclose(bm.decode(), B, rtol=1e-12, atol=1e-300)
             np.testing.assert_allclose(np.sum(F * B, axis=1), 1)
-            check_allele_probabilities(am, h, rho, mu, A, F, B, c)
+            check_allele_probabilities(am.index, h, rho, mu, A, F, B, c)
 
 
 class TestViterbiPaths:
@@ -1289,7 +1291,7 @@ def check_against_reference(ts, h, rho, mu, *, rtol=1e-12):
     B = reference.backward(A, present, continuous, h, rho_a, mu_a, len(ALLELES), n, c)
     np.testing.assert_allclose(bm.decode(), B, rtol=rtol, atol=1e-300)
     np.testing.assert_allclose(np.sum(F * B, axis=1), 1)
-    check_allele_probabilities(am, h, rho, mu, A, F, B, c, rtol=rtol)
+    check_allele_probabilities(am.index, h, rho, mu, A, F, B, c, rtol=rtol)
     return path
 
 
@@ -2086,17 +2088,31 @@ def check_allele_probabilities_against_reference(ts, h, rho, mu, alleles=ALLELES
     args = (A, present, continuous, h, rho_a, mu_a, index.num_alleles, ts.num_nodes)
     F, c = reference.forward(*args)
     B = reference.backward(*args, c)
-    am = tsls.Hmm(index, extended_checks=True)
-    return check_allele_probabilities(am, h, rho, mu, A, F, B, c, rtol=1e-9)
+    return check_allele_probabilities(index, h, rho, mu, A, F, B, c, rtol=1e-9)
 
 
-class TestAlleleProbabilities:
+def make_sweep(ts):
+    return tsls.Sweep(tsls.Index(ts, alleles=ALLELES))
+
+
+class TestSweep:
     """
-    Hmm.allele_probabilities for haplotypes that are mostly missing, as when
-    imputing: the sites with no allele are not passes over the nodes. The
-    tests against the reference implementation above check it for haplotypes
-    with alleles at most of their sites.
+    Sweep.allele_probabilities for haplotypes that are mostly missing, as
+    when imputing: the sites with no allele are not passes over the nodes.
+    The tests against the reference implementation above check it for
+    haplotypes with alleles at most of their sites.
     """
+
+    def test_index(self):
+        ts = two_tree_ts()
+        index = tsls.Index(ts)
+        sweep = tsls.Sweep(index)
+        assert sweep.index is index
+        for bad_index in [ts, None, _tsls.Index(_hmm_tables(ts))]:
+            with pytest.raises(TypeError, match="index must be a tsls.Index"):
+                tsls.Sweep(bad_index)
+        with pytest.raises(TypeError):
+            tsls.Sweep(index, extended_checks=True)
 
     @pytest.mark.parametrize(("rho", "mu"), PARAMS)
     def test_examples(self, example, rho, mu):
@@ -2149,9 +2165,9 @@ class TestAlleleProbabilities:
         ts = single_tree_ts()
         A, present, _ = reference.node_states(ts, ALLELES)
         assert np.all(present)
-        am = make_matcher(ts)
+        sweep = make_sweep(ts)
         h = np.full(ts.num_sites, tsls.MISSING_DATA, dtype=np.int8)
-        Q, norm = am.allele_probabilities(h, 0.1, 0.01)
+        Q, norm = sweep.allele_probabilities(h, 0.1, 0.01)
         for allele in range(len(ALLELES)):
             np.testing.assert_allclose(
                 Q[:, allele], np.mean(A == allele, axis=1), atol=1e-12
@@ -2163,57 +2179,97 @@ class TestAlleleProbabilities:
         # allele of the haplotype
         ts = two_tree_ts()
         A, present, _ = reference.node_states(ts, ALLELES)
-        am = make_matcher(ts)
+        sweep = make_sweep(ts)
         for h in queries(ts, A, present)[:3]:
-            Q, _ = am.allele_probabilities(h, 0.01, 1e-6)
+            Q, _ = sweep.allele_probabilities(h, 0.01, 1e-6)
             assert np.all(Q[np.arange(ts.num_sites), h] > 0.999)
 
     def test_log_likelihood(self, example):
         ts, A, present, _ = example
-        am = make_matcher(ts)
+        sweep = make_sweep(ts)
+        am = tsls.Hmm(sweep.index)
         for h in mostly_missing(queries(ts, A, present)[:2], 2, [0, 0.8]):
-            _, norm = am.allele_probabilities(h, 0.02, 0.01)
+            _, norm = sweep.allele_probabilities(h, 0.02, 0.01)
             log_likelihood = am.forward_matrix(h, 0.02, 0.01).log_likelihood
             assert np.sum(np.log(norm)) == pytest.approx(log_likelihood)
 
     def test_repeated_runs(self):
-        # The working memory of a run is used by the runs after it, and
-        # freed with the traceback
+        # A run leaves nothing for the runs after it but its working
+        # memory: a Sweep gives the same results as a new Sweep for each
         ts = wright_fisher_ts(5, num_trees_hint=12)
         A, present, _ = reference.node_states(ts, ALLELES)
-        am = make_matcher(ts)
+        sweep = make_sweep(ts)
         H = mostly_missing(noisy_queries(ts, A, present, 5)[:3], 5)
-        first = [am.allele_probabilities(h, 0.02, 0.01) for h in H]
-        am.viterbi(H[0], 0.02, 0.01)
-        am._release_memory()
-        for h, expected in zip(reversed(H), reversed(first)):
-            for x, y in zip(am.allele_probabilities(h, 0.02, 0.01), expected):
+        parameters = rate_parameters(ts.num_sites)
+        for j, h in enumerate(H + H[::-1]):
+            rho, mu, _ = parameters[j % len(parameters)]
+            result = sweep.allele_probabilities(h, rho, mu)
+            expected = tsls.Sweep(sweep.index).allele_probabilities(h, rho, mu)
+            for x, y in zip(result, expected):
                 np.testing.assert_array_equal(x, y)
+
+    def test_scalar_rates(self):
+        ts = two_tree_ts()
+        A, present, _ = reference.node_states(ts, ALLELES)
+        sweep = make_sweep(ts)
+        rho_a = np.full(ts.num_sites, 0.02)
+        mu_a = np.full(ts.num_sites, 0.01)
+        for rho, mu in [(0.02, 0.01), (rho_a, 0.01), (0.02, mu_a)]:
+            for h in queries(ts, A, present):
+                for x, y in zip(
+                    sweep.allele_probabilities(h, rho_a, mu_a),
+                    sweep.allele_probabilities(h, rho, mu),
+                ):
+                    np.testing.assert_array_equal(x, y)
+
+    def test_threads(self):
+        # Sweeps in different threads share an Index
+        ts = wright_fisher_ts(6, num_trees_hint=12)
+        A, present, _ = reference.node_states(ts, ALLELES)
+        index = tsls.Index(ts, alleles=ALLELES)
+        H = mostly_missing(noisy_queries(ts, A, present, 6), 6)
+        sweep = tsls.Sweep(index)
+        expected = [sweep.allele_probabilities(h, 0.02, 0.01) for h in H]
+
+        def run(k):
+            sweep = tsls.Sweep(index)
+            results = []
+            for j in range(4 * len(H)):
+                h = H[(j + k) % len(H)]
+                results.append(sweep.allele_probabilities(h, 0.02, 0.01))
+            return results
+
+        with concurrent.futures.ThreadPoolExecutor(4) as executor:
+            all_results = list(executor.map(run, range(8)))
+        for k, results in enumerate(all_results):
+            for j, result in enumerate(results):
+                for x, y in zip(result, expected[(j + k) % len(H)]):
+                    np.testing.assert_array_equal(x, y)
 
     def test_match_impossible(self):
         # No node has "-" at the first site, and there is no mismatch
         ts = two_tree_ts()
-        am = make_matcher(ts)
+        sweep = make_sweep(ts)
         h = np.full(ts.num_sites, tsls.MISSING_DATA, dtype=np.int8)
         h[0] = ALLELES.index("-")
         with pytest.raises(tsls.MatchImpossible):
-            am.allele_probabilities(h, 0.01, 0)
-        Q, _ = am.allele_probabilities(h, 0.01, 0.01)
+            sweep.allele_probabilities(h, 0.01, 0)
+        Q, _ = sweep.allele_probabilities(h, 0.01, 0.01)
         np.testing.assert_allclose(np.sum(Q, axis=1), 1)
 
     def test_bad_haplotype(self):
         ts = two_tree_ts()
-        am = make_matcher(ts)
+        sweep = make_sweep(ts)
         h = np.zeros(ts.num_sites, dtype=np.int8)
         with pytest.raises(ValueError, match="haplotype"):
-            am.allele_probabilities(h[:-1], 0.01, 0.01)
+            sweep.allele_probabilities(h[:-1], 0.01, 0.01)
         h[1] = len(ALLELES)
         with pytest.raises(ValueError, match="Haplotype allele"):
-            am.allele_probabilities(h, 0.01, 0.01)
+            sweep.allele_probabilities(h, 0.01, 0.01)
 
     def test_no_sites(self):
-        am = tsls.Hmm(tsls.Index(no_sites_ts()))
-        Q, norm = am.allele_probabilities(np.zeros(0, dtype=np.int8), 0.01, 0.01)
+        sweep = tsls.Sweep(tsls.Index(no_sites_ts()))
+        Q, norm = sweep.allele_probabilities(np.zeros(0, dtype=np.int8), 0.01, 0.01)
         assert Q.shape == (0, 0)
         assert norm.shape == (0,)
 
@@ -2357,10 +2413,8 @@ def test_parameters_change(name):
             vm = hmm.viterbi_matrix(h, rho, mu, **matrix_options)
             fm = hmm.forward_matrix(h, rho, mu)
             bm = hmm.backward_matrix(h, rho, mu, fm.normalisation_factor)
-            results.append((match, vm, fm, bm, hmm.allele_probabilities(h, rho, mu)))
-        (match1, vm1, fm1, bm1, ap1), (match2, vm2, fm2, bm2, ap2) = results
-        for x, y in zip(ap1, ap2):
-            np.testing.assert_array_equal(x, y)
+            results.append((match, vm, fm, bm))
+        (match1, vm1, fm1, bm1), (match2, vm2, fm2, bm2) = results
         assert_matches_equal(match1, match2)
         assert_matches_equal(vm1, vm2)
         assert match1.mean_traceback_size == match2.mean_traceback_size
@@ -2391,11 +2445,6 @@ def test_scalar_rates(name):
             bm1 = am.backward_matrix(h, rho_a, mu_a, fm1.normalisation_factor)
             bm2 = am.backward_matrix(h, rho, mu, fm2.normalisation_factor)
             np.testing.assert_array_equal(bm1.values, bm2.values)
-            for x, y in zip(
-                am.allele_probabilities(h, rho_a, mu_a),
-                am.allele_probabilities(h, rho, mu),
-            ):
-                np.testing.assert_array_equal(x, y)
 
 
 def test_missing_data_value():
