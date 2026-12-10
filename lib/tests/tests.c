@@ -1136,6 +1136,16 @@ fixture_check_num_tree_nodes(const fixture_t *self)
  * under each model changes (see run_with_model). */
 static int fixture_model = TSLS_MODEL_ALL_NODES;
 
+/* Returns the number of repetitions of a test's examples: all of them in
+ * the default model, and the specified smaller number when the test is run
+ * again under another model, where the examples that differ only in their
+ * random numbers add little. */
+static size_t
+fixture_repetitions(size_t num_default, size_t num_other)
+{
+    return fixture_model == TSLS_MODEL_ALL_NODES ? num_default : num_other;
+}
+
 /* Set up the fixture for the tree sequence built in self->ts, with the
  * current model of the fixtures. */
 static void
@@ -1579,7 +1589,7 @@ test_against_reference(void)
     size_t j, k;
     tsk_size_t m;
 
-    for (seed = 1; seed <= 3; seed++) {
+    for (seed = 1; seed <= fixture_repetitions(3, 1); seed++) {
         for (j = 0; j < sizeof(num_trees_hint) / sizeof(*num_trees_hint); j++) {
             build_wf_ts(&fixture.ts, seed, num_trees_hint[j]);
             fixture_init(&fixture);
@@ -2397,7 +2407,7 @@ test_tree_transitions(void)
      * sequence, with edges that end before it and edges that start after
      * it */
     constant_rates(6, 0.1, 0.01, rho_values, mu_values);
-    for (j = 0; j < 8; j++) {
+    for (j = 0; j < (int) fixture_repetitions(8, 2); j++) {
         make_query(&fixture, &rng, h);
         for (start = 0; start < 6; start++) {
             for (end = start + 1; end <= 6; end++) {
@@ -2548,7 +2558,7 @@ test_breakpoint_ranges(void)
             first = 6;
         }
         num_before_last = 0;
-        for (k = 0; k < 400; k++) {
+        for (k = 0; k < (int) fixture_repetitions(400, 100); k++) {
             rho_value = 0.05 + 0.25 * rng_uniform(&rng);
             mu_value = 1e-4 + 9.9e-3 * rng_uniform(&rng);
             constant_rates(RANGE_NUM_SITES, rho_value, mu_value, rho_values, mu_values);
@@ -2955,7 +2965,7 @@ test_sweep(void)
     size_t j, k, x;
     tsk_size_t m, site;
 
-    for (seed = 1; seed <= 3; seed++) {
+    for (seed = 1; seed <= fixture_repetitions(3, 1); seed++) {
         for (j = 0; j < sizeof(num_trees_hint) / sizeof(*num_trees_hint); j++) {
             build_wf_ts(&fixture.ts, seed, num_trees_hint[j]);
             fixture_init(&fixture);
@@ -3535,8 +3545,15 @@ handle_cunit_error(void)
     exit(EXIT_FAILURE);
 }
 
-/* Run the tests that compare the HMMs and the sweep with the reference,
- * with the fixtures in the specified model. */
+/* Run the tests in which the model matters with the fixtures in the
+ * specified model: those that compare the HMMs and the sweep with the
+ * reference on trees that nodes enter and leave, and those of the rates
+ * and the pruning, which depend on the number of nodes that a
+ * recombination chooses among. They run fewer of their random examples
+ * than in the default model (see fixture_repetitions). The tests of what
+ * is the same in every model run in the default model only: the sets and
+ * caches of the sparse algorithm, the windows, which test_tree_transitions
+ * runs every one of on its trees, the statistics and the memory. */
 static void
 run_with_model(int model)
 {
@@ -3546,15 +3563,9 @@ run_with_model(int model)
     test_tree_transitions();
     test_best_node_returns();
     test_breakpoint_ranges();
-    test_walk_caches();
-    test_sparse_many_nodes();
-    test_windows();
     test_missing_data();
     test_sweep();
     test_pruning();
-    test_statistics();
-    test_stamp_wraparound();
-    test_traceback_realloc();
     test_certain_recombination();
     test_tied_breakpoints();
     test_sweep_precision();
