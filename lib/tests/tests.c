@@ -3401,6 +3401,63 @@ test_certain_recombination(void)
     fixture_free(&fixture);
 }
 
+/* A switch with a probability that is very small, but not zero, is
+ * possible: the odds of staying rather than switching, n (1 - r) / r, are
+ * too large for a double, and their log, the cost of the switch, is not.
+ * Two stars of 32 nodes, each over one site, have no node in common, so
+ * that every path switches between them. */
+static void
+test_small_recombination(void)
+{
+    enum { NUM_STAR_NODES = 32 };
+    const double small[] = { 1e-307, 1e-310, 1e-300 };
+    double time[2 * NUM_STAR_NODES];
+    edge_spec_t edges[2 * (NUM_STAR_NODES - 1)];
+    double rho_values[] = { 0, 0 };
+    double mu_values[] = { 0, 0 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
+    const tsls_allele_t h[] = { 0, 0 };
+    viterbi_result_t result;
+    fixture_t fixture;
+    size_t j, k;
+    tsk_id_t tree, root, child;
+
+    k = 0;
+    for (tree = 0; tree < 2; tree++) {
+        root = tree * NUM_STAR_NODES;
+        time[root] = 1;
+        for (child = root + 1; child < root + NUM_STAR_NODES; child++) {
+            time[child] = 0;
+            edges[k].left = tree;
+            edges[k].right = tree + 1;
+            edges[k].parent = root;
+            edges[k].child = child;
+            k++;
+        }
+    }
+    build_unit_sites_ts(&fixture.ts, 2, 2 * NUM_STAR_NODES, time, k, edges, 0, NULL);
+    fixture_init(&fixture);
+    CU_ASSERT_EQUAL(fixture.index.num_tree_nodes[0], NUM_STAR_NODES);
+    CU_ASSERT_EQUAL(fixture.index.num_tree_nodes[1], NUM_STAR_NODES);
+    for (j = 0; j < sizeof(small) / sizeof(*small); j++) {
+        rho_values[1] = small[j];
+        check_viterbi(&fixture, &params, h);
+        if (small[j] >= DBL_MIN) {
+            /* The forward and backward values are probabilities, which
+             * lose their precision below the smallest normal double */
+            check_forward_backward(&fixture, &params, h);
+        }
+        for (k = 0; k < NUM_HMMS; k++) {
+            run_viterbi(&fixture.hmm[k], &params, 0, 2, h, &result);
+            CU_ASSERT_EQUAL_FATAL(result.path_length, 2);
+            CU_ASSERT_EQUAL(result.left[0], 1);
+            CU_ASSERT(result.parent[0] >= NUM_STAR_NODES);
+            CU_ASSERT(result.parent[1] < NUM_STAR_NODES);
+        }
+    }
+    fixture_free(&fixture);
+}
+
 /* Two positions of a breakpoint that are as likely as each other, with
  * rates that differ between the sites: their costs are sums of different
  * terms, which are equal only up to rounding. Node 1 has the alleles of the
@@ -3567,6 +3624,7 @@ run_with_model(int model)
     test_sweep();
     test_pruning();
     test_certain_recombination();
+    test_small_recombination();
     test_tied_breakpoints();
     test_sweep_precision();
     fixture_model = TSLS_MODEL_ALL_NODES;
@@ -3618,6 +3676,7 @@ main(int argc, char **argv)
         { "test_stamp_wraparound", test_stamp_wraparound },
         { "test_traceback_realloc", test_traceback_realloc },
         { "test_certain_recombination", test_certain_recombination },
+        { "test_small_recombination", test_small_recombination },
         { "test_tied_breakpoints", test_tied_breakpoints },
         { "test_sweep_precision", test_sweep_precision },
         { "test_release_memory", test_release_memory },

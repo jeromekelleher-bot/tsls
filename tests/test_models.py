@@ -724,6 +724,75 @@ class TestCertainRecombination:
             np.testing.assert_array_equal(match.matched_haplotype, h)
 
 
+@pytest.mark.parametrize("model", MODELS)
+class TestSmallRecombination:
+    """
+    A switch with a probability that is very small, but not zero, is
+    possible: the odds of staying rather than switching are too large for
+    a double, and their log is not.
+    """
+
+    def two_trees(self):
+        # A star of 32 nodes over each of two sites, with no node in both
+        tables = tskit.TableCollection(2)
+        for tree in range(2):
+            root = tables.nodes.add_row(time=1)
+            for _ in range(31):
+                child = tables.nodes.add_row(time=0)
+                tables.edges.add_row(tree, tree + 1, root, child)
+            tables.sites.add_row(tree, "A")
+        return finalise(tables)
+
+    @pytest.mark.parametrize("rho", [1e-307, 1e-310, 1e-300, 1e-200])
+    def test_switch_between_trees(self, model, rho):
+        ts = self.two_trees()
+        index = tsls.Index(ts, alleles=AC)
+        assert list(index.num_tree_nodes) == [32, 32]
+        hmm = tsls.Hmm(index, model=model, extended_checks=True)
+        h = np.zeros(2, dtype=np.int8)
+        r = np.array([0, rho])
+        n = 64 if model == "all_nodes" else 32
+        # A node of the first tree, and then one of the second: a forced
+        # switch in conserving, and a recombination onto one of n nodes
+        # in the others
+        switch = 1 / n if model == "conserving" else rho / n
+        expected = np.log(1 / n) + np.log(switch)
+        for sparse_min_sites in [None, 1, FULL]:
+            match = hmm.viterbi(h, r, 0, sparse_min_sites=sparse_min_sites)
+            assert list(match.left) == [1, 0]
+            assert match.parent[0] >= 32
+            assert match.parent[1] < 32
+        match = hmm.viterbi_matrix(h, r, 0)
+        assert list(match.left) == [1, 0]
+        assert match.matrix.log_likelihood == pytest.approx(expected, rel=1e-12)
+        fm = hmm.forward_matrix(h, r, 0)
+        # Every path is as likely as that one: 32 nodes at each site
+        assert fm.log_likelihood == pytest.approx(expected + 2 * np.log(32), rel=1e-12)
+
+    @pytest.mark.parametrize("rho", [1e-306, 1e-300, 1e-200])
+    def test_switch_within_a_tree(self, model, rho):
+        # Node 1 has the allele of the haplotype at the first site and
+        # node 2 at the second, and a mismatch is impossible. The switch
+        # is more likely than the smallest normal double times the best
+        # value, below which the values of the nodes are floored (see the
+        # likelihood model), and a mismatch is as good as a switch.
+        ts = star_ts([(1, 2), (1, 2)], {0: [1], 1: [2]})
+        index = tsls.Index(ts, alleles=AC)
+        states = reference.node_states(ts, AC)
+        hmm = tsls.Hmm(index, model=model, extended_checks=True)
+        h = np.ones(2, dtype=np.int8)
+        r = np.array([0, rho])
+        for sparse_min_sites in [None, 1, FULL]:
+            match = check_viterbi(
+                ts, hmm, states, h, r, 0, sparse_min_sites=sparse_min_sites
+            )
+            assert list(match.parent) == [2, 1]
+        match = hmm.viterbi_matrix(h, r, 0)
+        assert match.matrix.log_likelihood == pytest.approx(
+            np.log(1 / 3) + np.log(rho / 3), rel=1e-12
+        )
+
+
 class TestTiedBreakpoints:
     """
     Two positions of a breakpoint that are equally likely, with rates that
@@ -840,11 +909,35 @@ class TestViterbiLikelihood:
                 np.testing.assert_allclose(
                     match.matrix.normalisation_factor[start:end], c, rtol=1e-10
                 )
+                # Nothing is stored outside the window
+                np.testing.assert_array_equal(
+                    match.matrix.normalisation_factor[:start], 0
+                )
+                np.testing.assert_array_equal(match.matrix.normalisation_factor[end:], 0)
                 path = path_by_site(
                     ts, match.left, match.right, match.parent, start, end
                 )
                 value = reference.path_log_likelihood(*args, path, forced=forced)
                 assert value == pytest.approx(np.sum(np.log(c)), rel=1e-9)
+                # The likelihood of the matrix is that of the window
+                assert match.matrix.log_likelihood == pytest.approx(value, rel=1e-9)
+
+    @pytest.mark.parametrize("model", MODELS)
+    def test_window_of_one_site(self, model):
+        # Nodes 0 and 1 are in the tree, and node 1 has the allele of the
+        # haplotype at the second site, which is copied with no mismatch.
+        # The path over that site alone starts there, on one of two nodes.
+        ts = root_ts(2, [(0, 2, 1)], {1: [1]})
+        index = tsls.Index(ts, alleles=AC)
+        hmm = tsls.Hmm(index, model=model)
+        h = np.array([0, 1], dtype=np.int8)
+        match = hmm.viterbi_matrix(h, 0, 0, start=1, end=2)
+        assert list(match.parent) == [1]
+        np.testing.assert_array_equal(match.matrix.normalisation_factor, [0, 0.5])
+        assert match.matrix.log_likelihood == pytest.approx(np.log(1 / 2))
+        nodes, values = match.matrix.get_site(0)
+        assert len(nodes) == 0
+        assert len(values) == 0
 
 
 def changing_forest_ts(rng, num_sites, num_leaves):
