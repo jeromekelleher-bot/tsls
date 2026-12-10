@@ -499,17 +499,18 @@ class TestAgainstReference:
 
 
 class TestViterbiPaths:
-    def test_gap_requires_recombination(self):
+    @pytest.mark.parametrize("seed", [None, 42])
+    def test_gap_requires_recombination(self, seed):
         # Copying node 3 across the middle tree, where it is not in the tree,
         # needs two switches, so a node in every tree is preferred.
         ts = gap_ts()
         A, _, _ = reference.node_states(ts, ALLELES)
         am = make_matcher(ts)
         h = A[:, 3]
-        match = am.viterbi(h, 1e-4, 1e-2)
+        match = am.viterbi(h, 1e-4, 1e-2, seed=seed)
         assert 3 not in match.parent
         # With a high recombination rate, we copy node 3 in two segments.
-        match = am.viterbi(h, 0.3, 1e-3)
+        match = am.viterbi(h, 0.3, 1e-3, seed=seed)
         # Breakpoints are at site positions: the first site after the gap.
         assert list(match.parent) == [3, 3]
         assert list(match.left) == [9, 0]
@@ -2882,42 +2883,77 @@ def test_removed_arguments():
         am.viterbi(h)
 
 
-@pytest.mark.parametrize("model", ["all_nodes", "tree_nodes"])
-def test_seeded_tied_groups(model):
-    ts = leaves_ts([[1, 1, 0, 0]] * 3 + [[0, 0, 1, 1]] * 2)
+@pytest.mark.parametrize("model", reference.MODELS)
+def test_seeded_tied_nodes(model):
+    # Two components of sizes three and two, and an isolated sample (node 4).
+    # Complete recombination makes every present predecessor optimal at site 1.
+    ts = leaves_ts([[0, 0]] * 4, [(0, 2, 0, 1), (0, 2, 0, 2), (0, 2, 5, 3)], 1)
     hmm = tsls.Hmm(tsls.Index(ts), model=model)
-    h = np.ones(4, dtype=np.int8)
+    h = np.zeros(2, dtype=np.int8)
     A, present, continuous = reference.node_states(ts)
     n, forced = reference.model_arguments(present, model)
     V, _ = reference.viterbi_matrix(
-        A,
-        present,
-        continuous,
-        h,
-        np.full(4, 0.1),
-        np.full(4, 0.001),
-        2,
-        n,
-        forced=forced,
+        A, present, continuous, h, np.ones(2), np.full(2, 0.125), 2, n, forced=forced
     )
-    groups = [reference.tied_groups(ts.first(), V[j], present[j]) for j in (3, 1)]
-    counts = np.zeros(ts.num_nodes)
-    for seed in range(600):
-        expected = [
-            min(nodes, key=lambda u, site=j: reference.draw(seed, site, 0, u))
-            for nodes, j in zip(groups, (3, 1))
-        ]
-        match = hmm.viterbi(h, 0.1, 0.001, seed=seed, sparse_min_sites=1)
-        np.testing.assert_array_equal(match.parent, expected)
-        counts[match.parent] += 1
+    tied = present & (V == 1)
+    expected_pairs = tied[0, :, None] & tied[1, None, :]
+    counts = np.zeros((ts.num_nodes, ts.num_nodes), dtype=int)
+    for seed in range(2500):
+        match = hmm.viterbi(h, 1, 0.125, seed=seed, sparse_min_sites=1)
+        left, right = match.parent[-1], match.parent[0]
+        assert len(match.parent) == 1 + int(left != right)
+        counts[left, right] += 1
         if seed < 10:
-            dense = hmm.viterbi_matrix(h, 0.1, 0.001, seed=seed)
-            np.testing.assert_array_equal(dense.parent, expected)
+            dense = hmm.viterbi_matrix(h, 1, 0.125, seed=seed)
+            np.testing.assert_array_equal(dense.parent, match.parent)
             np.testing.assert_array_equal(dense.left, match.left)
-    np.testing.assert_allclose(counts[1:], [200] * 3 + [300] * 2, rtol=0.18)
+    np.testing.assert_array_equal(counts[~expected_pairs], 0)
+    np.testing.assert_allclose(counts[expected_pairs], 100, rtol=0.4)
 
 
-@pytest.mark.parametrize("model", ["all_nodes", "tree_nodes"])
+@pytest.mark.parametrize("model", reference.MODELS)
+def test_seeded_stay_switch_tie(model):
+    # Node 2 is the unique endpoint. Staying on 2 and switching from 1
+    # have equal weight: (1/8)(5/8) and (5/8)(1/8), respectively.
+    ts = leaves_ts([[1, 0], [0, 1], [0, 0]])
+    hmm = tsls.Hmm(tsls.Index(ts, alleles=["0", "1", "2", "3"]), model=model)
+    stays = 0
+    for seed in range(600):
+        match = hmm.viterbi([1, 1], 0.5, [0.125, 0], seed=seed, sparse_min_sites=1)
+        parents = list(match.parent)
+        assert parents in ([2], [2, 1])
+        stays += parents == [2]
+        if seed < 10:
+            dense = hmm.viterbi_matrix([1, 1], 0.5, [0.125, 0], seed=seed)
+            np.testing.assert_array_equal(dense.parent, match.parent)
+    assert stays == pytest.approx(300, abs=45)
+
+
+def test_seeded_stay_strictly_worse():
+    # Node 2 starts site 1 at the switch ceiling and then mismatches. Skipping
+    # that mismatch as a dead value would introduce a spurious stay at site 2.
+    ts = leaves_ts([[1, 1, 0], [0, 0, 1], [0, 0, 0]])
+    hmm = tsls.Hmm(tsls.Index(ts, alleles=["0", "1", "2", "3"]))
+    for seed in range(10):
+        args = ([1, 1, 1], 0.5, [0.125, 0.125, 0])
+        for match in (
+            hmm.viterbi(*args, seed=seed, sparse_min_sites=1),
+            hmm.viterbi(*args, seed=seed, sparse_min_sites=FULL),
+            hmm.viterbi_matrix(*args, seed=seed),
+        ):
+            np.testing.assert_array_equal(match.parent, [2, 1])
+            np.testing.assert_array_equal(match.left, [2, 0])
+
+
+@pytest.mark.parametrize("seed", [None, 0, 2**64 - 1])
+def test_complete_recombination_equal_costs(seed):
+    ts = leaves_ts([[1, 0]] + [[0, 0]] * 7)
+    hmm = tsls.Hmm(tsls.Index(ts))
+    matrix = hmm.viterbi_matrix([1, 0], 1, 0.01, seed=seed).matrix
+    np.testing.assert_array_equal(matrix.decode()[1], np.ones(ts.num_nodes))
+
+
+@pytest.mark.parametrize("model", reference.MODELS)
 def test_seeded_sparse_dense(example, model):
     ts, A, present, _ = example
     hmm = tsls.Hmm(tsls.Index(ts, alleles=ALLELES), model=model)

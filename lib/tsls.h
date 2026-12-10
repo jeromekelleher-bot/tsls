@@ -225,6 +225,7 @@ typedef struct {
      * site, so any path whose odds relative to the best path are at least t
      * is kept (see docs/likelihood_model.md). 0 turns it off. */
     double prune_threshold;
+    /* Seeded Viterbi draws uniformly among optimal endpoint and predecessor nodes. */
     uint64_t seed;
     bool sample_ties;
 } tsls_hmm_params_t;

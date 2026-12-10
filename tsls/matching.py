@@ -227,7 +227,8 @@ class CompressedMatrix:
       and ``values``.
     - ``nodes``, ``values``: arrays of the node and the value of each pair.
     - ``flags``: for Viterbi, an array that is 1 for each pair whose node
-      uses the recombination transition at the site. For forward and backward it is None.
+      can use an optimal recombination transition at the site. For forward and
+      backward it is None.
     - ``num_sites``: the number of sites.
     """
 
@@ -549,8 +550,9 @@ class Hmm(_tsls.Hmm):
             sites to match, so 1 numbers every tree, and a number larger
             than the number of sites numbers none. The default is 16.
         :param int seed: An optional unsigned 64-bit seed. At the right end
-            and at each switch, choose uniformly among connected groups
-            of tied nodes and report the oldest node of the chosen group.
+            choose uniformly among optimal copying nodes. Tracing back,
+            choose uniformly among optimal predecessor nodes at each site,
+            including the current node when staying is optimal.
         :return: The :class:`tsls.ViterbiMatch`.
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
         """

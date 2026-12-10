@@ -166,30 +166,27 @@ tsls_large_free(void *p, size_t size)
         array = NULL;                                                                   \
     } while (0)
 
-/* Separate decisions at a site have separate streams. SplitMix64's
- * bijective finaliser gives each item a distinct rank within a draw. */
-enum {
-    TSLS_STREAM_TIE,
-    TSLS_STREAM_LEFT,
-    TSLS_STREAM_STAY,
-    TSLS_STREAM_END,
-    TSLS_STREAM_RECOMBINE,
-    TSLS_STREAM_FROM_LEFT
-};
-
+/* SplitMix64 (Sebastiano Vigna, https://prng.di.unimi.it/splitmix64.c).
+ * Each traceback has its own 64-bit state, initialised from the caller's seed. */
 static inline uint64_t
-tsls_mix64(uint64_t x)
+tsls_random_next(uint64_t *state)
 {
+    uint64_t x = (*state += UINT64_C(0x9e3779b97f4a7c15));
     x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
     x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
     return x ^ (x >> 31);
 }
 
 static inline uint64_t
-tsls_draw(uint64_t seed, tsk_id_t site, uint64_t stream, tsk_id_t item)
+tsls_random_below(uint64_t *state, uint64_t bound)
 {
-    uint64_t key = ((uint64_t) site << 32) | stream;
-    return tsls_mix64(tsls_mix64(seed ^ tsls_mix64(key)) ^ (uint64_t) item);
+    /* Reject the first 2^64 % bound words so each remainder occurs equally often. */
+    const uint64_t threshold = -bound % bound;
+    uint64_t x;
+    do {
+        x = tsls_random_next(state);
+    } while (x < threshold);
+    return x % bound;
 }
 
 #define MODE_VITERBI  0
@@ -1912,6 +1909,16 @@ tsls_hmm_push_ceiling(tsls_hmm_t *self, tsk_id_t site, double ceiling)
     return pse;
 }
 
+/* A stay and a switch can have identical weights with log costs rounded
+ * one representable value apart (e.g. log1p(4) and log(5/8) - log(1/8)).
+ * Keep both costs around the ceiling available for a seeded draw. */
+static inline double
+tsls_hmm_dead_cost(const tsls_hmm_t *self, double ceiling)
+{
+    return self->params.sample_ties ? nextafter(nextafter(ceiling, INFINITY), INFINITY)
+                                    : ceiling;
+}
+
 /* Process a dense Viterbi site, visiting every node with a value, in costs
  * (see docs/likelihood_model.md). With C* the best cost after the previous
  * site, each node's cost becomes
@@ -2007,7 +2014,7 @@ tsls_hmm_process_site_viterbi_dense(tsls_hmm_t *self, const tsk_id_t site,
     dead = INFINITY;
     if (skip_dead && site + 1 < self->end_site && match_cost == 0
         && self->switch_cost[site + 1] > 0) {
-        dead = best + self->switch_cost[site + 1];
+        dead = tsls_hmm_dead_cost(self, best + self->switch_cost[site + 1]);
         if (!(dead <= floor)) {
             dead = INFINITY;
         }
@@ -2699,7 +2706,7 @@ tsls_hmm_process_site_viterbi_sparse(
     dead = INFINITY;
     /* Trees are only numbered when dead nodes are skipped (see tsls_hmm_run) */
     if (site + 1 < self->end_site && self->switch_cost[site + 1] > 0) {
-        dead = best + self->switch_cost[site + 1];
+        dead = tsls_hmm_dead_cost(self, best + self->switch_cost[site + 1]);
         if (!(dead <= floor)) {
             dead = INFINITY;
         }
@@ -2977,10 +2984,42 @@ tsls_hmm_traceback_in_tree(const tsls_hmm_t *self, tsk_id_t u)
            || self->num_children[u] > 0;
 }
 
+/* Seeded draws visit the descendants inheriting a tied likelihood. Reuse the
+ * forward pass's tree-numbering workspace for doubly linked child lists. */
+static inline void
+tsls_hmm_traceback_link(tsls_hmm_t *self, tsk_id_t parent, tsk_id_t child)
+{
+    tsk_id_t *next = self->subtree_end;
+    tsk_id_t *prev = self->preorder_node;
+    tsk_id_t first = self->first_child[parent];
+    next[child] = first;
+    prev[child] = NULL_NODE;
+    if (first != NULL_NODE) {
+        prev[first] = child;
+    }
+    self->first_child[parent] = child;
+}
+
+static inline void
+tsls_hmm_traceback_unlink(tsls_hmm_t *self, tsk_id_t parent, tsk_id_t child)
+{
+    tsk_id_t *next = self->subtree_end;
+    tsk_id_t *prev = self->preorder_node;
+    if (prev[child] == NULL_NODE) {
+        self->first_child[parent] = next[child];
+    } else {
+        next[prev[child]] = next[child];
+    }
+    if (next[child] != NULL_NODE) {
+        prev[next[child]] = prev[child];
+    }
+}
+
 /* Move the traceback's tree to the next tree in the specified direction.
- * Only the parent of each node and its number of children are kept. */
+ * Seeded runs also maintain child lists for the draws. */
 static void
-tsls_hmm_traceback_step(tsls_hmm_t *self, tsk_tree_position_t *tp, int direction)
+tsls_hmm_traceback_step(
+    tsls_hmm_t *self, tsk_tree_position_t *tp, int direction, tsk_id_t gap_site)
 {
     tsls_node_t *restrict tree = self->tree;
     int32_t *restrict num_children = self->num_children;
@@ -2996,11 +3035,29 @@ tsls_hmm_traceback_step(tsls_hmm_t *self, tsk_tree_position_t *tp, int direction
     (void) valid;
     out = tsls_index_get_edges(self->index, tp->out.order);
     in = tsls_index_get_edges(self->index, tp->in.order);
+    if (gap_site != 0) {
+        /* Moving left, each node entering from an interval where it was
+         * absent is a forced switch source for the transition at gap_site. */
+        for (j = tp->in.start; j != tp->in.stop; j += direction) {
+            if (!tsls_hmm_traceback_in_tree(self, in[j].child)) {
+                self->prev_touched[in[j].child] = gap_site;
+            }
+            if (!tsls_hmm_traceback_in_tree(self, in[j].parent)) {
+                self->prev_touched[in[j].parent] = gap_site;
+            }
+        }
+    }
     for (j = tp->out.start; j != tp->out.stop; j += direction) {
+        if (self->params.sample_ties) {
+            tsls_hmm_traceback_unlink(self, out[j].parent, out[j].child);
+        }
         tree[out[j].child].parent = virtual_root;
         num_children[out[j].parent]--;
     }
     for (j = tp->in.start; j != tp->in.stop; j += direction) {
+        if (self->params.sample_ties) {
+            tsls_hmm_traceback_link(self, in[j].parent, in[j].child);
+        }
         tree[in[j].child].parent = in[j].parent;
         num_children[in[j].parent]++;
     }
@@ -3082,48 +3139,93 @@ tsls_hmm_traceback_cost(const tsls_hmm_t *self, tsk_id_t u, tsk_id_t site)
     return cost;
 }
 
-/* Draw among the tops of connected groups at the right end or immediately
- * before a switch. Both undo passes have restored the list at site, but the
- * tree may still be to its right. Put it back afterwards for the bounds. */
-static tsk_id_t
-tsls_hmm_traceback_draw_node(tsls_hmm_t *self, tsk_tree_position_t *tp, tsk_id_t site)
+static int
+cmp_node_id(const void *a, const void *b)
 {
-    const tsk_id_t root = (tsk_id_t) self->num_nodes;
-    const bool at_end = site + 1 == self->end_site;
+    const tsk_id_t u = *(const tsk_id_t *) a;
+    const tsk_id_t v = *(const tsk_id_t *) b;
+    return (u > v) - (u < v);
+}
+
+/* Draw at the right endpoint or before a possible switch. On input, stay is
+ * the current copying node (null at the endpoint). Clear it if that node
+ * disappears between the two sites, since copying it again requires a switch. */
+static tsk_id_t
+tsls_hmm_traceback_draw_node(tsls_hmm_t *self, tsk_tree_position_t *tp, tsk_id_t site,
+    tsk_id_t *stay, uint64_t *rng)
+{
+    const bool at_end = *stay == NULL_NODE;
+    const bool crossing = !at_end && self->sites_position[site] < tp->interval.left;
+    const bool check_forced = crossing && tsls_model_is_conserving(self->model);
+    const tsk_id_t gap_site = check_forced ? site + 1 : 0;
     const double weight = at_end ? 0 : self->switch_cost[site + 1];
     const double target = at_end ? self->best_cost : self->ceiling[site + 1];
     const double x = self->sites_position[site];
-    uint64_t rank, best_rank = UINT64_MAX;
-    tsk_id_t u, a, pick = NULL_NODE;
-    int j, steps = 0;
+    const tsk_id_t *next_sibling = self->subtree_end;
+    tsk_id_t *candidates = self->likelihood_nodes_tmp;
+    tsk_id_t *stack = self->touched;
+    tsk_id_t u, child, a;
+    double cost;
+    size_t count = 0;
+    int j, top = 0, steps = 0;
 
     while (x < tp->interval.left) {
-        tsls_hmm_traceback_step(self, tp, TSK_DIR_REVERSE);
+        tsls_hmm_traceback_step(self, tp, TSK_DIR_REVERSE, gap_site);
         steps++;
+        if (*stay != NULL_NODE && !tsls_hmm_traceback_in_tree(self, *stay)) {
+            *stay = NULL_NODE;
+        }
     }
     for (j = 0; j < self->num_likelihood_nodes; j++) {
         u = self->likelihood_nodes[j];
-        if (tsls_hmm_traceback_cost(self, u, site) + weight != target) {
-            continue;
+        cost = tsls_hmm_traceback_cost(self, u, site);
+        const bool ordinary = cost + weight == target;
+        const bool forced = check_forced && cost + self->forced_cost[site + 1] == target;
+        if (ordinary || forced) {
+            /* Each listed node starts its own region of equal scores.
+             * A gap changes the transition weight of an individual node. */
+            stack[top++] = u;
+            while (top > 0) {
+                u = stack[--top];
+                const bool left = check_forced && self->prev_touched[u] == gap_site;
+                if (left ? forced : ordinary) {
+                    candidates[count++] = u;
+                }
+                for (child = self->first_child[u]; child != NULL_NODE;
+                    child = next_sibling[child]) {
+                    if (self->tree[child].traceback_flag < 0) {
+                        stack[top++] = child;
+                    }
+                }
+            }
         }
-        a = self->tree[u].parent;
-        while (a != root && self->tree[a].traceback_flag < 0) {
+    }
+    if (*stay != NULL_NODE) {
+        a = *stay;
+        while (self->tree[a].traceback_flag < 0) {
             a = self->tree[a].parent;
         }
-        if (a != root && tsls_hmm_traceback_cost(self, a, site) + weight == target) {
-            continue;
-        }
-        rank = tsls_draw(self->params.seed, site, TSLS_STREAM_TIE, u);
-        if (pick == NULL_NODE || rank < best_rank) {
-            best_rank = rank;
-            pick = u;
+        cost = tsls_hmm_traceback_cost(self, a, site);
+        if (cost < nextafter(target, -INFINITY)) {
+            /* The compressed flag belongs to the listed ancestor. Check
+             * the actual stay before accepting a rounding tie. */
+            count = 0;
+            candidates[count++] = *stay;
+        } else if (cost <= nextafter(target, INFINITY) && cost + weight != target) {
+            candidates[count++] = *stay;
         }
     }
     while (steps-- > 0) {
-        tsls_hmm_traceback_step(self, tp, TSK_DIR_FORWARD);
+        tsls_hmm_traceback_step(self, tp, TSK_DIR_FORWARD, 0);
     }
-    assert(pick != NULL_NODE);
-    return pick;
+    assert(count > 0);
+    if (count == 1) {
+        return candidates[0];
+    }
+    /* The likelihood list and the child lists can have different orders
+     * after dense and sparse updates. Use the same node order for the draw. */
+    qsort(candidates, count, sizeof(*candidates), cmp_node_id);
+    return candidates[tsls_random_below(rng, count)];
 }
 
 /* Returns the last site that the path's breakpoint at site can move to
@@ -3136,8 +3238,7 @@ tsls_hmm_traceback_draw_node(tsls_hmm_t *self, tsk_tree_position_t *tp, tsk_id_t
  * Moving the breakpoint from t to t + 1 has v copied at t instead, which
  * needs v to be in every tree from site t - 1 to site t, and the node to
  * the right to keep a site. The traceback's tree is moved to the right
- * through the sites tested and back again. This is rare: the traceback
- * finds the last such site itself unless rounding breaks a tie. */
+ * through the sites tested and back again. */
 static tsk_id_t
 tsls_hmm_traceback_right_bound(tsls_hmm_t *self, tsk_tree_position_t *tp,
     const tsls_allele_t *restrict haplotype, const tsls_allele_t *restrict match,
@@ -3156,12 +3257,12 @@ tsls_hmm_traceback_right_bound(tsls_hmm_t *self, tsk_tree_position_t *tp,
     bool in_tree = true;
 
     while (sites_position[site - 1] < tp->interval.left) {
-        tsls_hmm_traceback_step(self, tp, TSK_DIR_REVERSE);
+        tsls_hmm_traceback_step(self, tp, TSK_DIR_REVERSE, 0);
         num_steps--;
         in_tree = in_tree && tsls_hmm_traceback_in_tree(self, v);
     }
     while (num_steps < 0) {
-        tsls_hmm_traceback_step(self, tp, TSK_DIR_FORWARD);
+        tsls_hmm_traceback_step(self, tp, TSK_DIR_FORWARD, 0);
         num_steps++;
     }
     if (in_tree) {
@@ -3173,7 +3274,7 @@ tsls_hmm_traceback_right_bound(tsls_hmm_t *self, tsk_tree_position_t *tp,
             allele = tsls_hmm_traceback_allele(tree, v);
             tsls_hmm_clear_allelic_state(self, t);
             while (sites_position[t + 1] >= tp->interval.right) {
-                tsls_hmm_traceback_step(self, tp, TSK_DIR_FORWARD);
+                tsls_hmm_traceback_step(self, tp, TSK_DIR_FORWARD, 0);
                 num_steps++;
                 in_tree = in_tree && tsls_hmm_traceback_in_tree(self, v);
             }
@@ -3193,7 +3294,7 @@ tsls_hmm_traceback_right_bound(tsls_hmm_t *self, tsk_tree_position_t *tp,
             }
         }
         while (num_steps > 0) {
-            tsls_hmm_traceback_step(self, tp, TSK_DIR_REVERSE);
+            tsls_hmm_traceback_step(self, tp, TSK_DIR_REVERSE, 0);
             num_steps--;
         }
     }
@@ -3201,20 +3302,20 @@ tsls_hmm_traceback_right_bound(tsls_hmm_t *self, tsk_tree_position_t *tp,
 }
 
 /* Run the traceback over sites [start, end), moving right-to-left through
- * the trees. Only the parent of each node and its number of children are
- * needed. The state starts as the forward pass left it, after the last
+ * the trees. The state starts as the forward pass left it, after the last
  * site, and each site's delta is undone after it is processed, so that the
  * state ends as it was before the first site.
  *
- * The flag at site j of the path's node u, whether the path switched into
- * it at j, is C >= ceiling[j] where C is u's cost after site j - 1 (and the
+ * The flag at site j of the path's node u permits a switch into u at j.
+ * It is C >= ceiling[j] where C is u's cost after site j - 1 (and the
  * tree transitions before j), as tsls_hmm_process_site_viterbi_dense
  * computes it. u inherits the state of its nearest listed ancestor r after
  * site j: any node merged into r at j had the same flag. r's state before j
  * is restored by undoing the site's own changes, and gives C as the cost it
  * last changed to, at a site s, lowered by any smaller ceiling since: so
  * the flag is C >= ceiling[j] and no ceiling after s and before j is
- * smaller than ceiling[j] (ceiling_pse[j] <= s).
+ * smaller than ceiling[j] (ceiling_pse[j] <= s). Seeded traceback also
+ * considers staying at equality.
  *
  * A breakpoint of the path, where it switches from a node v to a node u,
  * can often move without changing the path's cost. path_left_min and
@@ -3233,11 +3334,9 @@ tsls_hmm_traceback_right_bound(tsls_hmm_t *self, tsk_tree_position_t *tp,
  * doesn't use the costs of the forward pass, which are not exact for every
  * node (see tsls_hmm_process_site_viterbi_dense). The first position is
  * found by following u to the left of the breakpoint, as well as the path,
- * until the test fails. If ties were exact the breakpoint would be at the
- * last position already, as the flag is set on a tie. But the costs of two
- * nodes that tie are sums of the same terms in different orders, or of
- * different terms, which can differ in the last place, so the test is made
- * to the right too (see tsls_hmm_traceback_right_bound). */
+ * until the test fails. A seeded draw can place a breakpoint before the
+ * last such position, as can rounding in a deterministic run. Test to the
+ * right as well (see tsls_hmm_traceback_right_bound). */
 static int WARN_UNUSED
 tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
     const tsls_allele_t *restrict haplotype, tsls_allele_t *restrict match,
@@ -3250,6 +3349,8 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
     tsk_id_t site, j, u, v, max_likelihood_node, bound;
     double x;
     bool recombine, tie;
+    tsk_id_t stay = NULL_NODE;
+    uint64_t rng = self->params.seed;
     tsls_node_t *restrict tree = self->tree;
     const tsls_likelihood_t *restrict L = self->likelihood;
     const tsls_traceback_delta_t *delta;
@@ -3297,6 +3398,13 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
         tree[u].traceback_flag = L[u].value >= 0 ? 1 : -1;
     }
     tree[virtual_root].parent = NULL_NODE;
+    if (self->params.sample_ties) {
+        if (conserving) {
+            /* During traceback this sparse-pass scratch array records gap sites. */
+            memset(self->prev_touched, 0, self->num_nodes * sizeof(*self->prev_touched));
+        }
+        memset(self->first_child, 0xff, self->num_nodes * sizeof(*self->first_child));
+    }
     x = sites_position[end - 1];
     ret = seek_tree_position(&tp, x);
     if (ret != 0) {
@@ -3306,17 +3414,20 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
     for (j = tp.in.start; j != tp.in.stop; j += tp.direction) {
         if (seek_edge_covers(&tp, &in[j], x)) {
             tree[in[j].child].parent = in[j].parent;
+            if (self->params.sample_ties) {
+                tsls_hmm_traceback_link(self, in[j].parent, in[j].child);
+            }
         }
     }
     if (self->params.sample_ties) {
         for (j = 0; j < self->num_likelihood_nodes; j++) {
             self->list_position[self->likelihood_nodes[j]] = j;
         }
-        path_parent[0] = tsls_hmm_traceback_draw_node(self, &tp, end - 1);
+        path_parent[0] = tsls_hmm_traceback_draw_node(self, &tp, end - 1, &stay, &rng);
     }
     for (site = end - 1; site >= start; site--) {
         while (sites_position[site] < tp.interval.left) {
-            tsls_hmm_traceback_step(self, &tp, TSK_DIR_REVERSE);
+            tsls_hmm_traceback_step(self, &tp, TSK_DIR_REVERSE, 0);
             if (right_node != NULL_NODE
                 && !tsls_hmm_traceback_in_tree(self, right_node)) {
                 right_node = NULL_NODE;
@@ -3342,18 +3453,28 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
         assert(L[u].value >= 0);
         recombine = site > start && L[u].value >= self->ceiling[site]
                     && self->ceiling_pse[site] <= L[u].site;
+        if (self->params.sample_ties && site > start && !recombine
+            && isfinite(self->ceiling[site])) {
+            const double lower = nextafter(self->ceiling[site], -INFINITY);
+            if (L[u].value >= lower) {
+                recombine = tsls_hmm_traceback_cost(self, u, site - 1) == lower;
+            }
+        }
         tsls_hmm_restore_entries(self, delta, 0, delta->num_transition, tree);
         v = NULL_NODE;
         forced = false;
         if (recombine) {
-            /* The switch is from the best node of the site before, or
-             * from a node that left the tree before this site */
-            v = self->forced_source[site];
-            forced = v != NULL_NODE;
-            if (!forced) {
-                v = self->params.sample_ties
-                        ? tsls_hmm_traceback_draw_node(self, &tp, site - 1)
-                        : self->max_likelihood_node[site - 1];
+            if (self->params.sample_ties) {
+                stay = path_parent[path_length];
+                v = tsls_hmm_traceback_draw_node(self, &tp, site - 1, &stay, &rng);
+                recombine = v != stay;
+                forced = conserving && self->prev_touched[v] == site;
+            } else {
+                v = self->forced_source[site];
+                forced = v != NULL_NODE;
+                if (!forced) {
+                    v = self->max_likelihood_node[site - 1];
+                }
             }
             assert(v != NULL_NODE);
             left_allele = tsls_hmm_traceback_allele(tree, v);
