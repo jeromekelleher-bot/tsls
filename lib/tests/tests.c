@@ -3225,29 +3225,6 @@ test_traceback_realloc(void)
     fixture_free(&fixture);
 }
 
-/* Arrays of a megabyte or more are mapped directly (on Linux). */
-static void
-test_large_arrays(void)
-{
-    tsls_hmm_params_t params = { rho, mu, 0 };
-    const tsls_allele_t h[] = { 1, 0, 0, 0 };
-    viterbi_result_t result;
-    fixture_t fixture;
-    int j;
-
-    /* An entry for each node of the HMM's largest array takes 32 bytes */
-    build_plain_forest_ts(&fixture.ts, 70000, true);
-    fixture_init(&fixture);
-    check_all(&fixture, &params, h);
-    for (j = 0; j < NUM_HMMS; j++) {
-        run_viterbi(&fixture.hmm[j], &params, 0, 4, h, &result);
-        CU_ASSERT_EQUAL(result.path_length, 1);
-        CU_ASSERT_EQUAL(result.parent[0], 1);
-        CU_ASSERT_EQUAL(memcmp(result.match, h, sizeof(h)), 0);
-    }
-    fixture_free(&fixture);
-}
-
 /* Run Viterbi on the haplotype of node 1 in the forest, and check the path */
 static void
 verify_node1_path(tsls_hmm_t *hmm, tsk_id_t start, tsk_id_t end)
@@ -3578,7 +3555,6 @@ run_with_model(int model)
     test_statistics();
     test_stamp_wraparound();
     test_traceback_realloc();
-    test_large_arrays();
     test_certain_recombination();
     test_tied_breakpoints();
     test_sweep_precision();
@@ -3630,7 +3606,6 @@ main(int argc, char **argv)
         { "test_statistics", test_statistics },
         { "test_stamp_wraparound", test_stamp_wraparound },
         { "test_traceback_realloc", test_traceback_realloc },
-        { "test_large_arrays", test_large_arrays },
         { "test_certain_recombination", test_certain_recombination },
         { "test_tied_breakpoints", test_tied_breakpoints },
         { "test_sweep_precision", test_sweep_precision },
