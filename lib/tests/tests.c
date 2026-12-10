@@ -3469,6 +3469,88 @@ test_tied_breakpoints(void)
     fixture_free(&fixture);
 }
 
+/* The sweep keeps sums over the nodes by adding and taking away, in which
+ * the values of the nodes that are left are lost when nodes with nearly all
+ * of the probability leave the tree, and a frame in which a small rate
+ * after a large one is lost. It then computes the site from the values of
+ * the nodes. */
+static void
+test_sweep_precision(void)
+{
+    const double leaves_time[] = { 1, 0, 0, 0, 0 };
+    /* Every node has allele A at the first two sites, so the haplotype
+     * copies one that has. Nodes 1 and 2 enter the tree before the third
+     * site and leave after it, with backward values that are 10^20 times
+     * those of the others, which have all the probability. */
+    const edge_spec_t backward_edges[] = {
+        { 0, 1, 0, 2 },
+        { 0, 1, 0, 3 },
+        { 1, 2, 0, 4 },
+        { 2, 3, 0, 1 },
+        { 2, 3, 0, 2 },
+        { 2, 3, 0, 4 },
+        { 3, 4, 0, 2 },
+    };
+    const mutation_spec_t backward_mutations[] = { { 2, 4, "C" }, { 3, 2, "C" } };
+    const tsls_allele_t backward_h[] = { 0, TSLS_MISSING_DATA, 0, 1 };
+    /* Nodes 1 and 2 have the allele of the haplotype at the first site and
+     * leave the tree after it, and nodes 0, 3 and 4 do not. With no
+     * recombination, the forward values at the second site are those of
+     * nodes 0, 3 and 4, which are mu of those of the others. */
+    const edge_spec_t forward_edges[] = {
+        { 0, 1, 0, 1 },
+        { 0, 1, 0, 2 },
+        { 0, 3, 0, 3 },
+        { 0, 3, 0, 4 },
+    };
+    const mutation_spec_t forward_mutations[] = {
+        { 0, 0, "C" },
+        { 0, 1, "A" },
+        { 0, 2, "A" },
+    };
+    const tsls_allele_t forward_h[] = { 0, TSLS_MISSING_DATA, 1 };
+    /* Node 2 enters the tree before the second site, and its forward value
+     * is what recombination gives it there and at the third site: as little
+     * as a part in 10^30 of the values of nodes 0 and 1, which leave the
+     * tree before the last site. Node 3 is the root there. */
+    const double frame_time[] = { 1, 0, 0, 1 };
+    const edge_spec_t frame_edges[] = { { 0, 3, 0, 1 }, { 1, 3, 0, 2 }, { 3, 4, 3, 2 } };
+    const tsls_allele_t frame_h[]
+        = { TSLS_MISSING_DATA, TSLS_MISSING_DATA, TSLS_MISSING_DATA, TSLS_MISSING_DATA };
+    const double small[] = { 1e-30, 1e-18, 1e-12 };
+    const double mismatch[] = { 1e-20, 1e-12, 1e-6 };
+    double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
+    fixture_t fixture;
+    size_t j;
+
+    build_unit_sites_ts(
+        &fixture.ts, 4, 5, leaves_time, 7, backward_edges, 2, backward_mutations);
+    fixture_init(&fixture);
+    constant_rates(4, 0, 1e-20, rho_values, mu_values);
+    check_forward_backward(&fixture, &params, backward_h);
+    fixture_free(&fixture);
+
+    build_unit_sites_ts(
+        &fixture.ts, 3, 5, leaves_time, 4, forward_edges, 3, forward_mutations);
+    fixture_init(&fixture);
+    for (j = 0; j < sizeof(mismatch) / sizeof(*mismatch); j++) {
+        constant_rates(3, 0, mismatch[j], rho_values, mu_values);
+        check_forward_backward(&fixture, &params, forward_h);
+    }
+    fixture_free(&fixture);
+
+    build_unit_sites_ts(&fixture.ts, 4, 4, frame_time, 3, frame_edges, 0, NULL);
+    fixture_init(&fixture);
+    for (j = 0; j < sizeof(small) / sizeof(*small); j++) {
+        constant_rates(4, small[j], 0.01, rho_values, mu_values);
+        rho_values[0] = 0.3;
+        rho_values[3] = 0;
+        check_forward_backward(&fixture, &params, frame_h);
+    }
+    fixture_free(&fixture);
+}
+
 static void
 handle_cunit_error(void)
 {
@@ -3499,6 +3581,7 @@ run_with_model(int model)
     test_large_arrays();
     test_certain_recombination();
     test_tied_breakpoints();
+    test_sweep_precision();
     fixture_model = TSLS_MODEL_ALL_NODES;
 }
 
@@ -3550,6 +3633,7 @@ main(int argc, char **argv)
         { "test_large_arrays", test_large_arrays },
         { "test_certain_recombination", test_certain_recombination },
         { "test_tied_breakpoints", test_tied_breakpoints },
+        { "test_sweep_precision", test_sweep_precision },
         { "test_release_memory", test_release_memory },
         { "test_strerror", test_strerror },
         { "test_tree_nodes_model", test_tree_nodes_model },

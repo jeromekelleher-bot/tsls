@@ -3533,6 +3533,19 @@ tsls_hmm_get_total_memory(tsls_hmm_t *self)
  * differs from its parent's), the frame of each site, and the y of each
  * node as it leaves the tree. The backward pass stores nothing.
  *
+ * The sums are kept by adding and taking away, and a sum that has held a
+ * large value keeps the rounding error of it after the value has gone: when
+ * nodes with nearly all of the probability leave the tree, what the sums
+ * hold for the rest can be all error. The terms of the expression above
+ * also cancel for a node that entered the tree since the last break, whose
+ * f is negative. So each pass keeps the sum of the sizes of what has been
+ * in its sums, from which it estimates the rounding error of a site (see
+ * tsls_sweep_sum_error). A site whose error may be more than
+ * TSLS_SWEEP_TOLERANCE is computed from the values of the nodes one by
+ * one, in which nothing cancels: in the forward pass as a break, and in
+ * the backward pass by a pass over the nodes, after which the sums are set
+ * from the values of the nodes again.
+ *
  * A node has a slot while it is in the tree, and the state of the nodes
  * is by slot, so that it is as large as the tree and not as the tree
  * sequence. The slot of a node that leaves goes to the next that enters.
@@ -3540,6 +3553,10 @@ tsls_hmm_get_total_memory(tsls_hmm_t *self)
 
 #define TSLS_SMALL_FRAME 1e-2
 #define TSLS_LARGE_FRAME 1e2
+/* The most that rounding in the sums may change the sum of the forward or
+ * backward values at a site, as a part of it, or the probability of an
+ * allele */
+#define TSLS_SWEEP_TOLERANCE 1e-9
 
 /* The sums over the nodes below a node, including itself */
 #define SUM_N  0
@@ -3631,10 +3648,42 @@ tsls_sweep_clear_tree(tsls_sweep_t *self)
     self->total_f = 0;
     self->total_g = 0;
     self->total_fg = 0;
+    self->size_f = 0;
+    self->size_g = 0;
+    self->size_fg = 0;
+    self->num_updates = 0;
+    self->min_entered = INFINITY;
     self->P = 1;
     self->S = 0;
     self->left_total = 0;
     self->entering_value = 0;
+}
+
+/* Returns an estimate of the rounding error of a sum that is kept by adding
+ * terms and taking them away, as a multiple of the sum of the sizes of the
+ * terms that have been in it (size_f etc.): each change rounds the sum,
+ * which is never larger than that. */
+static inline double
+tsls_sweep_sum_error(const tsls_sweep_t *self)
+{
+    return (double) (self->num_updates + 2) * DBL_EPSILON;
+}
+
+/* Returns whether the values of the nodes are still known well enough when
+ * the specified increment is added to the S of the frame. A value is
+ * P * (y + S), and y + S is known to within the rounding of S. That is
+ * nothing beside the value of a node that has been in the tree since the
+ * frame began, whose y is not negative, but a node that entered the tree
+ * since has a y near -S, and its value is only what S has gained since: if
+ * that is much smaller than S, as when a rate is much smaller than those
+ * of the sites before it, the value is lost. */
+static inline bool
+tsls_sweep_frame_is_exact(const tsls_sweep_t *self, double increment)
+{
+    const double S = self->S + increment;
+
+    return increment == 0
+           || (self->min_entered + S) * TSLS_SWEEP_TOLERANCE >= S * DBL_EPSILON;
 }
 
 /* Returns the slot given to node u, which is entering the tree. */
@@ -3843,6 +3892,9 @@ tsls_sweep_insert_edge_forward(tsls_sweep_t *self, tsk_id_t p, tsk_id_t c)
             s = tsls_sweep_enter(self, nodes[j]);
             self->value[s].f = -self->S;
             self->total_f -= self->S;
+            self->size_f += self->S;
+            self->num_updates++;
+            self->min_entered = TSK_MIN(self->min_entered, -self->S);
         }
     }
     self->tree[self->slot[c]].parent = self->slot[p];
@@ -3910,12 +3962,15 @@ tsls_sweep_update_tree_forward(tsls_sweep_t *self, const tsk_tree_position_t *tp
             self->num_left++;
             self->left_total += self->P * (self->value[s].f + self->S);
             self->total_f -= self->value[s].f;
+            self->num_updates++;
             tsls_sweep_leave(self, s);
         }
     }
     if (self->num_tree == 0) {
         /* Not what is left of the values by rounding */
         self->total_f = 0;
+        self->size_f = 0;
+        self->num_updates = 0;
     }
 out:
     return ret;
@@ -3935,10 +3990,10 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
     tsls_slot_value_t *restrict value = self->value;
     const tsls_edge_t *restrict in;
     tsk_tree_position_t tp;
-    double n, T, num_alleles, match, a, b, scale, total, x;
+    double n, T, num_alleles, match, a, b, scale, total, x, P, S;
     tsk_id_t site, j;
     int32_t s;
-    bool valid;
+    bool valid, framed;
 
     tsk_tree_position_init(&tp, index->tree_sequence, 0);
     tsls_sweep_clear_tree(self);
@@ -3959,6 +4014,9 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
         value[s].f = 1 / n;
     }
     self->total_f = self->num_tree / n;
+    self->size_f = self->total_f;
+    self->num_updates = 0;
+    self->min_entered = INFINITY;
     T = self->total_f;
 
     for (site = 0; site < num_sites; site++) {
@@ -3985,21 +4043,29 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
         }
         self->left_total = 0;
         scale = self->P * a * match;
+        framed = false;
+        total = 0;
         if (h[site] == TSLS_MISSING_DATA && TSLS_SMALL_FRAME < scale
             && scale < TSLS_LARGE_FRAME) {
-            self->P *= a;
-            self->S += b / self->P;
-            self->P *= match;
-            total = self->P * (self->total_f + self->S * self->num_tree);
-            if (!(total > 0)) {
-                ret = TSLS_ERR_MATCH_IMPOSSIBLE;
-                goto out;
+            P = self->P * a;
+            S = self->S + b / P;
+            P *= match;
+            total = P * (self->total_f + S * self->num_tree);
+            /* The site is a break if the values of the nodes would not be
+             * known well enough in the frame, or their sum, which is the
+             * normalisation factor, from the sum that is kept */
+            if (total > 0 && tsls_sweep_frame_is_exact(self, b / (self->P * a))
+                && P * (self->size_f + S * self->num_tree) * tsls_sweep_sum_error(self)
+                       <= TSLS_SWEEP_TOLERANCE * total) {
+                framed = true;
+                self->P = P / total;
+                self->S = S;
+                T = 1;
+                self->frame_P[site] = self->P;
+                self->frame_S[site] = self->S;
             }
-            self->P /= total;
-            T = 1;
-            self->frame_P[site] = self->P;
-            self->frame_S[site] = self->S;
-        } else {
+        }
+        if (!framed) {
             self->is_break[site] = true;
             self->pre_P[site] = self->P;
             self->pre_S[site] = self->S;
@@ -4034,6 +4100,9 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
             self->P = 1;
             self->S = 0;
             self->total_f = T;
+            self->size_f = T;
+            self->num_updates = 0;
+            self->min_entered = INFINITY;
             self->frame_P[site] = 1;
             self->frame_S[site] = 0;
         }
@@ -4048,8 +4117,9 @@ out:
 }
 
 /* Set the sums of f, g and f * g below every node in the tree, from the
- * leaves upwards, and their totals over the tree. The numbers of nodes
- * below are up to date. */
+ * leaves upwards, and their totals over the tree, with the sizes that the
+ * error of the sums is estimated from. The numbers of nodes below are up
+ * to date. */
 static void
 tsls_sweep_rebuild_sums(tsls_sweep_t *self)
 {
@@ -4059,6 +4129,9 @@ tsls_sweep_rebuild_sums(tsls_sweep_t *self)
     double total_f = 0;
     double total_g = 0;
     double total_fg = 0;
+    double size_f = 0;
+    double size_g = 0;
+    double size_fg = 0;
     int32_t s, p;
     int32_t top = 0;
 
@@ -4070,6 +4143,9 @@ tsls_sweep_rebuild_sums(tsls_sweep_t *self)
             total_f += tree[s].sums[SUM_F];
             total_g += tree[s].sums[SUM_G];
             total_fg += tree[s].sums[SUM_FG];
+            size_f += fabs(tree[s].sums[SUM_F]);
+            size_g += fabs(tree[s].sums[SUM_G]);
+            size_fg += fabs(tree[s].sums[SUM_FG]);
             value[s].pending = tree[s].num_children;
             if (value[s].pending == 0) {
                 stack[top] = s;
@@ -4095,6 +4171,10 @@ tsls_sweep_rebuild_sums(tsls_sweep_t *self)
     self->total_f = total_f;
     self->total_g = total_g;
     self->total_fg = total_fg;
+    self->size_f = size_f;
+    self->size_g = size_g;
+    self->size_fg = size_fg;
+    self->num_updates = 0;
 }
 
 /* Insert the edge from p to c in the backward pass. A node that enters
@@ -4116,6 +4196,7 @@ tsls_sweep_insert_edge_backward(tsls_sweep_t *self, tsk_id_t p, tsk_id_t c)
             value->f = self->returning[nodes[j]];
             /* The value of the node is entering_value in the frame */
             value->g = self->entering_value / self->P - self->S;
+            self->min_entered = TSK_MIN(self->min_entered, value->g);
             tree[s].sums[SUM_N] = 1;
             tree[s].sums[SUM_F] = value->f;
             tree[s].sums[SUM_G] = value->g;
@@ -4123,8 +4204,12 @@ tsls_sweep_insert_edge_backward(tsls_sweep_t *self, tsk_id_t p, tsk_id_t c)
             self->total_f += tree[s].sums[SUM_F];
             self->total_g += tree[s].sums[SUM_G];
             self->total_fg += tree[s].sums[SUM_FG];
+            self->size_f += fabs(tree[s].sums[SUM_F]);
+            self->size_g += fabs(tree[s].sums[SUM_G]);
+            self->size_fg += fabs(tree[s].sums[SUM_FG]);
         }
     }
+    self->num_updates++;
     child = self->slot[c];
     s = self->slot[p];
     tree[child].parent = s;
@@ -4168,6 +4253,7 @@ tsls_sweep_update_tree_backward(
         tree[s].num_children--;
         tsls_sweep_check_isolated(self, c);
         tsls_sweep_check_isolated(self, s);
+        self->num_updates++;
         for (; s != -1; s = tree[s].parent) {
             tree[s].sums[SUM_N] -= tree[c].sums[SUM_N];
             tree[s].sums[SUM_F] -= tree[c].sums[SUM_F];
@@ -4214,7 +4300,7 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
      * the site after this one */
     double next_total = 0;
     double num_alleles, match, a, shift, scale, emission, forward, backward, SF, below;
-    double ancestral;
+    double ancestral, total, error;
     tsk_size_t m;
     tsk_id_t site, j, parent;
     tsls_allele_t allele;
@@ -4246,6 +4332,7 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
             value[s].f = value[s].snap_value;
         }
     }
+    self->min_entered = INFINITY;
 
     for (site = num_sites - 1; site >= 0; site--) {
         while (!(
@@ -4262,7 +4349,8 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
                 = rho[site + 1] * next_total
                   / (tsls_model_num_nodes(index, self->model, site + 1) * nf[site + 1]);
             scale = self->P * a;
-            if (TSLS_SMALL_FRAME < scale && scale < TSLS_LARGE_FRAME) {
+            if (TSLS_SMALL_FRAME < scale && scale < TSLS_LARGE_FRAME
+                && tsls_sweep_frame_is_exact(self, shift / scale)) {
                 self->P = scale;
                 self->S += shift / self->P;
             } else {
@@ -4274,6 +4362,7 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
                 }
                 self->P = 1;
                 self->S = 0;
+                self->min_entered = INFINITY;
                 rebuild = true;
             }
         }
@@ -4302,6 +4391,7 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
             }
             self->P = 1;
             self->S = 0;
+            self->min_entered = INFINITY;
             tsls_sweep_rebuild_sums(self);
             next_total = self->total_g;
         } else {
@@ -4310,34 +4400,64 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
             }
             scale = self->frame_P[site] * self->P;
             SF = self->frame_S[site];
-            /* The nodes below a mutation have its allele, apart from
-             * those below the mutations under it: what is below a
-             * mutation is taken from the allele of its parent, or from
-             * the ancestral state if it has none. A mutation whose node
-             * is in the tree has a parent whose node is. */
-            ancestral = scale
-                        * (self->total_fg + self->S * self->total_f + SF * self->total_g
-                            + SF * self->S * self->num_tree);
-            for (m = index->site_mutations_offset[site];
-                m < index->site_mutations_offset[site + 1]; m++) {
-                s = self->slot[index->mutation_node[m]];
-                if (s != -1) {
-                    sums = tree[s].sums;
-                    below = scale
-                            * (sums[SUM_FG] + self->S * sums[SUM_F] + SF * sums[SUM_G]
-                                + SF * self->S * sums[SUM_N]);
-                    row[index->mutation_derived_state[m]] += below;
-                    parent = index->mutation_parent[m];
-                    if (parent == TSK_NULL) {
-                        ancestral -= below;
-                    } else {
-                        row[index->mutation_derived_state[parent]] -= below;
+            /* The sum of the backward values, and whether it and the
+             * probabilities of the alleles, which sum to 1, are known well
+             * enough from the sums */
+            total = self->P * (self->total_g + self->S * self->num_tree);
+            error = tsls_sweep_sum_error(self);
+            if (total > 0
+                && self->P * (self->size_g + self->S * self->num_tree) * error
+                       <= TSLS_SWEEP_TOLERANCE * total
+                && scale
+                           * (self->size_fg + self->S * self->size_f + SF * self->size_g
+                               + SF * self->S * self->num_tree)
+                           * error
+                       <= TSLS_SWEEP_TOLERANCE) {
+                /* The nodes below a mutation have its allele, apart from
+                 * those below the mutations under it: what is below a
+                 * mutation is taken from the allele of its parent, or from
+                 * the ancestral state if it has none. A mutation whose node
+                 * is in the tree has a parent whose node is. */
+                ancestral = scale
+                            * (self->total_fg + self->S * self->total_f
+                                + SF * self->total_g + SF * self->S * self->num_tree);
+                for (m = index->site_mutations_offset[site];
+                    m < index->site_mutations_offset[site + 1]; m++) {
+                    s = self->slot[index->mutation_node[m]];
+                    if (s != -1) {
+                        sums = tree[s].sums;
+                        below = scale
+                                * (sums[SUM_FG] + self->S * sums[SUM_F]
+                                    + SF * sums[SUM_G] + SF * self->S * sums[SUM_N]);
+                        row[index->mutation_derived_state[m]] += below;
+                        parent = index->mutation_parent[m];
+                        if (parent == TSK_NULL) {
+                            ancestral -= below;
+                        } else {
+                            row[index->mutation_derived_state[parent]] -= below;
+                        }
                     }
                 }
+                row[index->ancestral_state[site]] += ancestral;
+            } else {
+                /* From the values of the nodes, which are not negative */
+                tsls_sweep_mark_mutations(self, site);
+                total = 0;
+                for (s = 0; s < self->num_slots; s++) {
+                    if (value[s].node != TSK_NULL) {
+                        forward = self->frame_P[site] * (value[s].f + SF);
+                        backward = self->P * (value[s].g + self->S);
+                        row[tsls_sweep_node_allele(self, s, site)] += forward * backward;
+                        total += backward;
+                    }
+                }
+                if (self->num_updates > 0) {
+                    /* The sums are of the nodes that are in the tree now */
+                    tsls_sweep_rebuild_sums(self);
+                }
             }
-            row[index->ancestral_state[site]] += ancestral;
             self->P *= match;
-            next_total = self->P * (self->total_g + self->S * self->num_tree);
+            next_total = match * total;
         }
         if (tsls_model_is_conserving(self->model)) {
             /* A node that enters the tree before the next site to the left

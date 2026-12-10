@@ -694,7 +694,12 @@ class Sweep(_tsls.Sweep):
         :meth:`tsls.Hmm.backward_matrix` give. Sites at which the haplotype
         is :data:`tsls.MISSING_DATA` cost little: a haplotype with alleles
         at few of the sites is much faster than one with alleles at all of
-        them.
+        them. Such a site is taken from sums over the nodes that are kept
+        up to date as the trees change. Where rounding in those sums could
+        change a probability by more than about 10\ :sup:`-9`, as when
+        nodes with nearly all of the probability leave the tree, the site
+        is computed from the values of the nodes instead, at the cost of a
+        site with an allele.
 
         :param h: The haplotype: an int8 array with an allele index or
             :data:`tsls.MISSING_DATA` for each site.
