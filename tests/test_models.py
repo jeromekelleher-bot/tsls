@@ -45,12 +45,15 @@ def example_queries(ts, states):
     return queries(ts, A, present)[:5] + noisy_queries(ts, A, present, 11)[:3]
 
 
-def reference_arguments(states, model, h, rho, mu, start=0, end=None):
+def reference_arguments(
+    states, model, h, rho, mu, start=0, end=None, *, num_alleles=A_NUM
+):
     """
     Return the (args, forced) tuple of the positional arguments of the
     reference's functions, from A to n, and its forced argument, for the
     specified model and the sites [start, end) of a haplotype, with a rate
-    for every site or one for all of them.
+    for every site or one for all of them. num_alleles is the number of
+    alleles of every site.
     """
     A, present, continuous = states
     m = len(A)
@@ -69,7 +72,7 @@ def reference_arguments(states, model, h, rho, mu, start=0, end=None):
         h[start:end],
         np.broadcast_to(rho, m)[start:end],
         np.broadcast_to(mu, m)[start:end],
-        A_NUM,
+        num_alleles,
         n,
     )
     return args, forced
@@ -86,7 +89,10 @@ def check_viterbi(
     A = states[0]
     if end is None:
         end = ts.num_sites
-    args, forced = reference_arguments(states, hmm.model, h, rho, mu, start, end)
+    # The index of the Hmm has the same number of alleles at every site
+    args, forced = reference_arguments(
+        states, hmm.model, h, rho, mu, start, end, num_alleles=hmm.index.num_alleles[0]
+    )
     match = hmm.viterbi(h, rho, mu, start, end, **kwargs)
     path = path_by_site(ts, match.left, match.right, match.parent, start, end)
     np.testing.assert_array_equal(
@@ -118,6 +124,9 @@ def check_matrices(hmm, states, h, rho, mu, *, rtol=1e-10, viterbi=True):
     F, c = reference.forward(*args, forced=forced)
     np.testing.assert_allclose(fm.normalisation_factor, c, rtol=rtol)
     np.testing.assert_allclose(fm.decode(), F, rtol=rtol, atol=1e-300)
+    if viterbi:
+        # The most likely path is one of the paths that forward sums
+        assert vm.log_likelihood <= fm.log_likelihood + 1e-9
     bm = hmm.backward_matrix(h, rho, mu, fm.normalisation_factor)
     B = reference.backward(*args, c, forced=forced)
     np.testing.assert_allclose(bm.decode(), B, rtol=rtol, atol=1e-300)
@@ -189,25 +198,19 @@ class TestAgainstReference:
             check_matrices(hmm, states, h, rho, mu)
 
     @pytest.mark.parametrize("mu", [0.05, 0.1])
-    def test_certain_recombination(self, example, model, mu):
+    @pytest.mark.parametrize("rho", [1, np.nextafter(1, 0)])
+    def test_certain_recombination(self, example, model, mu, rho):
         # A switch costs the same as staying, and a forced switch the same
-        # as any other, so many paths are as likely as the best. The ranges
-        # of the breakpoints are not checked: they are of the costs that
-        # are equal exactly, and the cost of a switch is zero here only up
-        # to rounding, which differs with the number of nodes in the tree.
+        # as any other, so many paths are as likely as the best, and a
+        # breakpoint can be at any site that leaves the mismatches as they
+        # are. The same holds up to rounding for the largest probability
+        # below 1.
         ts, index, states = example
         hmm = tsls.Hmm(index, model=model, extended_checks=True)
         for h in example_queries(ts, states):
             for sparse_min_sites in [None, 1, FULL]:
                 check_viterbi(
-                    ts,
-                    hmm,
-                    states,
-                    h,
-                    1,
-                    mu,
-                    ranges=False,
-                    sparse_min_sites=sparse_min_sites,
+                    ts, hmm, states, h, rho, mu, sparse_min_sites=sparse_min_sites
                 )
 
     def test_pruning(self, example, model):
@@ -627,6 +630,212 @@ class TestEmptyTree:
         for start, end in [(0, 2), (0, 1), (3, 5), (4, 5)]:
             match = check_viterbi(ts, hmm, states, h, 0.1, 0.01, start, end)
             assert len(match.parent) == 1
+
+
+# The alleles of the examples below, which have rates that are exact for
+# two alleles
+AC = ["A", "C"]
+
+
+def root_ts(length, edges, mutations):
+    """
+    Return a tree sequence with a site at each of the positions 0 to
+    length - 1, in which node 0 is the parent of every edge: edges is a
+    list of (left, right, child) tuples, and mutations maps a site to the
+    nodes with a mutation there.
+    """
+    tables = tskit.TableCollection(length)
+    tables.nodes.add_row(time=1)
+    for _ in range(max(child for _, _, child in edges)):
+        tables.nodes.add_row(time=0, flags=tskit.NODE_IS_SAMPLE)
+    for left, right, child in edges:
+        tables.edges.add_row(left, right, 0, child)
+    for site in range(length):
+        tables.sites.add_row(site, "A")
+        for node in mutations.get(site, ()):
+            tables.mutations.add_row(site, node, "C")
+    return finalise(tables)
+
+
+def star_ts(leaves, mutations):
+    """
+    Return the root_ts in which the tree of each site is a star with the
+    specified leaves, a tuple for each site.
+    """
+    edges = [
+        (site, site + 1, child)
+        for site, children in enumerate(leaves)
+        for child in children
+    ]
+    return root_ts(len(leaves), edges, mutations)
+
+
+@pytest.mark.parametrize("model", MODELS)
+class TestCertainRecombination:
+    """
+    When a recombination is certain, staying and switching have the same
+    probability: the cost of a switch is zero, and not a little less or
+    more by rounding, which the costs of the nodes must never be.
+    """
+
+    @pytest.mark.parametrize("sparse_min_sites", [None, 1, FULL])
+    @pytest.mark.parametrize("rho", [1, np.nextafter(1, 0)])
+    def test_before_a_change_of_tree(self, model, sparse_min_sites, rho):
+        # The tree of the first sixteen sites has three nodes, a number
+        # that the probability of staying is not exact for. A node enters
+        # the tree before the last site, where the costs are checked.
+        edges = [(0, 16, 1), (16, 17, 1), (0, 17, 2), (16, 17, 3)]
+        ts = root_ts(17, edges, {1: [1]})
+        index = tsls.Index(ts, alleles=AC)
+        assert list(index.num_tree_nodes) == [3] * 16 + [4]
+        states = reference.node_states(ts, AC)
+        hmm = tsls.Hmm(index, model=model, extended_checks=True)
+        h = np.zeros(17, dtype=np.int8)
+        r = np.zeros(17)
+        r[1] = rho
+        match = check_viterbi(
+            ts, hmm, states, h, r, 0.5, sparse_min_sites=sparse_min_sites
+        )
+        np.testing.assert_array_equal(match.matched_haplotype, h)
+
+    @pytest.mark.parametrize("num_leaves", [1, 2, 4, 5, 6, 9, 48])
+    def test_numbers_of_nodes(self, model, num_leaves):
+        # Every node is as likely as any other after each site, whatever
+        # the number of nodes, so the path is that of the alleles
+        leaves = tuple(range(1, num_leaves + 1))
+        ts = star_ts([leaves] * 6, {j: [1 + j % num_leaves] for j in range(6)})
+        index = tsls.Index(ts, alleles=AC)
+        states = reference.node_states(ts, AC)
+        hmm = tsls.Hmm(index, model=model, extended_checks=True)
+        h = np.ones(6, dtype=np.int8)
+        for sparse_min_sites in [None, 1, FULL]:
+            match = check_viterbi(
+                ts, hmm, states, h, 1, 0.01, sparse_min_sites=sparse_min_sites
+            )
+            np.testing.assert_array_equal(match.matched_haplotype, h)
+
+
+class TestTiedBreakpoints:
+    """
+    Two positions of a breakpoint that are equally likely, with rates that
+    differ between the sites: the costs are sums of different terms, which
+    are equal only up to rounding.
+    """
+
+    # Node 1 has the alleles of the haplotype at the first two sites, and
+    # the root at the last. With 4 nodes in the tree at the second site and
+    # 2 at the last, switching at the second site has the weight
+    # (0.5 / 4) / (0.5 + 0.5 / 4) = 1 / 5 beside staying, with a mismatch
+    # of weight 0.25 / 0.75 = 1 / 3, and switching at the last
+    # (0.125 / 2) / (0.875 + 0.125 / 2) = 1 / 15.
+    RHO = [0, 0.5, 0.125]
+    MU = [0.001, 0.25, 0.001]
+
+    def example(self):
+        ts = star_ts([(1,), (1, 2, 3), (1,)], {0: [1], 1: [1], 2: [1]})
+        return ts, np.array([1, 1, 0], dtype=np.int8)
+
+    @pytest.mark.parametrize("model", ["tree_nodes", "conserving"])
+    @pytest.mark.parametrize("sparse_min_sites", [None, 1, FULL])
+    def test_either_site(self, model, sparse_min_sites):
+        ts, h = self.example()
+        index = tsls.Index(ts, alleles=AC)
+        assert list(index.num_tree_nodes) == [2, 4, 2]
+        states = reference.node_states(ts, AC)
+        hmm = tsls.Hmm(index, model=model, extended_checks=True)
+        match = check_viterbi(
+            ts, hmm, states, h, self.RHO, self.MU, sparse_min_sites=sparse_min_sites
+        )
+        assert list(match.parent) == [0, 1]
+        assert match.left[0] in (1, 2)
+        assert (match.left_min[0], match.left_max[0]) == (1, 2)
+
+    def test_all_nodes(self):
+        # A recombination chooses among 4 nodes at every site, so the tie
+        # is at another rate, which is not exact
+        ts, h = self.example()
+        index = tsls.Index(ts, alleles=AC)
+        states = reference.node_states(ts, AC)
+        hmm = tsls.Hmm(index, extended_checks=True)
+        rho = [0, 0.5, 2 / 9]
+        assert tsls.switch_odds(2 / 9, 4) == pytest.approx(1 / 15)
+        match = check_viterbi(ts, hmm, states, h, rho, self.MU)
+        assert list(match.parent) == [0, 1]
+        assert (match.left_min[0], match.left_max[0]) == (1, 2)
+
+    @pytest.mark.parametrize("model", ["tree_nodes", "conserving"])
+    @pytest.mark.parametrize("factor", [1 - 1e-6, 1 + 1e-6])
+    def test_nearly_tied(self, model, factor):
+        # One position is more likely by a part in a million, which is not
+        # rounding: the breakpoint is there, and cannot move
+        ts, h = self.example()
+        index = tsls.Index(ts, alleles=AC)
+        states = reference.node_states(ts, AC)
+        hmm = tsls.Hmm(index, model=model, extended_checks=True)
+        rho = [0, 0.5, 0.125 * factor]
+        match = check_viterbi(ts, hmm, states, h, rho, self.MU)
+        assert list(match.parent) == [0, 1]
+        expected = 2 if factor > 1 else 1
+        assert match.left[0] == expected
+        assert (match.left_min[0], match.left_max[0]) == (expected, expected)
+
+
+class TestViterbiLikelihood:
+    """
+    The likelihood of the Viterbi path includes the weight that the path
+    starts with, so it is the probability of the path and the haplotype.
+    """
+
+    @pytest.mark.parametrize("rho", [0, 0.5, 1])
+    def test_one_site(self, rho):
+        # Nodes 0 and 1 are in the tree, node 2 is in none, and node 1 has
+        # the allele of the haplotype, which is copied with no mismatch
+        tables = root_ts(1, [(0, 1, 1)], {0: [1]}).dump_tables()
+        tables.nodes.add_row(time=0)
+        index = tsls.Index(tables.tree_sequence(), alleles=AC)
+        h = np.ones(1, dtype=np.int8)
+        for model in ["tree_nodes", "conserving"]:
+            hmm = tsls.Hmm(index, model=model)
+            match = hmm.viterbi_matrix(h, rho, 0)
+            assert list(match.parent) == [1]
+            # The start is uniform over the two nodes in the tree
+            assert np.exp(match.matrix.log_likelihood) == pytest.approx(1 / 2)
+            fm = hmm.forward_matrix(h, rho, 0)
+            assert np.exp(fm.log_likelihood) == pytest.approx(1 / 2)
+        # In all_nodes it is uniform over the three nodes, and a
+        # recombination onto the third is lost
+        expected = (1 - rho + rho * 2 / 3) / 3
+        hmm = tsls.Hmm(index)
+        match = hmm.viterbi_matrix(h, rho, 0)
+        assert np.exp(match.matrix.log_likelihood) == pytest.approx(expected)
+        fm = hmm.forward_matrix(h, rho, 0)
+        assert np.exp(fm.log_likelihood) == pytest.approx(expected)
+
+    @pytest.mark.parametrize("model", MODELS)
+    def test_windows(self, example, model):
+        # A window starts at its first site, with the number of nodes and
+        # the recombination probability of that site
+        ts, index, states = example
+        m = ts.num_sites
+        hmm = tsls.Hmm(index, model=model, extended_checks=True)
+        rng = np.random.default_rng(5)
+        rho = rng.uniform(0, 0.5, size=m)
+        mu = rng.uniform(0.01, 0.1, size=m)
+        for h in example_queries(ts, states)[:3]:
+            for start, end in [(0, m), (1, m), (m // 2, m - 1), (m - 1, m)]:
+                args, forced = reference_arguments(states, model, h, rho, mu, start, end)
+                if not np.any(args[1][0]):
+                    continue
+                match = hmm.viterbi_matrix(h, rho, mu, start, end)
+                _, c = reference.viterbi_matrix(*args, forced=forced)
+                np.testing.assert_allclose(
+                    match.matrix.normalisation_factor[start:end], c, rtol=1e-10
+                )
+                path = path_by_site(
+                    ts, match.left, match.right, match.parent, start, end
+                )
+                value = reference.path_log_likelihood(*args, path, forced=forced)
+                assert value == pytest.approx(np.sum(np.log(c)), rel=1e-9)
 
 
 class TestParameter:
