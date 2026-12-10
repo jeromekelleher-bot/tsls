@@ -44,7 +44,7 @@ handle_library_error(int err)
 {
     if (err == TSLS_ERR_NO_MEMORY) {
         PyErr_NoMemory();
-    } else if (err == TSLS_ERR_MATCH_IMPOSSIBLE
+    } else if (err == TSLS_ERR_MATCH_IMPOSSIBLE || err == TSLS_ERR_ZERO_PATH_WEIGHT
                || err == TSLS_ERR_MATCH_IMPOSSIBLE_EXTREME_MUTATION_PROBA
                || err == TSLS_ERR_MATCH_IMPOSSIBLE_ZERO_RECOMB_PRECISION) {
         PyErr_Format(TslsMatchImpossible, "%s", tsls_strerror(err));

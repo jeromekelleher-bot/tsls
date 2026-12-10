@@ -4,6 +4,7 @@ the matrix-based reference implementation in reference.py.
 """
 
 import concurrent.futures
+import itertools
 
 import msprime
 import numpy as np
@@ -3080,6 +3081,47 @@ def test_posterior_windows_and_leavers(example, model):
 
 
 @pytest.mark.parametrize("model", reference.MODELS)
+def test_posterior_whole_path_distribution(model):
+    # Nodes 2 and 3 have unequal forward weights when both depart between
+    # sites 0 and 1. Node 2 returns before site 1, and node 4 enters there.
+    ts = leaves_ts(
+        [[0, 1, 0], [1, 0, 1], [0, 0, 0], [0, 0, 1]],
+        edges=[(0, 3, 0, 1), (0, 0.5, 0, 2), (1, 3, 0, 2), (0, 0.5, 0, 3), (1, 3, 0, 4)],
+    )
+    hmm = tsls.Hmm(tsls.Index(ts), model=model)
+    h = [1, 0, 1]
+    rho = [0.2, 0.4, 0.45]
+    mu = [0.3, 0.25, 0.3]
+    A, present, continuous = reference.node_states(ts)
+    n, forced = reference.model_arguments(present, model)
+    weights = np.zeros((ts.num_nodes,) * ts.num_sites)
+    for path in itertools.product(*(np.flatnonzero(row) for row in present)):
+        weights[path] = np.exp(
+            reference.path_log_likelihood(
+                A, present, continuous, h, rho, mu, 2, n, path, forced=forced
+            )
+        )
+
+    draws = 20_000
+    counts = np.zeros_like(weights, dtype=int)
+    positions = ts.sites_position
+    for seed in range(draws):
+        sample = hmm.sample_path(h, rho, mu, seed=seed)
+        segment = np.searchsorted(sample.left[::-1], positions, side="right") - 1
+        counts[tuple(sample.parent[::-1][segment])] += 1
+
+    supported = weights > 0
+    assert counts[~supported].sum() == 0
+    expected = draws * weights[supported] / weights.sum()
+    assert len(expected) == 64
+    assert expected.min() >= 5
+    # Pearson's chi-square statistic for the 64 complete paths (63 df).
+    # The seeds are fixed. The 99.9999th percentile rounds up to 132.
+    chi_square = np.sum((counts[supported] - expected) ** 2 / expected)
+    assert chi_square < 132
+
+
+@pytest.mark.parametrize("model", reference.MODELS)
 def test_posterior_group_mass(model):
     # Three of the four nodes form one connected group with the root.
     ts = leaves_ts([[0], [0], [1]])
@@ -3101,7 +3143,9 @@ def test_posterior_zero_recombination():
 def test_posterior_impossible_emissions():
     hmm = tsls.Hmm(tsls.Index(leaves_ts([[1, 1]])))
     # Without a switch or a mismatch, neither node can emit this query.
-    with pytest.raises(tsls.MatchImpossible):
+    with pytest.raises(
+        tsls.MatchImpossible, match="No copying path has positive weight"
+    ):
         hmm.sample_path([0, 1], 0, 0, seed=42)
     np.testing.assert_array_equal(hmm.sample_path([1, 1], 0, 0, seed=42).parent, [1])
 

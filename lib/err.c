@@ -15,6 +15,10 @@ tsls_strerror(int err)
         case TSLS_ERR_NO_MEMORY:
             ret = "Out of memory";
             break;
+        case TSLS_ERR_ZERO_PATH_WEIGHT:
+            ret = "No copying path has positive weight for this haplotype "
+                  "in the requested site window";
+            break;
         case TSLS_ERR_MATCH_IMPOSSIBLE:
             ret = "Unexpected failure to find matching haplotype; please open "
                   "an issue on GitHub";

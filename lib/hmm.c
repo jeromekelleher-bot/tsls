@@ -2302,7 +2302,7 @@ tsls_hmm_process_site_sample(tsls_hmm_t *self, tsk_id_t site, tsls_allele_t stat
     tsls_hmm_unset_allelic_state(self, site);
     double total_cost = tsls_hmm_sample_total_cost(self);
     if (!isfinite(total_cost)) {
-        return TSLS_ERR_MATCH_IMPOSSIBLE;
+        return TSLS_ERR_ZERO_PATH_WEIGHT;
     }
     self->sample_log_likelihood -= total_cost;
     for (int j = 0; j < self->num_likelihood_nodes; j++) {
