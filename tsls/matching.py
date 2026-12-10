@@ -542,9 +542,8 @@ class Hmm(_tsls.Hmm):
             are below this, as a fraction of the value of the best node at
             the site. See :class:`tsls.Hmm`. The default is 0, which
             follows every node.
-        :param int sparse_min_sites: Only for tuning how long a run takes:
-            the path that is returned is as likely whatever the value. A
-            site where few nodes change can be processed sparsely, without
+        :param int sparse_min_sites: Tune when to use sparse processing. A site
+            where few nodes change can be processed sparsely, without
             visiting the others, once the nodes of its tree have been
             numbered. A tree is numbered if it has at least this many
             sites to match, so 1 numbers every tree, and a number larger
@@ -552,7 +551,12 @@ class Hmm(_tsls.Hmm):
         :param int seed: The default, ``None``, gives a deterministic path.
             With an unsigned 64-bit seed, draw uniformly among optimal copying
             nodes at the last site, then among optimal predecessors of each
-            chosen node. Each eligible node counts once. See :ref:`sec_viterbi_ties`.
+            chosen node. Ties use exact equality of computed log costs.
+            Repeating the call with the same inputs, method, settings and seed
+            reproduces the path within a version. For independent draws across
+            haplotypes, use a separate seed for each. Changing the method,
+            ``sparse_min_sites``, or ``prune_threshold`` can change the path for
+            the same seed. See :ref:`sec_viterbi_ties`.
         :return: The :class:`tsls.ViterbiMatch`.
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
         """

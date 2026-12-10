@@ -1372,6 +1372,7 @@ static void
 check_viterbi_window(fixture_t *self, const tsls_hmm_params_t *params, tsk_id_t start,
     tsk_id_t end, const tsls_allele_t *h, int level)
 {
+    tsls_hmm_params_t seeded = *params;
     tsls_compressed_matrix_t matrix;
     double optimum = 0;
     double value;
@@ -1385,7 +1386,6 @@ check_viterbi_window(fixture_t *self, const tsls_hmm_params_t *params, tsk_id_t 
         CU_ASSERT(level < CHECK_OPTIMAL || is_close(value, optimum));
         self->num_sparse_sites[j] += self->hmm[j].num_sparse_sites;
     }
-    tsls_hmm_params_t seeded = *params;
     seeded.seed = (uint64_t) end;
     seeded.sample_ties = true;
     for (j = 0; j < NUM_HMMS; j++) {

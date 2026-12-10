@@ -192,14 +192,19 @@ Every eligible node ID counts once, including internal nodes and leaves
 that inherit their score from an ancestor. For example, if a three-node
 clade and one node elsewhere all tie, each of the four nodes has
 probability $1/4$. If staying and switching tie, the current node counts
-once. Seeded traceback treats adjacent floating-point log costs as tied
-in that comparison. Copying the same node across a gap in its presence
-still requires a switch, with the forced-switch weight in `conserving`.
+once. Copying the same node across a gap in its presence still requires a
+switch, with the forced-switch weight in `conserving`.
 
-Each run starts a SplitMix64 generator from the supplied unsigned 64-bit
-seed. For a tie, traceback orders the candidate IDs and draws a bounded
-integer using rejection sampling. Dense and sparse traceback therefore
-reproduce the same choices for a given seed. Local uniform draws can give
-complete optimal paths different probabilities, because the number of tied
-predecessors can depend on the endpoint. The breakpoint ranges describe
-the sampled path.
+Traceback tests for exact equality of the computed floating-point log
+costs at both the endpoint and each predecessor draw. Mathematically
+equal weights reached through different calculations can round to
+different costs. Local uniform draws can give complete optimal paths
+different probabilities, because the number of tied predecessors can
+depend on the endpoint. The breakpoint ranges describe the sampled path.
+
+Each call starts a SplitMix64 generator from the supplied unsigned 64-bit
+seed. Rejection sampling gives every eligible node the same chance,
+regardless of the order in which traceback visits the candidates.
+Repeating a call with the same version, method, inputs, settings and seed
+reproduces the path. Changing methods, `sparse_min_sites`, or
+`prune_threshold` can change the path for that seed.

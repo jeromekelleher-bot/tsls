@@ -584,6 +584,7 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
     static char *matrix_kwlist[] = { "haplotype", "recombination", "mismatch", "start",
         "end", "prune_threshold", "seed", NULL };
     PyObject *seed = Py_None;
+    PyObject *seed_index;
     PyObject *haplotype = NULL;
     PyObject *recombination = NULL;
     PyObject *mismatch = NULL;
@@ -629,7 +630,12 @@ Hmm_run_viterbi(Hmm *self, PyObject *args, PyObject *kwds, bool with_matrix)
         }
     }
     if (seed != Py_None) {
-        params.seed = PyLong_AsUnsignedLongLong(seed);
+        seed_index = PyNumber_Index(seed);
+        if (seed_index == NULL) {
+            goto out;
+        }
+        params.seed = PyLong_AsUnsignedLongLong(seed_index);
+        Py_DECREF(seed_index);
         if (PyErr_Occurred()) {
             goto out;
         }
