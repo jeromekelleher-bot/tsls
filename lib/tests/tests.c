@@ -825,9 +825,9 @@ reference_viterbi(const reference_t *self, const tsls_hmm_params_t *params,
     tsk_size_t u;
     tsk_id_t j;
 
+    x = reference_start_weight(self, params, start);
     for (u = 0; u < N; u++) {
-        v[u] = self->present[(tsk_size_t) start * N + u]
-               * reference_start_weight(self, params, start);
+        v[u] = self->present[(tsk_size_t) start * N + u] * x;
     }
     for (j = start; j < end; j++) {
         n = reference_num_nodes(self, (tsk_size_t) j);
