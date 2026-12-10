@@ -1454,8 +1454,7 @@ check_allele_probabilities(fixture_t *self, const tsls_hmm_params_t *params,
     free(norm);
 }
 
-/* Compare both the reported path and the small amount of information
- * kept for each backward decision with the uncompressed forward values. */
+/* Check the sampled nodes, alleles, segments and window likelihood. */
 static void
 check_sample_path(fixture_t *self, const tsls_hmm_params_t *params,
     const tsls_allele_t *h, const double *F, const double *c)
@@ -1487,27 +1486,9 @@ check_sample_path(fixture_t *self, const tsls_hmm_params_t *params,
         CU_ASSERT(ref->present[j * N + (tsk_size_t) parent[k]]);
         CU_ASSERT_EQUAL(match[j], ref->allele[j * N + (tsk_size_t) parent[k]]);
         expected += log(c[j]);
-        if (j > 0) {
-            const tsls_sample_site_t *sample = &hmm->sample_sites[j];
-            const double *f = F + (j - 1) * N;
-            double total = 0, left_mass = 0;
-            for (tsk_size_t u = 0; u < N; u++) {
-                total += f[u];
-                if (!ref->continuous[j * N + u]) {
-                    left_mass += f[u];
-                }
-            }
-            CU_ASSERT(is_close(sample->p_left, left_mass / total));
-            CU_ASSERT(is_close(sample->recombination_term,
-                params->recombination_rate[j] / reference_num_nodes(ref, j) * total));
-            if (sample->left_node != TSK_NULL) {
-                CU_ASSERT(!ref->continuous[j * N + (tsk_size_t) sample->left_node]);
-                CU_ASSERT(is_close(sample->left_value, f[sample->left_node]));
-            }
-            if (sample->stay_node != TSK_NULL) {
-                CU_ASSERT(ref->continuous[j * N + (tsk_size_t) sample->stay_node]);
-                CU_ASSERT(is_close(sample->stay_value, f[sample->stay_node]));
-            }
+        CU_ASSERT(F[j * N + (tsk_size_t) parent[k]] > 0);
+        if (j > 0 && ref->position[j] > left[k]) {
+            CU_ASSERT(ref->continuous[j * N + (tsk_size_t) parent[k]]);
         }
     }
     CU_ASSERT_DOUBLE_EQUAL(ll, expected, 1e-9);

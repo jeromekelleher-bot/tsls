@@ -2975,7 +2975,7 @@ def test_seeded_repeatability(method, options):
         )
 
 
-@pytest.mark.parametrize("model", ["all_nodes", "tree_nodes"])
+@pytest.mark.parametrize("model", reference.MODELS)
 def test_posterior_draws(model):
     # Both nodes have a distinct allele at every site, so every forward
     # group is a singleton. Replay *every* decision, including the invisible
@@ -3013,7 +3013,7 @@ def test_posterior_draws(model):
     np.testing.assert_allclose(counts / 2000, F * B, atol=0.035)
 
 
-@pytest.mark.parametrize("model", ["all_nodes", "tree_nodes"])
+@pytest.mark.parametrize("model", reference.MODELS)
 def test_posterior_windows_and_leavers(example, model):
     ts, A, present, continuous = example
     hmm = tsls.Hmm(tsls.Index(ts, alleles=ALLELES), model=model)
@@ -3039,7 +3039,7 @@ def test_posterior_windows_and_leavers(example, model):
         )
         F, c = reference.forward(*args, forced=forced)
         B = reference.backward(*args, c, forced=forced)
-        mismatch = np.zeros(end - start)
+        counts = np.zeros_like(F)
         probs = [None] + [
             reference.posterior_transition(
                 F[t - 1],
@@ -3060,7 +3060,7 @@ def test_posterior_windows_and_leavers(example, model):
             np.testing.assert_array_equal(result.matched_haplotype[window], A[idx, path])
             assert np.all(result.matched_haplotype[:start] == -1)
             assert np.all(result.matched_haplotype[end:] == -1)
-            mismatch += (h[window] != -1) & (A[idx, path] != h[window])
+            counts[np.arange(end - start), path] += 1
             for t in range(1, end - start):
                 j = start + t
                 _, p_left, recombine = probs[t]
@@ -3076,19 +3076,18 @@ def test_posterior_windows_and_leavers(example, model):
                 repeat = hmm.sample_path(h, rho, mu, start, end, seed=0)
                 np.testing.assert_array_equal(repeat.left, result.left)
                 np.testing.assert_array_equal(repeat.parent, result.parent)
-        mismatches = (h[window, None] != -1) & (A[window] != h[window, None])
-        np.testing.assert_allclose(
-            mismatch / 350, (F * B * mismatches).sum(axis=1), atol=0.08
-        )
+        np.testing.assert_allclose(counts / 350, F * B, atol=0.08)
 
 
-@pytest.mark.parametrize("model", ["all_nodes", "tree_nodes"])
+@pytest.mark.parametrize("model", reference.MODELS)
 def test_posterior_group_mass(model):
     # Three of the four nodes form one connected group with the root.
     ts = leaves_ts([[0], [0], [1]])
     hmm = tsls.Hmm(tsls.Index(ts), model=model)
     parents = [hmm.sample_path([0], 0, 0.25, seed=i).parent[0] for i in range(1500)]
-    np.testing.assert_allclose(np.bincount(parents) / 1500, [0.9, 0, 0, 0.1], atol=0.025)
+    np.testing.assert_allclose(
+        np.bincount(parents) / 1500, [0.3, 0.3, 0.3, 0.1], atol=0.025
+    )
 
 
 def test_posterior_zero_recombination():
@@ -3105,3 +3104,49 @@ def test_posterior_impossible_emissions():
     with pytest.raises(tsls.MatchImpossible):
         hmm.sample_path([0, 1], 0, 0, seed=42)
     np.testing.assert_array_equal(hmm.sample_path([1, 1], 0, 0, seed=42).parent, [1])
+
+
+@pytest.mark.parametrize("model", reference.MODELS)
+def test_posterior_forced_switch_at_zero_rate(model):
+    ts = gap_ts()
+    hmm = tsls.Hmm(tsls.Index(ts, alleles=ALLELES), model=model)
+    A, _, _ = reference.node_states(ts, ALLELES)
+    h = A[:, 3]
+    # Node 3 is the only source that can disappear and still emit the
+    # full query. It must recombine back onto itself across the gap.
+    if model == "conserving":
+        for seed in range(10):
+            result = hmm.sample_path(h, 0, 0, seed=seed)
+            np.testing.assert_array_equal(result.parent, [3, 3])
+            np.testing.assert_array_equal(result.left, [9, 0])
+            np.testing.assert_array_equal(result.matched_haplotype, h)
+    else:
+        with pytest.raises(tsls.MatchImpossible):
+            hmm.sample_path(h, 0, 0, seed=0)
+
+
+def test_posterior_recovers_tiny_prefix():
+    # With no recombination, the two constant paths are equally probable.
+    # Halfway through the observations their odds are below binary64 range.
+    m, mu = 40, 1e-20
+    hmm = tsls.Hmm(tsls.Index(leaves_ts([[1] * m])))
+    h = [0] * (m // 2) + [1] * (m // 2)
+    counts = np.zeros(2, dtype=int)
+    for seed in range(500):
+        sample = hmm.sample_path(h, 0, mu, seed=seed)
+        assert sample.log_likelihood == pytest.approx(
+            m / 2 * (np.log(mu) + np.log1p(-mu))
+        )
+        (node,) = sample.parent
+        counts[node] += 1
+    np.testing.assert_allclose(counts / 500, [0.5, 0.5], atol=0.06)
+
+
+def test_posterior_subnormal_recombination():
+    # Only one path can emit these observations. Its transition weight
+    # rho/2 rounds to zero in probability space.
+    hmm = tsls.Hmm(tsls.Index(leaves_ts([[1, 1]])))
+    rho = np.nextafter(0.0, 1.0)
+    sample = hmm.sample_path([0, 1], rho, 0, seed=42)
+    np.testing.assert_array_equal(sample.parent, [1, 0])
+    assert sample.log_likelihood == pytest.approx(np.log(rho) - 2 * np.log(2))
