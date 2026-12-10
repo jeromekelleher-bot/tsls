@@ -69,6 +69,8 @@ def main(ts_path, mismatch_threshold, query_ids, repeats, sparse_min_sites, hmm_
                 mu=mu,
                 n=m.num_nodes,
                 num_alleles=num_alleles,
+                parent=match.parent[::-1],
+                spans=m.spans,
             )
             row = {
                 "query": qid,

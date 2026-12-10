@@ -57,6 +57,8 @@ def main(genetic_map, mu, query_ids, missing, repeats, sparse_min_sites, model):
         hmm_options["model"] = model
         if model != "all_nodes":
             num_nodes = reference.num_tree_nodes
+    # To score the forced switches of a path
+    spans = matcher.NodeSpans(ts) if model == "conserving" else None
     num_alleles = matcher.site_num_alleles(ts, None)
     mu_array = np.full(m, mu)
     for qid in [int(q) for q in query_ids.split(",")]:
@@ -86,6 +88,8 @@ def main(genetic_map, mu, query_ids, missing, repeats, sparse_min_sites, model):
                 mu=mu_array,
                 n=num_nodes,
                 num_alleles=num_alleles,
+                parent=match.parent[::-1],
+                spans=spans,
             )
             row = {
                 "query": qid,

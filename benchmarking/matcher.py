@@ -87,8 +87,53 @@ def site_num_alleles(ts, alleles):
     return num_alleles
 
 
+class NodeSpans:
+    """
+    The intervals over which each node of a tree sequence is in the tree:
+    those of the edges that it is the parent or the child of.
+    """
+
+    def __init__(self, ts):
+        node = np.concatenate([ts.edges_parent, ts.edges_child])
+        left = np.concatenate([ts.edges_left, ts.edges_left])
+        right = np.concatenate([ts.edges_right, ts.edges_right])
+        order = np.lexsort((left, node))
+        self.node = node[order]
+        self.left = left[order]
+        self.right = right[order]
+
+    def in_every_tree(self, u, a, b):
+        """
+        Return whether node u is in every tree from the tree at position a
+        to the tree at position b, where a <= b.
+        """
+        start, stop = np.searchsorted(self.node, [u, u + 1])
+        left = self.left[start:stop]
+        right = self.right[start:stop]
+        keep = (right > a) & (left <= b)
+        left, right = left[keep], right[keep]
+        if len(left) == 0 or left[0] > a:
+            return False
+        # The intervals are in order of their left ends, so there is a gap
+        # where one starts after the end of all of those before it
+        covered = np.maximum.accumulate(right)
+        return bool(np.all(left[1:] <= covered[:-1]) and covered[-1] > b)
+
+
 def model_path_log_likelihood(
-    h, matched, left, positions, start, end, *, rho, mu, n, num_alleles
+    h,
+    matched,
+    left,
+    positions,
+    start,
+    end,
+    *,
+    rho,
+    mu,
+    n,
+    num_alleles,
+    parent=None,
+    spans=None,
 ):
     """
     Return the log likelihood of a Viterbi path over sites [start, end)
@@ -96,20 +141,35 @@ def model_path_log_likelihood(
     probability rho / n, staying has probability 1 - rho + rho / n, and
     the emission is 1 - (A - 1) mu for a match (or missing data) and mu for
     a mismatch, where A is the number of alleles at the site. n is one
-    number or an array with one for each site (Matcher.num_nodes). A forced
-    switch of the "conserving" model is counted as any other switch, so the
-    result is a lower bound in that model. left holds the
-    left coordinates of the path's segments; each one after the first is
-    the position of a site at which the path switches. The initial
+    number or an array with one for each site (Matcher.num_nodes). left
+    holds the left coordinates of the path's segments; each one after the
+    first is the position of a site at which the path switches. The initial
     probability is the same for every path and is left out.
+
+    In the "conserving" model, a switch out of a node that is not in every
+    tree from the site before is forced, and has probability 1 / n. Give
+    parent, the node of each segment in the order of left, and spans, the
+    NodeSpans of the tree sequence matched against, to score a path in that
+    model. Without them every switch has probability rho / n.
     """
     sites = np.arange(start, end)
-    switch = np.isin(positions[sites], np.asarray(left)[1:])
+    left = np.asarray(left)
+    switch = np.isin(positions[sites], left[1:])
     switch[0] = False
     rho = rho[sites]
     n = np.broadcast_to(n, positions.shape)[sites]
     stay = np.log(1 - rho + rho / n)
-    transition = np.where(switch, np.log(rho / n), stay)
+    with np.errstate(divide="ignore"):
+        # A switch that is not forced has no probability where rho is 0
+        switched = np.log(rho / n)
+    if spans is not None:
+        for k in range(1, len(left)):
+            j = np.searchsorted(positions, left[k])
+            if start < j < end and not spans.in_every_tree(
+                parent[k - 1], positions[j - 1], positions[j]
+            ):
+                switched[j - start] = -np.log(n[j - start])
+    transition = np.where(switch, switched, stay)
     transition[0] = 0
     mu = mu[sites]
     hs = h[sites]
@@ -140,7 +200,9 @@ class Matcher:
 
     model is the model of the tsls.Hmm, or None for its default. num_nodes
     is the number of nodes that a recombination chooses among in the model:
-    a number, or an array with one for each site.
+    a number, or an array with one for each site. spans is the NodeSpans of
+    the tree sequence matched against in the "conserving" model, and None
+    in the others.
 
     By default, states are encoded as indexes into ALLELES. If alleles is
     None, they are numbered at each site as tskit does, which for tsinfer's
@@ -169,6 +231,10 @@ class Matcher:
             self.num_nodes = ts.num_nodes
         else:
             self.num_nodes = self.reference.num_tree_nodes
+        # To score the forced switches of a path (model_path_log_likelihood)
+        self.spans = None
+        if model == "conserving":
+            self.spans = NodeSpans(self.reference.ts)
         # rho can be a per-site array, as from a recombination map
         recombination = np.array(
             np.broadcast_to(np.asarray(rho, dtype=float), (ts.num_sites,))
