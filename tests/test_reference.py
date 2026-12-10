@@ -198,19 +198,26 @@ class TestAgainstMatrices:
         for h in example_queries(ts, A, present):
             V, c = reference.viterbi_matrix(*states, h, *rates, forced=forced)
             E = emissions(A, h, rates[1])
-            # The best path to each node: one that stays on a node takes
-            # the diagonal, which is the larger of staying and switching
-            # to the same node
-            v = present[0].astype(float)
+            # A path starts with the weight that forward gives its first
+            # node before the emission there. Then the best path to each
+            # node: one that stays on a node takes the diagonal, which is
+            # the larger of staying and switching to the same node
+            n_0 = reference.site_num_nodes(rates[3], 0)
+            v = (present[0] / n_0) @ T[0]
             for j in range(ts.num_sites):
-                v = np.max(v[:, None] * T[j], axis=0)
+                if j > 0:
+                    v = np.max(v[:, None] * T[j], axis=0)
                 v = v * E[j]
                 assert c[j] == pytest.approx(np.max(v), rel=1e-10)
                 v = v / np.max(v)
                 np.testing.assert_allclose(V[j], v, rtol=1e-10, atol=1e-300)
-            assert reference.viterbi_log_likelihood(
+            log_likelihood = reference.viterbi_log_likelihood(
                 *states, h, *rates, forced=forced
-            ) == pytest.approx(np.sum(np.log(c)))
+            )
+            assert log_likelihood == pytest.approx(np.sum(np.log(c)))
+            # One path is no more likely than all of them
+            _, c = reference.forward(*states, h, *rates, forced=forced)
+            assert log_likelihood <= np.sum(np.log(c)) + 1e-9
 
     def test_path_log_likelihood(self, name, model, rho, mu):
         ts, states, rates, forced, T = model_example(name, model, rho, mu)
@@ -228,7 +235,8 @@ class TestAgainstMatrices:
                 for j in range(1, m):
                     if continuous[j, path[j - 1]] and rng.random() < 0.5:
                         path[j] = path[j - 1]
-                expected = np.log((1 - rho + rho / n_0) * E[0, path[0]])
+                start = (present[0] / n_0) @ T[0]
+                expected = np.log(start[path[0]] * E[0, path[0]])
                 for j in range(1, m):
                     u, v = path[j - 1], path[j]
                     expected += np.log(T[j][u, v] * E[j, v])

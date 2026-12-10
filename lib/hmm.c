@@ -902,18 +902,45 @@ tsls_hmm_compute_costs(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end)
     double n, r, mu, num_alleles, stay, match, mismatch, base;
     tsk_id_t j;
 
+    if (start < end) {
+        /* A path starts with the weight that the forward algorithm gives
+         * each node before the first emission: 1 / n on each node in the
+         * first tree, and then the first site's transition, in which the
+         * recombining part of all of them is shared out again. This is the
+         * same for every node, so it only scales the likelihood of the
+         * path. */
+        n = tsls_model_num_nodes(self->index, self->model, start);
+        r = self->params.recombination_rate[start];
+        self->start_cost
+            = neg_log((1 - r + r * (double) self->index->num_tree_nodes[start] / n) / n);
+    }
+
     for (j = start; j < end; j++) {
         n = tsls_model_num_nodes(self->index, self->model, j);
         r = self->params.recombination_rate[j];
         mu = self->params.mismatch_rate[j];
         num_alleles = (double) self->index->num_alleles[j];
-        /* Staying has probability 1 - r + r / n, switching r / n */
+        /* Staying has probability s = 1 - r + r / n, a switch r / n and a
+         * forced switch 1 / n. Relative to staying, the costs of the two
+         * switches are
+         *
+         *     log(s n / r) = log(1 + n (1 - r) / r)
+         *     log(s n) = log(1 + (n - 1) (1 - r)),
+         *
+         * which are computed in the second form: no rounding can then make
+         * a cost negative, or the forced cost more than the other. When a
+         * recombination is certain, all three have probability 1 / n and
+         * both costs are zero. The difference of the logs of two
+         * probabilities is zero there only up to rounding. */
         stay = neg_log1p(r / n - r);
         self->stay_cost[j] = stay;
-        self->switch_cost[j] = stay == INFINITY ? 0 : neg_log(r / n) - stay;
-        /* A forced switch has probability 1 / n. This is the expression of
-         * switch_cost, so that the two are equal when r is 1. */
-        self->forced_cost[j] = stay == INFINITY ? 0 : neg_log(1 / n) - stay;
+        if (r >= 1) {
+            self->switch_cost[j] = 0;
+            self->forced_cost[j] = 0;
+        } else {
+            self->switch_cost[j] = r > 0 ? log1p(n * (1 - r) / r) : INFINITY;
+            self->forced_cost[j] = log1p((n - 1) * (1 - r));
+        }
         match = neg_log1p(-(num_alleles - 1) * mu);
         mismatch = neg_log(mu);
         base = TSK_MIN(match, mismatch);
@@ -1983,8 +2010,11 @@ tsls_hmm_process_site_viterbi_dense(tsls_hmm_t *self, const tsk_id_t site,
      * whose recombination_required flag differs from the inherited one. */
     tsls_hmm_coalesce_listed_likelihoods(self);
     if (output != NULL) {
+        /* The first site of the run has the start in place of a
+         * transition */
         ret = tsls_compressed_matrix_store_costs(output, site,
-            exp(-((best - self->best_cost) + self->stay_cost[site]
+            exp(-((best - self->best_cost)
+                  + (site == self->start_site ? self->start_cost : self->stay_cost[site])
                   + self->emission_base[site])),
             self->num_likelihood_nodes, L_nodes, L, tree, best);
         if (ret != 0) {
@@ -2782,6 +2812,7 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
      * is pruned if its value relative to the best is below prune (see
      * tsls_hmm_process_site_viterbi_dense) */
     self->last_site = first_site - 1;
+    self->start_site = start;
     self->end_site = end;
     if (mode == MODE_VITERBI) {
         tsls_hmm_compute_costs(self, start, end);
@@ -2962,6 +2993,23 @@ tsls_hmm_emission_cost(
                                                          : self->mismatch_cost[site];
 }
 
+/* Returns whether two costs of a path are the same. The costs of the two
+ * positions of a breakpoint are sums of different terms when the rates
+ * differ between the sites, each rounded on its own, so two that are equal
+ * can differ in the last places: they are taken to be the same when they
+ * differ by at most TSLS_TIE_TOLERANCE, in proportion to their size if
+ * that is more than 1. A difference of costs is the log of a ratio of
+ * likelihoods, so this is likelihoods that differ by one part in 10^12. An
+ * infinite cost is the same as another infinite cost only. */
+#define TSLS_TIE_TOLERANCE 1e-12
+
+static inline bool
+tsls_hmm_same_cost(double x, double y)
+{
+    return x == y
+           || fabs(x - y) <= TSLS_TIE_TOLERANCE * TSK_MAX(1, TSK_MIN(fabs(x), fabs(y)));
+}
+
 /* Returns the last site that the path's breakpoint at site can move to
  * without changing the path's cost (see tsls_hmm_run_traceback), given that
  * moving it to site + 1 leaves the costs of the emissions and switches the
@@ -3017,8 +3065,10 @@ tsls_hmm_traceback_right_bound(tsls_hmm_t *self, tsk_tree_position_t *tp,
              * conserving model if v leaves the tree before it */
             cost
                 = conserving && !in_tree ? self->forced_cost[t + 1] : switch_cost[t + 1];
-            if (tsls_hmm_emission_cost(self, t, haplotype[t], match[t]) + switch_cost[t]
-                != tsls_hmm_emission_cost(self, t, haplotype[t], allele) + cost) {
+            if (!tsls_hmm_same_cost(
+                    tsls_hmm_emission_cost(self, t, haplotype[t], match[t])
+                        + switch_cost[t],
+                    tsls_hmm_emission_cost(self, t, haplotype[t], allele) + cost)) {
                 break;
             }
             bound = t + 1;
@@ -3061,15 +3111,17 @@ tsls_hmm_traceback_right_bound(tsls_hmm_t *self, tsk_tree_position_t *tp,
  *     emission cost of v at t + switch_cost[t + 1]
  *         == emission cost of u at t + switch_cost[t],
  *
- * u is in every tree from site t to site t + 1, and v keeps a site. This
+ * u is in every tree from site t to site t + 1, and v keeps a site. The
+ * two sides are equal up to rounding (see tsls_hmm_same_cost): with rates
+ * that differ between the sites they are sums of different terms. This
  * doesn't use the costs of the forward pass, which are not exact for every
  * node (see tsls_hmm_process_site_viterbi_dense). The first position is
  * found by following u to the left of the breakpoint, as well as the path,
  * until the test fails. If ties were exact the breakpoint would be at the
  * last position already, as the flag is set on a tie. But the costs of two
- * nodes that tie are sums of the same terms in different orders, which can
- * differ in the last place, so the test is made to the right too (see
- * tsls_hmm_traceback_right_bound). */
+ * nodes that tie are sums of the same terms in different orders, or of
+ * different terms, which can differ in the last place, so the test is made
+ * to the right too (see tsls_hmm_traceback_right_bound). */
 static int WARN_UNUSED
 tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
     const tsls_allele_t *restrict haplotype, tsls_allele_t *restrict match,
@@ -3188,10 +3240,11 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
         if (right_node != NULL_NODE) {
             /* Whether the breakpoint to the right can move to this site,
              * which the path's node here must not lose as its last */
-            tie = tsls_hmm_emission_cost(self, site, haplotype[site], match[site])
-                      + right_cost
-                  == tsls_hmm_emission_cost(self, site, haplotype[site], right_allele)
-                         + switch_cost[site];
+            tie = tsls_hmm_same_cost(
+                tsls_hmm_emission_cost(self, site, haplotype[site], match[site])
+                    + right_cost,
+                tsls_hmm_emission_cost(self, site, haplotype[site], right_allele)
+                    + switch_cost[site]);
             if (tie && !recombine && site > start) {
                 path_left_min[right_segment] = sites_position[site];
                 /* The path's node is in every tree from the site before */
@@ -3214,9 +3267,11 @@ tsls_hmm_run_traceback(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
                       + switch_cost[site];
                 left_emission
                     = tsls_hmm_emission_cost(self, site, haplotype[site], left_allele);
-                if (right_emission == left_emission + switch_cost[site + 1]
+                if (tsls_hmm_same_cost(
+                        right_emission, left_emission + switch_cost[site + 1])
                     || (conserving
-                        && right_emission == left_emission + forced_cost[site + 1])) {
+                        && tsls_hmm_same_cost(
+                            right_emission, left_emission + forced_cost[site + 1]))) {
                     bound = tsls_hmm_traceback_right_bound(
                         self, &tp, haplotype, match, v, site, segment_end);
                 }

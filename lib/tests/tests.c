@@ -785,11 +785,34 @@ reference_emission(tsls_allele_t node_state, tsls_allele_t state, double mu)
     return mu;
 }
 
+/* Returns the weight that a path over the sites from start begins with on
+ * a node in the tree at start, before the emission there: the value that
+ * the forward algorithm gives each of those nodes. The start is uniform
+ * over n nodes, of which those in the tree keep the part that does not
+ * recombine, and the recombining part of all of them is shared out among n
+ * nodes again. */
+static double
+reference_start_weight(
+    const reference_t *self, const tsls_hmm_params_t *params, tsk_id_t start)
+{
+    const tsk_size_t N = self->num_nodes;
+    const double n = reference_num_nodes(self, (tsk_size_t) start);
+    const double rho = params->recombination_rate[start];
+    double num_present = 0;
+    tsk_size_t u;
+
+    for (u = 0; u < N; u++) {
+        num_present += self->present[(tsk_size_t) start * N + u];
+    }
+    return (1 - rho + rho * num_present / n) / n;
+}
+
 /* Returns the log likelihood of the most likely path over sites
- * [start, end), where staying on a node has probability 1 - rho + rho / n
- * and switching to a given node rho / n. If V is not NULL, the values at
- * each site, normalised by the maximum, are stored in it, and the maximum
- * values in c. */
+ * [start, end), where a path begins with the weight of
+ * reference_start_weight, staying on a node has probability
+ * 1 - rho + rho / n and switching to a given node rho / n. If V is not
+ * NULL, the values at each site, normalised by the maximum, are stored in
+ * it, and the maximum values in c. */
 static double
 reference_viterbi(const reference_t *self, const tsls_hmm_params_t *params,
     tsk_id_t start, tsk_id_t end, const tsls_allele_t *h, double *V, double *c)
@@ -803,7 +826,8 @@ reference_viterbi(const reference_t *self, const tsls_hmm_params_t *params,
     tsk_id_t j;
 
     for (u = 0; u < N; u++) {
-        v[u] = self->present[(tsk_size_t) start * N + u];
+        v[u] = self->present[(tsk_size_t) start * N + u]
+               * reference_start_weight(self, params, start);
     }
     for (j = start; j < end; j++) {
         n = reference_num_nodes(self, (tsk_size_t) j);
@@ -823,8 +847,11 @@ reference_viterbi(const reference_t *self, const tsls_hmm_params_t *params,
         }
         max = 0;
         for (u = 0; u < N; u++) {
-            x = continuous[u] ? v[u] : 0;
-            x = TSK_MAX(x * (1 - rho + rho / n), switched);
+            x = v[u];
+            if (j > start) {
+                x = continuous[u] ? x : 0;
+                x = TSK_MAX(x * (1 - rho + rho / n), switched);
+            }
             x *= reference_emission(
                 self->allele[(tsk_size_t) j * N + u], h[j], params->mismatch_rate[j]);
             v[u] = present[u] ? x : 0;
@@ -864,7 +891,9 @@ reference_path_log_likelihood(const reference_t *self, const tsls_hmm_params_t *
         n = reference_num_nodes(self, (tsk_size_t) j);
         rho = params->recombination_rate[j];
         CU_ASSERT_FATAL(self->present[k]);
-        if (j == start || (path[j - 1] == path[j] && self->continuous[k])) {
+        if (j == start) {
+            p_t = reference_start_weight(self, params, start);
+        } else if (path[j - 1] == path[j] && self->continuous[k]) {
             p_t = 1 - rho + rho / n;
         } else if (reference_forced(self)
                    && !self->continuous[(tsk_size_t) j * N + (tsk_size_t) path[j - 1]]) {
@@ -3327,6 +3356,119 @@ tsls_suite_cleanup(void)
     return CUE_SUCCESS;
 }
 
+/* Build a tree sequence with a site with no mutations at each of the
+ * positions 0 to num_sites - 1, and nodes with the specified times. */
+static void
+build_unit_sites_ts(tsk_treeseq_t *ts, tsk_size_t num_sites, tsk_size_t num_nodes,
+    const double *time, tsk_size_t num_edges, const edge_spec_t *edges,
+    tsk_size_t num_mutations, const mutation_spec_t *mutations)
+{
+    double position[MAX_TEST_SITES];
+    tsk_size_t j;
+
+    CU_ASSERT_FATAL(num_sites <= MAX_TEST_SITES);
+    for (j = 0; j < num_sites; j++) {
+        position[j] = (double) j;
+    }
+    build_ts(ts, (double) num_sites, num_nodes, time, num_edges, edges, num_sites,
+        position, num_mutations, mutations);
+}
+
+/* When a recombination is certain, a switch costs the same as staying: zero,
+ * and not a little less by rounding, which the cost of a node must never
+ * be. The tree of the first sixteen sites has three nodes, a number that the
+ * probability of staying is not exact for, and a node enters the tree
+ * before the last site, where the costs are checked. The same holds up to
+ * rounding for the largest probability below 1. */
+static void
+test_certain_recombination(void)
+{
+    const double time[] = { 1, 0, 0, 0 };
+    const edge_spec_t edges[] = {
+        { 0, 16, 0, 1 },
+        { 16, 17, 0, 1 },
+        { 0, 17, 0, 2 },
+        { 16, 17, 0, 3 },
+    };
+    const mutation_spec_t mutations[] = { { 1, 1, "C" } };
+    const double certain[] = { 1, nextafter(1, 0) };
+    double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
+    tsls_allele_t h[17];
+    fixture_t fixture;
+    size_t j;
+
+    build_unit_sites_ts(&fixture.ts, 17, 4, time, 4, edges, 1, mutations);
+    fixture_init(&fixture);
+    CU_ASSERT_EQUAL(fixture.index.num_tree_nodes[15], 3);
+    CU_ASSERT_EQUAL(fixture.index.num_tree_nodes[16], 4);
+    memset(h, 0, sizeof(h));
+    for (j = 0; j < sizeof(certain) / sizeof(*certain); j++) {
+        /* A mismatch is as likely as a match */
+        constant_rates(17, 0, 0.25, rho_values, mu_values);
+        rho_values[1] = certain[j];
+        check_all(&fixture, &params, h);
+        constant_rates(17, certain[j], 0.01, rho_values, mu_values);
+        check_all(&fixture, &params, h);
+    }
+    fixture_free(&fixture);
+}
+
+/* Two positions of a breakpoint that are as likely as each other, with
+ * rates that differ between the sites: their costs are sums of different
+ * terms, which are equal only up to rounding. Node 1 has the alleles of the
+ * haplotype at the first two sites, and the root at the last. With 4 nodes
+ * in the tree at the second site and 2 at the last, a switch at the second
+ * site has the weight (0.5 / 4) / (0.5 + 0.5 / 4) = 1 / 5 beside staying,
+ * with a mismatch of weight (1 / 6) / (1 / 2) = 1 / 3, and a switch at the
+ * last (0.125 / 2) / (0.875 + 0.125 / 2) = 1 / 15. */
+static void
+test_tied_breakpoints(void)
+{
+    const double time[] = { 1, 0, 0, 0 };
+    const edge_spec_t edges[] = { { 0, 3, 0, 1 }, { 1, 2, 0, 2 }, { 1, 2, 0, 3 } };
+    const mutation_spec_t mutations[] = { { 0, 1, "C" }, { 1, 1, "C" }, { 2, 1, "C" } };
+    double rho_values[] = { 0, 0.5, 0.125 };
+    double mu_values[] = { 0.001, 1.0 / 6, 0.001 };
+    tsls_hmm_params_t params = { rho_values, mu_values, 0 };
+    const tsls_allele_t h[] = { 1, 1, 0 };
+    viterbi_result_t result;
+    fixture_t fixture;
+    int j;
+
+    build_unit_sites_ts(&fixture.ts, 3, 4, time, 3, edges, 3, mutations);
+    fixture_init(&fixture);
+    if (fixture.model == TSLS_MODEL_ALL_NODES) {
+        /* A recombination chooses among 4 nodes at every site, so the
+         * tie is at another rate */
+        rho_values[2] = 2.0 / 9;
+    } else {
+        CU_ASSERT_EQUAL(fixture.index.num_tree_nodes[1], 4);
+        CU_ASSERT_EQUAL(fixture.index.num_tree_nodes[2], 2);
+    }
+    check_viterbi(&fixture, &params, h);
+    for (j = 0; j < NUM_HMMS; j++) {
+        run_viterbi(&fixture.hmm[j], &params, 0, 3, h, &result);
+        CU_ASSERT_EQUAL_FATAL(result.path_length, 2);
+        CU_ASSERT_EQUAL(result.parent[0], 0);
+        CU_ASSERT_EQUAL(result.parent[1], 1);
+        CU_ASSERT_EQUAL(result.left_min[0], 1);
+        CU_ASSERT_EQUAL(result.left_max[0], 2);
+    }
+    /* A switch at the last site that is more likely by a part in a million
+     * is not rounding: the breakpoint is there, and cannot move */
+    rho_values[2] *= 1 + 1e-6;
+    check_viterbi(&fixture, &params, h);
+    for (j = 0; j < NUM_HMMS; j++) {
+        run_viterbi(&fixture.hmm[j], &params, 0, 3, h, &result);
+        CU_ASSERT_EQUAL_FATAL(result.path_length, 2);
+        CU_ASSERT_EQUAL(result.left[0], 2);
+        CU_ASSERT_EQUAL(result.left_min[0], 2);
+        CU_ASSERT_EQUAL(result.left_max[0], 2);
+    }
+    fixture_free(&fixture);
+}
+
 static void
 handle_cunit_error(void)
 {
@@ -3355,6 +3497,8 @@ run_with_model(int model)
     test_stamp_wraparound();
     test_traceback_realloc();
     test_large_arrays();
+    test_certain_recombination();
+    test_tied_breakpoints();
     fixture_model = TSLS_MODEL_ALL_NODES;
 }
 
@@ -3404,6 +3548,8 @@ main(int argc, char **argv)
         { "test_stamp_wraparound", test_stamp_wraparound },
         { "test_traceback_realloc", test_traceback_realloc },
         { "test_large_arrays", test_large_arrays },
+        { "test_certain_recombination", test_certain_recombination },
+        { "test_tied_breakpoints", test_tied_breakpoints },
         { "test_release_memory", test_release_memory },
         { "test_strerror", test_strerror },
         { "test_tree_nodes_model", test_tree_nodes_model },

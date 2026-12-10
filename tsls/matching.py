@@ -246,7 +246,10 @@ class CompressedMatrix:
     def log_likelihood(self):
         """
         Sum of the logs of the site normalisation factors. For a forward
-        matrix, see :ref:`sec_likelihood_model` for its interpretation.
+        matrix this is the log likelihood of the haplotype, and for a
+        Viterbi matrix that of the most likely path, including the weight
+        that the path starts with. See :ref:`sec_likelihood_model` for
+        their interpretation.
         """
         return float(np.sum(np.log(self.normalisation_factor)))
 
@@ -332,7 +335,8 @@ class ViterbiMatch:
     ``[left_min, left_max]``, with the rest of the path as it is. The range
     stops at the first site on each side at which moving the breakpoint
     would change the likelihood. At a site where the haplotype is missing,
-    it never does.
+    it never does. Likelihoods that differ by no more than rounding count
+    as the same (see :ref:`sec_likelihood_model`).
 
     The attributes of a ViterbiMatch are:
 
@@ -681,7 +685,7 @@ class Sweep(_tsls.Sweep):
         super().__init__(index, model=_model_code(model))
 
     def allele_probabilities(self, h, recombination, mismatch):
-        """
+        r"""
         Return the probability that each site of a haplotype was copied
         from a node with each allele, given the alleles of the haplotype.
         This is the sum, over the nodes with the allele at the site, of the

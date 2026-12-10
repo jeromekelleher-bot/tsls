@@ -1838,10 +1838,13 @@ class TestMirroring:
                     am = make_matcher(x)
                     match = am.viterbi(hx, rho, mu)
                     path = path_by_site(x, match.left, match.right, match.parent)
+                    # The path starts with the initial probability
+                    initial = np.log(reference.start_weight(states[1], rho_a, n))
                     values.append(
                         reference.path_log_likelihood(
                             *states, hx, rho_a, mu_a, len(ALLELES), n, path
                         )
+                        - initial
                     )
                 assert values[0] == pytest.approx(values[1], rel=1e-9)
 

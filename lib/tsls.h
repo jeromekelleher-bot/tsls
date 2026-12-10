@@ -255,7 +255,9 @@ typedef struct {
      * docs/likelihood_model.md): per site, the cost of switching relative
      * to staying, and the costs of the two emissions, less the smaller of
      * them (emission_base), so that both are at least 0. stay_cost is minus
-     * the log of the staying probability; with emission_base it gives the
+     * the log of the staying probability, and start_cost minus the log of
+     * the weight that a path starts with, which takes the place of staying
+     * at the first site of a run; with emission_base they give the
      * normalisation factors of viterbi_matrix. */
     double *switch_cost;
     /* In the conserving model, the cost of the switch that a node makes
@@ -266,6 +268,7 @@ typedef struct {
     double *mismatch_cost;
     double *emission_base;
     double *stay_cost;
+    double start_cost;
     /* The algorithm running (MODE_VITERBI etc. in hmm.c) */
     int mode;
     /* The per-node state, including the tree's parent links */
@@ -298,7 +301,9 @@ typedef struct {
      * these (see tsls_hmm_push_ceiling). */
     double best_cost;
     tsk_id_t last_site;
-    /* The end of the window of sites being processed */
+    /* The window of sites being processed: its first site, and the site
+     * after its last */
+    tsk_id_t start_site;
     tsk_id_t end_site;
     /* At the current site, the next site's ceiling if nodes that cost at
      * least that are treated as equivalent (see

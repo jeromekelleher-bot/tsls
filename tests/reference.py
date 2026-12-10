@@ -167,26 +167,41 @@ def backward(A, present, continuous, h, rho, mu, num_alleles, n, c, *, forced=Fa
     return B
 
 
+def start_weight(present, rho, n):
+    """
+    Return the weight that a path starts with on a node in the tree at the
+    first site, before the emission there: the value that forward gives
+    each of those nodes. The start is uniform over n nodes, of which those
+    in the tree keep the part that does not recombine, and the recombining
+    part of all of them is shared out among n nodes again.
+    """
+    n_0 = site_num_nodes(n, 0)
+    return (1 - rho[0] + rho[0] * np.sum(present[0]) / n_0) / n_0
+
+
 def viterbi_matrix(A, present, continuous, h, rho, mu, num_alleles, n, *, forced=False):
     """
     Return the (V, c) tuple of Viterbi values normalised by the maximum at
-    each site, and the maximum values c, where staying on a node has
-    probability (1 - rho + rho / n) and switching to a given node has
-    probability rho / n. If forced is true, switching from a node that is
-    not in every tree up to the site has probability 1 / n.
+    each site, and the maximum values c, where a path starts with the
+    weight of start_weight, staying on a node has probability
+    (1 - rho + rho / n) and switching to a given node has probability
+    rho / n. If forced is true, switching from a node that is not in every
+    tree up to the site has probability 1 / n. The product of c is the
+    weight of the most likely path.
     """
     m, N = A.shape
     V = np.zeros((m, N))
     c = np.zeros(m)
-    v = present[0].astype(float)
+    v = present[0] * start_weight(present, rho, n)
     for j in range(m):
         n_j = site_num_nodes(n, j)
-        # The best value at the last site is 1
-        switch = rho[j] / n_j
-        if forced:
-            switch = max(switch, np.max(np.where(continuous[j], 0, v)) / n_j)
-        v = np.where(continuous[j], v, 0)
-        v = np.maximum(v * (1 - rho[j] + rho[j] / n_j), switch)
+        if j > 0:
+            # The best value at the last site is 1
+            switch = rho[j] / n_j
+            if forced:
+                switch = max(switch, np.max(np.where(continuous[j], 0, v)) / n_j)
+            v = np.where(continuous[j], v, 0)
+            v = np.maximum(v * (1 - rho[j] + rho[j] / n_j), switch)
         v = np.where(
             present[j],
             v * emission(A[j], h[j], mu[j], site_num_alleles(num_alleles, j)),
@@ -215,15 +230,18 @@ def path_log_likelihood(
 ):
     """
     Return the log likelihood of the specified path (the node copied at
-    each site) under the same model as viterbi_log_likelihood. Copying the
-    same node at consecutive sites counts as a switch if the node is not in
-    the tree over the whole interval between them.
+    each site) under the same model as viterbi_log_likelihood, starting
+    with the weight of start_weight. Copying the same node at consecutive
+    sites counts as a switch if the node is not in the tree over the whole
+    interval between them.
     """
     log_likelihood = 0
     for j, u in enumerate(path):
         assert present[j, u]
         n_j = site_num_nodes(n, j)
-        if j == 0 or (path[j - 1] == u and continuous[j, u]):
+        if j == 0:
+            p_t = start_weight(present, rho, n)
+        elif path[j - 1] == u and continuous[j, u]:
             p_t = 1 - rho[j] + rho[j] / n_j
         elif forced and not continuous[j, path[j - 1]]:
             p_t = 1 / n_j
@@ -276,9 +294,11 @@ def breakpoint_range(
             return -np.inf
         value = path_log_likelihood(*args, moved, forced=forced)
         if u == v and continuous[j, u]:
-            # The switch at j was counted as staying
+            # The switch at j was counted as staying. It has no likelihood
+            # where there is no recombination.
             n_j = site_num_nodes(n, j)
-            value += np.log(rho[j] / n_j) - np.log(1 - rho[j] + rho[j] / n_j)
+            with np.errstate(divide="ignore"):
+                value += np.log(rho[j] / n_j) - np.log(1 - rho[j] + rho[j] / n_j)
         return value
 
     value = log_likelihood(site)
