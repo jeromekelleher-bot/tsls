@@ -175,10 +175,16 @@ tolerance for rounding.
 
 ## Tied Viterbi nodes
 
-With a seed, Viterbi draws the last node of the path and the predecessor
-at each switch. Among nodes attaining the best cost, each connected group
-in the tree has equal probability, regardless of its size. The copying
-node is the oldest node in that group. Both `all_nodes` and `tree_nodes`
-use the same switch probability for all predecessors at a given site.
-These local draws need not give every optimal path equal probability.
-The breakpoint ranges still describe the chosen pair of copying nodes.
+With a seed, Viterbi chooses uniformly among all optimal copying nodes at
+the last site. Given the chosen node at site $j$, it then chooses uniformly
+among the nodes at $j-1$ that give the best score after the transition into
+that node. Every eligible internal node and leaf counts once. If staying
+and switching tie, the current node is included once. The two log costs can
+round differently, so seeded traceback treats adjacent floating-point values
+as tied in this comparison. Copying the same node
+across a gap in its presence still requires a switch. In `conserving`,
+predecessors that leave the tree use the forced-switch weight.
+
+The seed reproduces the path for both dense and sparse runs. These local
+draws need not give every complete optimal path equal probability.
+Breakpoint ranges are computed for the sampled copying nodes.

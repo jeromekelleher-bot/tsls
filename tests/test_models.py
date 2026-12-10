@@ -680,6 +680,23 @@ def star_ts(leaves, mutations):
     return root_ts(len(leaves), edges, mutations)
 
 
+@pytest.mark.parametrize(("rho", "sources"), [(0, [1, 2]), (1, [1, 2, 3])])
+def test_seeded_forced_predecessors(rho, sources):
+    # Nodes 1, 2 and 3 match on the left. Only 4 matches on the right.
+    # 1 and 2 must switch when they leave. At rho=1 the ordinary switch
+    # from 3 has the same weight and joins the draw.
+    ts = star_ts([(1, 2, 3), (3, 4)], {0: [1, 2, 3], 1: [4]})
+    hmm = tsls.Hmm(tsls.Index(ts, alleles=AC), model="conserving")
+    counts = np.zeros(ts.num_nodes, dtype=int)
+    for seed in range(600):
+        match = hmm.viterbi([1, 1], rho, 0, seed=seed)
+        end, source = match.parent
+        assert end == 4
+        assert source in sources
+        counts[source] += 1
+    np.testing.assert_allclose(counts[sources], 600 / len(sources), rtol=0.2)
+
+
 @pytest.mark.parametrize("model", MODELS)
 class TestCertainRecombination:
     """
