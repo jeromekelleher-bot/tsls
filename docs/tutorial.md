@@ -234,10 +234,12 @@ for _ in range(4):
     site = rng.integers(1, ts.num_sites)
     haplotypes.append(np.concatenate([G[:site, a], G[site:, b]]).astype(np.int8))
 
+seeds = rng.integers(0, 2**64, size=len(haplotypes), dtype=np.uint64)
+
 
 def run_match(hmm, item):
     j, h = item
-    return j, hmm.viterbi(h, 1e-3, 1e-3)
+    return j, hmm.viterbi(h, 1e-3, 1e-3, seed=seeds[j])
 
 
 with tsls.MatchingManager(index, num_threads=2) as manager:
@@ -254,9 +256,13 @@ returns the number of the haplotype with its match. A haplotype is copied
 from a single node when the two samples have the same alleles after the
 switch.
 
-To explore equally scoring copying nodes, pass an integer `seed` to
-`hmm.viterbi`. Even a single-segment match can copy a different node because
-traceback first samples uniformly among all optimal nodes at the final
-site. It then samples among optimal predecessors given each chosen node. Repeating
-the run with the same seed reproduces the path. Inspect `left_min` and
-`left_max` to see where each breakpoint of that path can move.
+Each call starts its own random generator. For independent draws across
+haplotypes, the example assigns each haplotype a seed before starting the
+workers. Even a single-segment match can copy a different node. Traceback
+draws uniformly among all nodes tied at the final site, then among the
+tied predecessors of each chosen node. A tie means the computed log costs
+are equal. With the same version, method, inputs, settings and seed, the
+path is reproducible regardless of which worker handles the haplotype.
+Changing the method or settings can give a different path for the same
+seed. Inspect `left_min` and `left_max` to see where each breakpoint of
+that path can move.
