@@ -1,6 +1,7 @@
 import msprime
 import numpy as np
 import pytest
+import tskit
 import tsls
 
 import matcher
@@ -264,6 +265,99 @@ class TestMatcher:
         ]
         assert values[0] == values[1]
         assert values[0] != values[2]
+
+    @pytest.mark.parametrize("model", ["all_nodes", "tree_nodes", "conserving"])
+    @pytest.mark.parametrize("rho", [0.0, 1e-3, 0.3, 1.0])
+    def test_model_path_log_likelihood_is_that_of_the_engine(self, model, rho):
+        # The score of the engine's path is the log likelihood that the
+        # engine gives it, less the weight that the path starts with. Nodes
+        # leave the trees, so paths have forced switches in "conserving",
+        # which are the only switches that there can be when rho is 0.
+        ts = msprime.sim_ancestry(
+            8, ploidy=1, sequence_length=60, recombination_rate=0.02, random_seed=7
+        )
+        ts = msprime.sim_mutations(ts, rate=0.2, discrete_genome=True, random_seed=7)
+        tables = ts.dump_tables()
+        tables.sites.clear()
+        tables.mutations.clear()
+        for site in ts.sites():
+            tables.sites.add_row(site.position, "0")
+            for mutation in site.mutations:
+                tables.mutations.add_row(site.id, mutation.node, "1")
+        tables.compute_mutation_parents()
+        ts = tables.tree_sequence()
+        m = ts.num_sites
+        index = tsls.Index(ts)
+        num_tree_nodes = index.num_tree_nodes
+        assert ts.num_trees > 5
+        assert m > 30
+        n = ts.num_nodes if model == "all_nodes" else num_tree_nodes
+        n_0 = np.broadcast_to(n, m)[0]
+        start_weight = (1 - rho + rho * num_tree_nodes[0] / n_0) / n_0
+        spans = matcher.NodeSpans(ts) if model == "conserving" else None
+        hmm = tsls.Hmm(index, model=model)
+        rng = np.random.default_rng(11)
+        G = ts.genotype_matrix()
+        num_forced = 0
+        for _ in range(20):
+            # A mosaic of the samples, with a few alleles flipped
+            h = np.zeros(m, dtype=np.int8)
+            for j in range(0, m, 5):
+                h[j : j + 5] = G[j : j + 5, rng.integers(ts.num_samples)]
+            flip = rng.random(m) < 0.05
+            h[flip] = 1 - h[flip]
+            r = np.full(m, rho)
+            mu = np.full(m, 0.05)
+            match = hmm.viterbi_matrix(h, r, mu)
+            arguments = dict(rho=r, mu=mu, n=n, num_alleles=np.full(m, 2))
+            path = (h, match.matched_haplotype, match.left[::-1], ts.sites_position)
+            value = matcher.model_path_log_likelihood(
+                *path, 0, m, **arguments, parent=match.parent[::-1], spans=spans
+            )
+            expected = match.matrix.log_likelihood - np.log(start_weight)
+            assert value == pytest.approx(expected, rel=1e-9, abs=1e-9)
+            if model == "conserving":
+                unforced = matcher.model_path_log_likelihood(*path, 0, m, **arguments)
+                assert unforced <= value + 1e-9
+                num_forced += unforced < value - 1e-9
+        if model == "conserving" and rho < 1:
+            assert num_forced > 0
+
+
+class TestNodeSpans:
+    def spans(self):
+        # Node 1 is in the tree over [0, 4) and [6, 10), by two edges that
+        # meet at 2, and node 2 over [0, 10). Node 3 is in no tree.
+        tables = tskit.TableCollection(10)
+        tables.nodes.add_row(time=1)
+        for _ in range(3):
+            tables.nodes.add_row(time=0)
+        tables.edges.add_row(0, 2, 0, 1)
+        tables.edges.add_row(2, 4, 0, 1)
+        tables.edges.add_row(6, 10, 0, 1)
+        tables.edges.add_row(0, 10, 0, 2)
+        tables.sort()
+        return matcher.NodeSpans(tables.tree_sequence())
+
+    @pytest.mark.parametrize(
+        ("u", "a", "b", "expected"),
+        [
+            (1, 0, 3, True),
+            (1, 1, 1, True),
+            # The tree at 4 does not have the node
+            (1, 3, 4, False),
+            (1, 3, 7, False),
+            (1, 5, 7, False),
+            (1, 4, 5, False),
+            (1, 6, 9, True),
+            (2, 0, 9, True),
+            (0, 0, 9, True),
+            (3, 0, 9, False),
+            (3, 2, 2, False),
+        ],
+    )
+    def test_in_every_tree(self, u, a, b, expected):
+        assert self.spans().in_every_tree(u, a, b) == expected
 
 
 @pytest.fixture(scope="module")
