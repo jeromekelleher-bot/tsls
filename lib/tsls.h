@@ -468,6 +468,20 @@ typedef struct {
     double total_f;
     double total_g;
     double total_fg;
+    /* What the sums can have lost to rounding: the sums of |f|, |g| and
+     * |f * g| over the nodes that have been in the tree since the sums
+     * were last set from the values of the nodes, which no sum over some
+     * of those nodes has been larger than, and the number of changes made
+     * to the sums since then (see tsls_sweep_sum_error) */
+    double size_f;
+    double size_g;
+    double size_fg;
+    size_t num_updates;
+    /* The least y of the nodes that have entered the tree since the values
+     * of the nodes were last computed one by one, or infinity if none
+     * has: their values are the smallest beside S (see
+     * tsls_sweep_frame_is_exact) */
+    double min_entered;
     /* The current frame */
     double P;
     double S;

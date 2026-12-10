@@ -838,6 +838,155 @@ class TestViterbiLikelihood:
                 assert value == pytest.approx(np.sum(np.log(c)), rel=1e-9)
 
 
+def changing_forest_ts(rng, num_sites, num_leaves):
+    """
+    Return a tree sequence with two roots, in which each leaf is below one
+    of them or not in the tree, at random, and changes at random between
+    the sites, with mutations on random nodes.
+    """
+    tables = tskit.TableCollection(num_sites)
+    for _ in range(2):
+        tables.nodes.add_row(time=1)
+    for _ in range(num_leaves):
+        tables.nodes.add_row(time=0, flags=tskit.NODE_IS_SAMPLE)
+    parent = {child: rng.integers(-1, 2) for child in range(2, 2 + num_leaves)}
+    for site in range(num_sites):
+        tables.sites.add_row(site, "A")
+        for child in parent:
+            if site > 0 and rng.random() < 0.3:
+                parent[child] = rng.integers(-1, 2)
+        if all(p == -1 for p in parent.values()):
+            parent[2] = 0
+        for child, p in parent.items():
+            if p != -1:
+                tables.edges.add_row(site, site + 1, p, child)
+        for node in range(2 + num_leaves):
+            if rng.random() < 0.25:
+                tables.mutations.add_row(site, node, "C")
+    tables.sort()
+    tables.edges.squash()
+    return finalise(tables)
+
+
+def check_sweep(ts, model, h, rho, mu):
+    """
+    Check the allele probabilities and the normalisation factors of a
+    Sweep against the reference, and return them. The values of the
+    reference are sums of terms that are not negative, so they are exact
+    whatever the rates.
+    """
+    m = ts.num_sites
+    states = reference.node_states(ts, AC)
+    args, forced = reference_arguments(states, model, h, rho, mu, num_alleles=2)
+    F, c = reference.forward(*args, forced=forced)
+    B = reference.backward(*args, c, forced=forced)
+    np.testing.assert_allclose(np.sum(F * B, axis=1), 1)
+    sweep = tsls.Sweep(tsls.Index(ts, alleles=AC), model=model)
+    Q, norm = sweep.allele_probabilities(
+        h, np.broadcast_to(rho, m).copy(), np.broadcast_to(mu, m).copy()
+    )
+    np.testing.assert_allclose(norm, c, rtol=1e-8)
+    expected = np.zeros_like(Q)
+    for allele in range(2):
+        expected[:, allele] = np.sum(np.where(states[0] == allele, F * B, 0), axis=1)
+    np.testing.assert_allclose(Q, expected, rtol=1e-7, atol=1e-10)
+    return Q, norm
+
+
+class TestSweepPrecision:
+    """
+    The sweep keeps sums over the nodes by adding and taking away, in which
+    the values of the nodes that are left can be lost when nodes with
+    nearly all of the probability leave the tree. It then computes the
+    site from the values of the nodes.
+    """
+
+    def test_nodes_with_the_probability_leave(self):
+        # Every node has allele 0 at the first two sites, so the haplotype
+        # copies one that has. Nodes 1 and 2 enter the tree before the
+        # third site and leave after it, with backward values that are
+        # 10^20 times those of the others, which have all the probability.
+        ts = star_ts([(2, 3), (4,), (1, 2, 4), (2,)], {2: [4], 3: [2]})
+        h = np.array([0, -1, 0, 1], dtype=np.int8)
+        Q, _ = check_sweep(ts, "conserving", h, 0, 1e-20)
+        np.testing.assert_allclose(Q[:2], [[1, 0], [1, 0]], rtol=1e-12)
+
+    @pytest.mark.parametrize("model", MODELS)
+    @pytest.mark.parametrize("mu", [1e-20, 1e-12, 1e-6])
+    def test_nodes_that_mismatch_are_left(self, model, mu):
+        # Nodes 1 and 2 have the allele of the haplotype at the first
+        # site and leave the tree after it, and nodes 0, 3 and 4 do not.
+        # With no recombination, the forward values at the second site are
+        # those of nodes 0, 3 and 4, which are mu of those of the others.
+        tables = root_ts(3, [(0, 1, 1), (0, 1, 2), (0, 3, 3), (0, 3, 4)], {0: [0]})
+        tables = tables.dump_tables()
+        tables.mutations.add_row(0, 1, "A")
+        tables.mutations.add_row(0, 2, "A")
+        ts = finalise(tables)
+        np.testing.assert_array_equal(
+            reference.node_states(ts, AC)[0][0], [1, 0, 0, 1, 1]
+        )
+        h = np.array([0, -1, 1], dtype=np.int8)
+        _, norm = check_sweep(ts, model, h, 0, mu)
+        if model == "conserving":
+            # Nothing is lost when the nodes leave
+            assert norm[1] == pytest.approx(1 - mu, rel=1e-12)
+        else:
+            expected = 3 * mu * (1 - mu) / (2 + mu)
+            assert norm[1] == pytest.approx(expected, rel=1e-9)
+
+    @pytest.mark.parametrize("model", MODELS)
+    @pytest.mark.parametrize("rho", [1e-30, 1e-18, 1e-12])
+    def test_small_rate_after_a_large_one(self, model, rho):
+        # Node 2 enters the tree before the second site, and its forward
+        # value is what recombination gives it there and at the third
+        # site: as little as a part in 10^30 of the values of nodes 0 and
+        # 1, which leave the tree before the last site. Node 3 is the root
+        # there, and enters with no value.
+        tables = tskit.TableCollection(4)
+        for time in [1, 0, 0, 1]:
+            tables.nodes.add_row(time=time)
+        for left, right, parent, child in [(0, 3, 0, 1), (1, 3, 0, 2), (3, 4, 3, 2)]:
+            tables.edges.add_row(left, right, parent, child)
+        for site in range(4):
+            tables.sites.add_row(site, "A")
+        ts = finalise(tables)
+        index = tsls.Index(ts, alleles=AC)
+        assert list(index.num_tree_nodes) == [2, 3, 3, 2]
+        h = np.full(4, tsls.MISSING_DATA, dtype=np.int8)
+        r = np.array([0.3, rho, rho, 0])
+        _, norm = check_sweep(ts, model, h, r, 0.01)
+        if model != "conserving":
+            assert norm[3] < 3 * rho
+
+    @pytest.mark.parametrize("model", MODELS)
+    @pytest.mark.parametrize("seed", range(8))
+    def test_random_trees_and_rates(self, model, seed):
+        # Nodes enter and leave at random, with rates that are zero, tiny,
+        # ordinary or certain, and that differ between the sites or not
+        rng = np.random.default_rng(seed)
+        num_checked = 0
+        for _ in range(60):
+            m = rng.integers(3, 12)
+            ts = changing_forest_ts(rng, m, rng.integers(2, 7))
+            h = rng.integers(0, 2, size=m).astype(np.int8)
+            h[rng.random(m) < rng.choice([0.2, 0.6, 0.9])] = tsls.MISSING_DATA
+            rho = rng.choice([0, 0, 1e-30, 1e-12, 1e-3, 0.3, 1], size=m)
+            mu = rng.choice([1e-20, 1e-20, 1e-9, 1e-3, 0.2], size=m)
+            if rng.random() < 0.3:
+                rho[:] = rho[0]
+            if rng.random() < 0.3:
+                mu[:] = mu[0]
+            states = reference.node_states(ts, AC)
+            args, forced = reference_arguments(states, model, h, rho, mu, num_alleles=2)
+            with np.errstate(all="ignore"):
+                _, c = reference.forward(*args, forced=forced)
+            if np.all(c > 1e-250):
+                check_sweep(ts, model, h, rho, mu)
+                num_checked += 1
+        assert num_checked > 20
+
+
 class TestParameter:
     def test_default(self):
         index = tsls.Index(isolated_root_ts())
