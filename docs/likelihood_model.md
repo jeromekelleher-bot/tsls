@@ -173,18 +173,33 @@ an optimum in exact arithmetic, provided flooring does not alter the
 competing path weights. The helper reduces the bound by a relative
 tolerance for rounding.
 
+(sec_viterbi_ties)=
 ## Tied Viterbi nodes
 
-With a seed, Viterbi chooses uniformly among all optimal copying nodes at
-the last site. Given the chosen node at site $j$, it then chooses uniformly
-among the nodes at $j-1$ that give the best score after the transition into
-that node. Every eligible internal node and leaf counts once. If staying
-and switching tie, the current node is included once. The two log costs can
-round differently, so seeded traceback treats adjacent floating-point values
-as tied in this comparison. Copying the same node
-across a gap in its presence still requires a switch. In `conserving`,
-predecessors that leave the tree use the forced-switch weight.
+By default, Viterbi returns a deterministic optimal path. Pass an integer
+`seed` to {meth}`tsls.Hmm.viterbi` or {meth}`tsls.Hmm.viterbi_matrix` to
+sample among ties. Let $V_j(u)$ be the best prefix weight ending at copying
+node $u$ at site $j$ in the matched window. With pruning enabled, traceback
+uses the scores retained by that run.
 
-The seed reproduces the path for both dense and sparse runs. These local
-draws need not give every complete optimal path equal probability.
-Breakpoint ranges are computed for the sampled copying nodes.
+1. At the last site, draw uniformly from the present nodes with maximum
+   $V_j(u)$. This draw also matters for a path with a single segment.
+2. Given the chosen node $v$ at site $j$, draw uniformly from the nodes $u$
+   present at $j-1$ that maximize $V_{j-1}(u) T_j(u,v)$, using the
+   transition weights in the table above.
+
+Every eligible node ID counts once, including internal nodes and leaves
+that inherit their score from an ancestor. For example, if a three-node
+clade and one node elsewhere all tie, each of the four nodes has
+probability $1/4$. If staying and switching tie, the current node counts
+once. Seeded traceback treats adjacent floating-point log costs as tied
+in that comparison. Copying the same node across a gap in its presence
+still requires a switch, with the forced-switch weight in `conserving`.
+
+Each run starts a SplitMix64 generator from the supplied unsigned 64-bit
+seed. For a tie, traceback orders the candidate IDs and draws a bounded
+integer using rejection sampling. Dense and sparse traceback therefore
+reproduce the same choices for a given seed. Local uniform draws can give
+complete optimal paths different probabilities, because the number of tied
+predecessors can depend on the endpoint. The breakpoint ranges describe
+the sampled path.

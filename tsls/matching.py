@@ -549,10 +549,10 @@ class Hmm(_tsls.Hmm):
             numbered. A tree is numbered if it has at least this many
             sites to match, so 1 numbers every tree, and a number larger
             than the number of sites numbers none. The default is 16.
-        :param int seed: An optional unsigned 64-bit seed. At the right end
-            choose uniformly among optimal copying nodes. Tracing back,
-            choose uniformly among optimal predecessor nodes at each site,
-            including the current node when staying is optimal.
+        :param int seed: The default, ``None``, gives a deterministic path.
+            With an unsigned 64-bit seed, draw uniformly among optimal copying
+            nodes at the last site, then among optimal predecessors of each
+            chosen node. Each eligible node counts once. See :ref:`sec_viterbi_ties`.
         :return: The :class:`tsls.ViterbiMatch`.
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
         """

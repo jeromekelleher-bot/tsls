@@ -255,5 +255,8 @@ from a single node when the two samples have the same alleles after the
 switch.
 
 To explore equally scoring copying nodes, pass an integer `seed` to
-`hmm.viterbi`. Repeating the run with the same seed reproduces the path.
-Inspect `left_min` and `left_max` to see where each breakpoint can move.
+`hmm.viterbi`. Even a single-segment match can copy a different node because
+traceback first samples uniformly among all optimal nodes at the final
+site. It then samples among optimal predecessors given each chosen node. Repeating
+the run with the same seed reproduces the path. Inspect `left_min` and
+`left_max` to see where each breakpoint of that path can move.
