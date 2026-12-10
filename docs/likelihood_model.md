@@ -45,9 +45,13 @@ its probability, and the rest is lost.
 
 **`conserving`.** As `tree_nodes`, except that a node that is not in
 every tree between two sites recombines for certain: all of its
-probability goes to the nodes of $S_j$, in equal parts. Nothing is lost.
-Each row of $T_j$ sums to one, so this is a hidden Markov model in the
-usual sense, and the likelihoods of all haplotypes sum to one.
+probability goes to the nodes of $S_j$, in equal parts. Nothing is lost,
+provided that every site has a node to copy ($n_j>0$): each row of $T_j$
+then sums to one, so this is a hidden Markov model in the usual sense, and
+the likelihoods of all haplotypes sum to one. A site in a tree with no
+nodes has nowhere for the probability to go. No haplotype can be copied
+across it in any model, and a run over it raises
+{class}`tsls.MatchImpossible`.
 
 ### How the models are related
 
@@ -61,9 +65,13 @@ $$
 \frac{r_j}{n(1-r_j)} = \frac{r'_j}{n_j(1-r'_j)} .
 $$
 
-The Viterbi paths and the copying probabilities are then the same, and
-the log likelihood in `all_nodes` is that in `tree_nodes` plus
-$\sum_j\log((1-r_j)/(1-r'_j)) + \log(n_0/n)$. In terms of the helpers
+A certain recombination is certain in both: $r'_j=1$ when $r_j=1$. The
+Viterbi paths and the copying probabilities are then the same. A row of
+$T_j$ in `all_nodes` is that in `tree_nodes` times $1-r_j+r_jn_j/n$,
+which is $(1-r_j)/(1-r'_j)$ when $r_j<1$ and $n_j/n$ when $r_j=1$, and
+the start is smaller by $n_0/n$. So the log likelihood in `all_nodes` is
+that in `tree_nodes` plus
+$\sum_j\log(1-r_j+r_jn_j/n) + \log(n_0/n)$. In terms of the helpers
 below,
 
 ```python
@@ -100,9 +108,28 @@ emission at that site.
 ## Interpreting results
 
 A path's weight is the product of its initial weight at the first site,
-its emission weights, and its transitions between sites. Viterbi selects
-a maximum-weight path. The first-site weight is common to all starting
-nodes and does not affect this choice.
+its emission weights, and its transitions between sites. The initial
+weight of a node of $S_0$ is the value that forward gives it before the
+first emission: $(1-r_0+r_0n_0/n)/n$ in `all_nodes`, and $1/n_0$ in the
+other models. Viterbi selects a maximum-weight path. The initial weight is
+common to all starting nodes and does not affect this choice.
+
+The log likelihood of the matrix of {meth}`tsls.Hmm.viterbi_matrix` is
+the log of the weight of that path. In `conserving` this is the log
+probability of copying that path and observing the haplotype. It is never
+more than the log likelihood of forward, which sums the weights of all
+the paths. For a run over a window of the sites, the first site is the
+first of the window.
+
+Two positions of a breakpoint of the path are as likely as each other when
+the weights of the two paths are equal. The paths differ in one emission
+and one switch, and tsls compares minus the logs of those two terms for
+each path. It takes them to be equal when they differ by at most
+$10^{-12}$, or by that fraction of the smaller of them if it is more than
+one. Weights that should be equal are products of different terms when
+the rates differ between the sites, and are then equal only up to
+rounding. This is the test behind `left_min` and `left_max` of a
+{class}`tsls.ViterbiMatch`.
 
 Forward sums the path weights. Its log likelihood is the sum of the logs
 of its per-site normalisation factors. For a fully observed haplotype in
