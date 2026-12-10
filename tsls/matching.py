@@ -220,7 +220,8 @@ class CompressedMatrix:
 
     - ``ts``: the :class:`tskit.TreeSequence`.
     - ``normalisation_factor``: an array of the normalisation factor of
-      each site.
+      each site. It is zero at the sites outside the window of a Viterbi
+      run, which have no values.
     - ``offsets``: an array with one more value than there are sites. The
       pairs of site j are ``offsets[j]`` to ``offsets[j + 1]`` of ``nodes``
       and ``values``.
@@ -245,13 +246,17 @@ class CompressedMatrix:
     @property
     def log_likelihood(self):
         """
-        Sum of the logs of the site normalisation factors. For a forward
-        matrix this is the log likelihood of the haplotype, and for a
-        Viterbi matrix that of the most likely path, including the weight
-        that the path starts with. See :ref:`sec_likelihood_model` for
-        their interpretation.
+        Sum of the logs of the normalisation factors of the sites of the
+        run: every site, or the sites of the window of a Viterbi run. For
+        a forward matrix this is the log likelihood of the haplotype, and
+        for a Viterbi matrix that of the most likely path, including the
+        weight that the path starts with. See :ref:`sec_likelihood_model`
+        for their interpretation.
         """
-        return float(np.sum(np.log(self.normalisation_factor)))
+        # A site of the run has values, and a site outside the window of a
+        # Viterbi run has none, and a factor of zero
+        in_run = self.offsets[1:] > self.offsets[:-1]
+        return float(np.sum(np.log(self.normalisation_factor[in_run])))
 
     def get_site(self, site):
         """

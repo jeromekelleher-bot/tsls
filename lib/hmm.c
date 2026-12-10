@@ -899,7 +899,7 @@ neg_log1p(double x)
 static void
 tsls_hmm_compute_costs(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end)
 {
-    double n, r, mu, num_alleles, stay, match, mismatch, base;
+    double n, r, mu, num_alleles, stay, match, mismatch, base, odds;
     tsk_id_t j;
 
     if (start < end) {
@@ -931,14 +931,22 @@ tsls_hmm_compute_costs(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end)
          * a cost negative, or the forced cost more than the other. When a
          * recombination is certain, all three have probability 1 / n and
          * both costs are zero. The difference of the logs of two
-         * probabilities is zero there only up to rounding. */
+         * probabilities is zero there only up to rounding. For a rate so
+         * small that n (1 - r) / r is too large for a double, the 1 is
+         * nothing beside it, and the cost is the difference of the logs,
+         * which is nowhere near zero. */
         stay = neg_log1p(r / n - r);
         self->stay_cost[j] = stay;
         if (r >= 1) {
             self->switch_cost[j] = 0;
             self->forced_cost[j] = 0;
         } else {
-            self->switch_cost[j] = r > 0 ? log1p(n * (1 - r) / r) : INFINITY;
+            odds = n * (1 - r) / r;
+            if (r > 0 && odds == INFINITY) {
+                self->switch_cost[j] = log(n * (1 - r)) - log(r);
+            } else {
+                self->switch_cost[j] = log1p(odds);
+            }
             self->forced_cost[j] = log1p((n - 1) * (1 - r));
         }
         match = neg_log1p(-(num_alleles - 1) * mu);
