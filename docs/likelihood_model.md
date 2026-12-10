@@ -211,21 +211,23 @@ reproduces the path. Changing methods, `sparse_min_sites`, or
 
 ## Posterior path sampling
 
-`Hmm.sample_path` draws the last copying group in proportion to its total
-forward probability. Working backwards from a node, it draws whether the
-transition was a recombination. Under `all_nodes` and `tree_nodes`, a
-recombination draws a predecessor in proportion to its forward probability
-at the previous site, including nodes that have since left the tree.
-The model's choice of denominator determines the recombination mass.
+{meth}`tsls.Hmm.sample_path` draws a path conditional on the observed
+haplotype in the window. At the last site it draws a node in proportion
+to its forward weight. Given node $v$ at site $j$, the probability of
+copying $u$ at the previous site is proportional to $F_{j-1}(u) T_j(u,v)$.
+Each node counts separately, including nodes that inherit a forward value.
+At a missing site the matched allele is the allele of the drawn node.
 
-For a group of connected nodes with equal forward values, a draw reports
-the oldest node and traces back from that representative. A node that left
-the tree is drawn individually. Group members can have different alleles
-at missing sites. For posterior allele probabilities at such sites, use
-`Sweep.allele_probabilities`.
+All three models use the transition weights in the table above. In
+`conserving`, nodes that have left the tree contribute their full forward
+weight to recombination, even when the recombination rate is zero.
+Sampling uses log weights, so a very unlikely prefix can recover when later
+observations favour it. It preserves exact zeros and raises {class}`tsls.MatchImpossible`
+when no copying path can emit the observations.
 
-Sampling preserves zero forward weights so that a sequence of hard
-emissions and transitions with no compatible path raises `MatchImpossible`.
-Each path takes one forward pass. The traceback stores two potential
-predecessors and their weights per site, using 48 bytes per site plus
-constant space for its final draw.
+One forward pass records a potential recombination predecessor at each
+site and carries the site of the last sampled recombination with each
+forward value. On recombination the predecessor distribution is the same
+for every destination, so one draw serves all destinations at that site.
+Traceback follows those links from the sampled endpoint. The links take
+eight bytes per site in the window.

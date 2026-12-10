@@ -208,7 +208,9 @@ typedef struct {
     tsk_id_t ancestor;
     /* In Viterbi, value is the cost the node last changed to, at site:
      * its cost now is that, lowered by any smaller ceiling since (see
-     * tsls_hmm_t), which is cached in current. */
+     * tsls_hmm_t), which is cached in current. In posterior sampling,
+     * value is a negative log forward weight and site is the last sampled
+     * recombination on the prefix ending at this node. */
     int32_t site;
     double current;
 } tsls_likelihood_t;
@@ -232,13 +234,11 @@ typedef struct {
     bool sample_ties;
 } tsls_hmm_params_t;
 
-/* The information a single posterior draw needs at a site. The forward
- * values belong to the predecessors before this site's update. */
+/* A sampled copying node and the site of the last recombination on its
+ * prefix path, or start - 1 if that path has no recombination. */
 typedef struct {
-    double nf, recombination_term, p_left;
-    double left_value, stay_value;
-    tsk_id_t left_node, stay_node;
-} tsls_sample_site_t;
+    tsk_id_t node, site;
+} tsls_sample_link_t;
 
 /* The Li and Stephens HMM on a tree sequence. The index is borrowed, and
  * must not be changed or freed while the HMM is in use. It holds the working
@@ -284,10 +284,12 @@ typedef struct {
     double start_cost;
     /* The algorithm running (MODE_VITERBI etc. in hmm.c) */
     int mode;
-    bool sampling;
-    tsls_sample_site_t *sample_sites;
-    tsk_id_t sample_end_node;
-    double sample_end_value;
+    /* One predecessor per site in the window during a posterior draw.
+     * All destinations have the same conditional predecessor distribution
+     * on recombination. sample_left is drawn from the departing nodes. */
+    tsls_sample_link_t *sample_predecessor;
+    tsls_sample_link_t sample_end, sample_left;
+    double sample_log_likelihood;
     /* The per-node state, including the tree's parent links */
     tsls_node_t *tree;
     tsls_likelihood_t *likelihood;

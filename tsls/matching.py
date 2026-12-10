@@ -464,8 +464,8 @@ class Hmm(_tsls.Hmm):
     The values of the nodes at a site are scaled, by the largest in Viterbi
     and by their sum in the forward and backward algorithms. A value that
     would be less than the smallest positive normal float64 is set to it,
-    so that no value underflows to zero. Posterior sampling preserves
-    zero-probability transitions and emissions.
+    so that no value underflows to zero. Posterior sampling uses log
+    weights and preserves zero-probability transitions and emissions.
 
     Viterbi can be made faster with a ``prune_threshold``: at each site,
     the nodes whose values are below it are no longer followed. A path
@@ -649,9 +649,9 @@ class Hmm(_tsls.Hmm):
         """
         Draw a copying path conditional on the haplotype over ``[start, end)``.
         Each draw runs the forward algorithm and a stochastic traceback.
-        Forward likelihood groups are drawn in proportion to their total
-        mass and represented by their oldest node. Members can carry
-        different alleles at missing sites.
+        Every copying node, including an internal node or a leaf that
+        inherits its forward value, is drawn with its posterior probability
+        under this HMM's model.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
