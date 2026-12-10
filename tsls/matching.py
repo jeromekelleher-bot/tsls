@@ -3,7 +3,6 @@ The Li and Stephens HMM on a tree sequence.
 """
 
 import concurrent.futures
-import dataclasses
 import itertools
 import logging
 import queue
@@ -400,7 +399,6 @@ class ViterbiMatch:
         self.num_sparse_sites = num_sparse_sites
 
 
-@dataclasses.dataclass(eq=False)
 class SampledPath:
     """
     A copying path drawn by :meth:`tsls.Hmm.sample_path`. The arrays
@@ -409,17 +407,22 @@ class SampledPath:
     coordinate convention as :class:`tsls.ViterbiMatch`.
     ``matched_haplotype`` gives the alleles of those parents, with
     :data:`tsls.MISSING_DATA` outside the site window ``[start, end)``.
-    ``log_likelihood`` is the forward log likelihood of the haplotype
-    over that window, summed over copying paths.
+    ``log_likelihood`` is the log of the sum of the copying-path weights
+    over that window. Sampling computes it in log space. For the same
+    sites it can differ from :meth:`tsls.Hmm.forward_matrix` when that
+    method floors zero or very small forward values.
     """
 
-    left: np.ndarray
-    right: np.ndarray
-    parent: np.ndarray
-    matched_haplotype: np.ndarray
-    start: int
-    end: int
-    log_likelihood: float
+    def __init__(
+        self, left, right, parent, matched_haplotype, start, end, log_likelihood
+    ):
+        self.left = left
+        self.right = right
+        self.parent = parent
+        self.matched_haplotype = matched_haplotype
+        self.start = start
+        self.end = end
+        self.log_likelihood = log_likelihood
 
 
 # The likelihood models, and what the library calls them
@@ -647,7 +650,8 @@ class Hmm(_tsls.Hmm):
 
     def sample_path(self, h, recombination, mismatch, start=0, end=None, *, seed):
         """
-        Draw a copying path conditional on the haplotype over ``[start, end)``.
+        Draw a copying path with probability proportional to its weight for
+        the observed haplotype over ``[start, end)``.
         Each draw runs the forward algorithm and a stochastic traceback.
         Every copying node, including an internal node or a leaf that
         inherits its forward value, is drawn with its posterior probability

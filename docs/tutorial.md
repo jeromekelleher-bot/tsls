@@ -269,11 +269,22 @@ that path can move.
 
 ## Drawing posterior copying paths
 
-For a draw conditional on all the observed alleles, use the same rates
-with `sample_path` and supply a seed. The path's log likelihood field
-gives the forward likelihood of the observed haplotype on the log scale.
+Use `sample_path` to draw a copying path in proportion to its weight for
+the observed haplotype. Supply a seed to reproduce the draw.
 
 ```{code-cell}
 draw = tsls.Hmm(index).sample_path(haplotypes[0], 1e-3, 1e-3, seed=42)
 print(draw.parent[::-1], draw.log_likelihood)
 ```
+
+The returned `log_likelihood` is the log of the sum of all path weights
+in the window. It can differ from the log likelihood reported by
+`forward_matrix` when that method floors zero or very small probabilities.
+
+The rates determine how to interpret the segments. For example, sc2ts
+calibrates Viterbi using switch odds per destination. With many possible
+parents, these odds can imply a large total recombination probability. On
+the sc2ts 100k panel a draw switched parent about 6,270 times for queries
+that Viterbi copied from one node. The two matched haplotypes still agreed
+at all but one to three sites. See {ref}`sec_posterior_paths` for the rate
+conversion and example.

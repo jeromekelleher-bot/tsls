@@ -2142,7 +2142,7 @@ test_match_impossible(void)
     tsls_hmm_params_t params = { rho_values, mu_values, 0, 0, false };
     tsls_allele_t h[] = { 1, 0, 2, 0 };
     tsls_allele_t missing[] = { 1, TSLS_MISSING_DATA, 2, 0 };
-    double Q[4 * REFERENCE_NUM_ALLELES];
+    double Q[4 * REFERENCE_NUM_ALLELES], log_likelihood;
     tsls_compressed_matrix_t matrix;
     viterbi_result_t result;
     fixture_t fixture;
@@ -2160,6 +2160,9 @@ test_match_impossible(void)
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
     ret = tsls_hmm_forward(hmm, &params, h, &matrix);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
+    ret = tsls_hmm_sample_path(hmm, &params, 0, 3, h, result.match, &result.path_length,
+        result.left, result.right, result.parent, &log_likelihood);
+    CU_ASSERT_EQUAL(ret, TSLS_ERR_ZERO_PATH_WEIGHT);
     /* With or without an allele at the site that has no nodes */
     ret = tsls_sweep_allele_probabilities(
         &fixture.sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);

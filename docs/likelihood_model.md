@@ -209,11 +209,14 @@ Repeating a call with the same version, method, inputs, settings and seed
 reproduces the path. Changing methods, `sparse_min_sites`, or
 `prune_threshold` can change the path for that seed.
 
+(sec_posterior_paths)=
 ## Posterior path sampling
 
-{meth}`tsls.Hmm.sample_path` draws a path conditional on the observed
-haplotype in the window. At the last site it draws a node in proportion
-to its forward weight. Given node $v$ at site $j$, the probability of
+{meth}`tsls.Hmm.sample_path` draws each path with probability equal to its
+weight divided by the sum of all path weights in the window. This conditions
+on the observed haplotype and, in `all_nodes` and `tree_nodes`, on survival
+through the window. At the last site it draws a node in proportion to its
+forward weight. Given node $v$ at site $j$, the probability of
 copying $u$ at the previous site is proportional to $F_{j-1}(u) T_j(u,v)$.
 Each node counts separately, including nodes that inherit a forward value.
 At a missing site the matched allele is the allele of the drawn node.
@@ -221,13 +224,47 @@ At a missing site the matched allele is the allele of the drawn node.
 All three models use the transition weights in the table above. In
 `conserving`, nodes that have left the tree contribute their full forward
 weight to recombination, even when the recombination rate is zero.
-Sampling uses log weights, so a very unlikely prefix can recover when later
-observations favour it. It preserves exact zeros and raises {class}`tsls.MatchImpossible`
-when no copying path can emit the observations.
+A recombination onto the same node continues its segment if the node
+was present throughout. Copying it again across a gap starts a new segment.
+
+The returned log likelihood is the log of the sum of the path weights.
+Sampling uses log weights and preserves exact zeros. A very unlikely
+prefix can recover when later observations favour it, and a window of
+zero total weight raises {class}`tsls.MatchImpossible`. The log likelihood
+from {meth}`tsls.Hmm.forward_matrix` can differ when its numerical floor
+raises zero or very small forward values.
+
+### Interpreting switches in a draw
+
+When all $n$ nodes are present in every tree and have the same emission
+weight at each site, the expected number of parent changes is
+$\sum_{j=1}^{m-1} r_j(1-1/n)$ over $m$ sites. A recombination redraws
+the current node with probability $1/n$. Informative observations or
+changes in the available nodes can change that expectation.
+
+The sc2ts Viterbi calibration fixes the switch odds $q$ for each
+destination. The corresponding total recombination probability
+$r=qn/(1-q+qn)$ increases with panel size. On the sc2ts 100k sub-ARG,
+$q$ was about $2.41\times10^{-6}$ and $r$ was 0.21 per site. For three
+queries with single-segment Viterbi paths, posterior draws had about
+6,270 segments over 29,565 sites, yet differed from the Viterbi haplotype
+at only one to three sites. Many parents explain the local alleles equally
+well. With these rates, a switch in one draw provides little evidence for
+a particular recombination breakpoint. {func}`tsls.switch_odds` and
+{func}`tsls.recombination_probability` convert between the two rate scales.
+
+### Cost of a draw
 
 One forward pass records a potential recombination predecessor at each
 site and carries the site of the last sampled recombination with each
 forward value. On recombination the predecessor distribution is the same
 for every destination, so one draw serves all destinations at that site.
 Traceback follows those links from the sampled endpoint. The links take
-eight bytes per site in the window.
+eight bytes per site in the window. Each call repeats the forward pass.
+
+To choose an individual node within a group of equal forward values, the
+sampler descends the tree, scanning child lists along one path. It can do
+this at each site even if traceback uses few of the sampled predecessors.
+On a star tree the scan can visit a number of children proportional to the
+number of leaves at each site. Large polytomies can therefore make a draw
+substantially more expensive than computing the forward matrix.
