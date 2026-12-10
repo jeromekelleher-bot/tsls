@@ -536,10 +536,11 @@ class TestConserving:
         assert list(match.left_max) == [9, 0]
 
 
-@pytest.mark.parametrize("rho", [0.05, 0.3, 1e-4])
+@pytest.mark.parametrize("rho", [0.05, 0.3, 1e-4, 1])
 def test_tree_nodes_is_all_nodes_with_other_rates(example, rho):
     # The two models are the same up to a factor that is the same for every
-    # path when the rates are converted with the number of nodes of each
+    # path when the rates are converted with the number of nodes of each,
+    # which leaves a certain recombination certain
     ts, index, states = example
     m = ts.num_sites
     num_tree_nodes = np.maximum(index.num_tree_nodes, 1)
@@ -550,8 +551,16 @@ def test_tree_nodes_is_all_nodes_with_other_rates(example, rho):
     mu = np.full(m, 0.02)
     hmm_tree = tsls.Hmm(index, model="tree_nodes", extended_checks=True)
     hmm_all = tsls.Hmm(index, model="all_nodes", extended_checks=True)
+    if rho == 1:
+        np.testing.assert_array_equal(r_all, 1)
+    else:
+        np.testing.assert_allclose(
+            1 - r_all + r_all * num_tree_nodes / ts.num_nodes,
+            (1 - r_all) / (1 - r_tree),
+            rtol=1e-12,
+        )
     # The factor of the transition into each site, and of the start
-    factor = (1 - r_all) / (1 - r_tree)
+    factor = 1 - r_all + r_all * num_tree_nodes / ts.num_nodes
     factor[0] *= num_tree_nodes[0] / ts.num_nodes
     for h in example_queries(ts, states):
         fm_tree = hmm_tree.forward_matrix(h, r_tree, mu)
