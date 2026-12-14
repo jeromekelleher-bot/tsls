@@ -92,6 +92,74 @@ the end of its span more often. When no node leaves the tree, as in a
 tree sequence in which every node of every tree spans the whole sequence,
 the two models are the same.
 
+## Optional copying weights
+
+{class}`tsls.Forward`, {class}`tsls.Backward` and
+{class}`tsls.AlleleProbabilities` accept `copying_weights` on each run.
+A vector gives a relative weight for every node ID. A
+{class}`tsls.CopyingWeights` object gives different vectors on successive
+ranges of **site indexes**. Use the same index, weights, haplotype, model
+and rates for both passes. Viterbi and path sampling still use uniform
+destinations.
+
+Write $w_j(v)$ for the weight in effect on entry to site $j$. For
+`all_nodes` set $Z_j=\sum_v w_j(v)$ over the entire tree sequence.
+For the other two models take the sum over $S_j$. Replace the uniform
+destination probability in the table above with $\pi_j(v)=w_j(v)/Z_j$
+and the initial weight with $\pi_0(v)$. The first transition still
+applies. Under `all_nodes`, mass assigned to absent nodes is still lost.
+A run with no eligible initial or required refresh mass raises
+{class}`tsls.MatchImpossible`.
+
+At a boundary a path can continue copying its current node even if that
+node now has weight zero. For example, suppose all mass is on node 2,
+both nodes remain present and only node 7 has positive weight in the
+next range. With $r_j=0.1$, before observing the allele, the probabilities
+are 0.9 on node 2 and 0.1 on node 7. Both nodes contribute to the
+imputed allele distribution. In `conserving`, a node which disappears
+must refresh even when $r_j=0$.
+
+For a fixed sample-only prior, assuming all samples have edges throughout,
+use the following.
+
+```python
+import numpy as np
+import tsls
+
+index = tsls.Index(ts)
+engine = tsls.AlleleProbabilities(index, model="tree_nodes")
+weights = np.zeros(ts.num_nodes)
+weights[ts.samples()] = 1
+p, factors = engine.run(h, recombination, mismatch, copying_weights=weights)
+```
+
+For two ranges, let the first two samples have weights 3 and 1 through
+site 99, then give only the second sample weight 1. This requires at least
+101 sites. Each row starts from the same default of zero.
+
+```python
+a, b = ts.samples()[:2]
+weights = tsls.CopyingWeights(
+    index, starts=[0, 100], offsets=[0, 2, 3],
+    nodes=[a, b, b], weights=[3, 1, 1],
+)
+p, factors = engine.run(h, recombination, mismatch, copying_weights=weights)
+```
+
+A selector can count votes from overlapping windows of observed markers.
+Selection is external to tsls. Including hidden genotypes in that selection
+would invalidate an imputation benchmark. Reweighting the original graph
+also differs from simplifying it, which changes the internal nodes available
+to copy.
+
+A change of weights costs a full pass over the active nodes, even at
+a missing site. The imputation engine stores compressed forward snapshots.
+Large batches (about 16 million entries) spill to a temporary file that
+is closed on return. The matrix algorithms check for weight differences
+along edges by scanning the node table at each site and may produce large
+matrices. Prefer the imputation engine when only allele probabilities
+are needed.
+
 ## Alleles and missing observations
 
 At site $j$ with $A_j$ alleles, the copied node emits its own allele with
@@ -142,7 +210,11 @@ the decoded matrices gives the copying probabilities conditional on the
 observations and, where it applies, survival.
 
 After the values at a site are normalised, a value below the smallest
-positive normal double is set to it, so that no value underflows to zero.
+positive normal double is set to it. Weighted runs preserve zero values so
+that excluded nodes cannot acquire mass through this floor. A conditional
+backward value on an unreachable node can exceed the range of a double.
+When combining the matrices in that case, set products with a zero forward
+value to zero. The imputation engine handles this directly.
 These identities describe the recursions before this flooring, which only
 changes values that small.
 

@@ -260,6 +260,18 @@ typedef struct {
     tsk_id_t node, site;
 } tsls_sample_link_t;
 
+/* A row applies from starts[j] (inclusive), with sparse overrides
+ * offsets[j] through offsets[j+1]-1 to default_weight. Arrays are borrowed
+ * for a run. NULL in a weighted run selects the usual uniform model. */
+typedef struct {
+    tsk_size_t num_rows, num_entries;
+    const tsk_id_t *starts, *offsets, *nodes;
+    const double *weights;
+    double default_weight;
+} tsls_copying_weights_t;
+
+typedef struct tsls_weight_cursor tsls_weight_cursor_t;
+
 /* The tree at a position of a tree sequence and the values of its nodes,
  * which is what the algorithms have in common: each of them keeps one, and
  * moves it through the trees as it goes through the sites. The index is
@@ -283,6 +295,7 @@ typedef struct {
     const tsls_index_t *index;
     /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
     int model;
+    tsls_weight_cursor_t *weights;
     /* The probabilities of the current run at each site j, which are r_j
      * and mu_j in docs/likelihood_model.md: of a recombination on entering
      * the site, and of each allele other than the one copied. They are
@@ -534,6 +547,7 @@ typedef struct {
     const tsls_index_t *index;
     /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
     int model;
+    tsls_weight_cursor_t *weights;
     /* For the conserving model: the sum of the forward values of the nodes
      * that have left the tree since the last site, and the backward value
      * that a node has when it enters the tree (0 in the other models) */
@@ -601,6 +615,12 @@ typedef struct {
     double *snap_values;
     size_t snap_size;
     size_t snap_capacity;
+    /* Spill whole batches of snapshots in reverse retrieval order. */
+    size_t snap_limit;
+    size_t snapshot_entries, spilled_entries;
+    size_t missing_breaks, missing_scans;
+    FILE *snap_file;
+    struct tsls_snapshot_batch *batches;
     /* The nodes that leave the tree in the forward pass, with the left
      * end of the tree that they are not in and their y */
     double *leave_position;
@@ -682,6 +702,9 @@ int tsls_forward_free(tsls_forward_t *self);
 int tsls_forward_run(tsls_forward_t *self, const tsls_allele_t *haplotype,
     const double *recombination_probability, const double *mismatch_probability,
     tsls_compressed_matrix_t *output);
+int tsls_forward_run_weighted(tsls_forward_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_probability, const double *mismatch_probability,
+    tsls_compressed_matrix_t *output, const tsls_copying_weights_t *weights);
 
 int tsls_backward_alloc(
     tsls_backward_t *self, const tsls_index_t *index, int model, int flags);
@@ -691,6 +714,10 @@ int tsls_backward_free(tsls_backward_t *self);
 int tsls_backward_run(tsls_backward_t *self, const tsls_allele_t *haplotype,
     const double *recombination_probability, const double *mismatch_probability,
     const double *forward_normalisation_factor, tsls_compressed_matrix_t *output);
+int tsls_backward_run_weighted(tsls_backward_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_probability, const double *mismatch_probability,
+    const double *forward_normalisation_factor, tsls_compressed_matrix_t *output,
+    const tsls_copying_weights_t *weights);
 
 /* Initialise for the specified index, which must outlive it, and likelihood
  * model (TSLS_MODEL_ALL_NODES etc.). An object is for one thread at a time,
@@ -708,6 +735,11 @@ int tsls_allele_probabilities_run(tsls_allele_probabilities_t *self,
     const tsls_allele_t *haplotype, const double *recombination_probability,
     const double *mismatch_probability, tsk_size_t num_alleles,
     double *normalisation_factor, double *probabilities);
+int tsls_allele_probabilities_run_weighted(tsls_allele_probabilities_t *self,
+    const tsls_allele_t *haplotype, const double *recombination_probability,
+    const double *mismatch_probability, tsk_size_t num_alleles,
+    double *normalisation_factor, double *probabilities,
+    const tsls_copying_weights_t *weights);
 
 #define tsls_safe_free(pointer)                                                         \
     do {                                                                                \

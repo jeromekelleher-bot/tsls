@@ -32,6 +32,8 @@ haplotype, use the classes below.
 ```{eval-rst}
 .. autoclass:: tsls.Index
 
+.. autoclass:: tsls.CopyingWeights
+
 .. autoclass:: tsls.Viterbi(index, *, model="all_nodes")
     :members: run, run_matrix
 

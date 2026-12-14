@@ -712,6 +712,97 @@ class PathSampler(_tsls.PathSampler):
         return PathAndLogLikelihood(path, ll)
 
 
+def _vector(values, dtype, name):
+    a = np.asarray(values)
+    if a.ndim != 1 or a.dtype.kind == "c":
+        raise ValueError(f"{name} must be a real vector")
+    if dtype == np.int32 and a.size:
+        if a.dtype.kind not in "iu" or a.min() < 0 or a.max() > np.iinfo(dtype).max:
+            raise ValueError(f"{name} must contain nonnegative int32 values")
+    # Back with immutable bytes, including when the caller supplied a view.
+    return np.frombuffer(a.astype(dtype, copy=False).tobytes(), dtype=dtype)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class CopyingWeights:
+    """
+    Relative initial and recombination destination weights for one index.
+
+    At each site in ``starts`` (strictly increasing from zero), reset every
+    node to ``default_weight``, then override the nodes in the corresponding
+    row. Row j occupies ``offsets[j]:offsets[j+1]`` in ``nodes`` and ``weights``.
+    Weights must be finite and nonnegative. They need not sum to one.
+    A zero prevents choosing the node on refresh. A path already there
+    can stay. See :ref:`sec_likelihood_model`.
+    """
+
+    index: Index
+    starts: np.ndarray
+    offsets: np.ndarray
+    nodes: np.ndarray
+    weights: np.ndarray
+    default_weight: float = 0
+
+    def __post_init__(self):
+        _check_index(self.index)
+        for name in ("starts", "offsets", "nodes", "weights"):
+            dtype = np.float64 if name == "weights" else np.int32
+            object.__setattr__(self, name, _vector(getattr(self, name), dtype, name))
+        ts = self.index.ts
+        if (
+            len(self.starts) == 0
+            or self.starts[0] != 0
+            or self.starts[-1] >= max(1, ts.num_sites)
+            or np.any(np.diff(self.starts) <= 0)
+        ):
+            raise ValueError("Invalid site starts")
+        if (
+            len(self.offsets) != len(self.starts) + 1
+            or self.offsets[0] != 0
+            or self.offsets[-1] != len(self.nodes)
+            or np.any(np.diff(self.offsets) < 0)
+        ):
+            raise ValueError("Invalid row offsets")
+        if len(self.nodes) != len(self.weights) or np.any(self.nodes >= ts.num_nodes):
+            raise ValueError("Invalid node IDs or weights length")
+        for a, b in itertools.pairwise(self.offsets):
+            if len(np.unique(self.nodes[a:b])) != b - a:
+                raise ValueError("Duplicate node in row")
+        object.__setattr__(self, "default_weight", float(self.default_weight))
+        if (
+            not np.isfinite(self.default_weight)
+            or self.default_weight < 0
+            or not np.all(np.isfinite(self.weights))
+            or np.any(self.weights < 0)
+        ):
+            raise ValueError("Weights must be finite and nonnegative")
+
+
+def _weight_index(ts, weights):
+    if isinstance(weights, CopyingWeights):
+        if weights.index.ts is not ts:
+            raise ValueError("CopyingWeights belongs to a different tree sequence")
+        return weights.index
+    return Index(ts)
+
+
+def _weights(index, weights):
+    if weights is None:
+        return None
+    if not isinstance(weights, CopyingWeights):
+        n = index.ts.num_nodes
+        weights = CopyingWeights(index, [0], [0, n], np.arange(n), weights)
+    if weights.index is not index:
+        raise ValueError("CopyingWeights belongs to a different index")
+    return (
+        weights.starts,
+        weights.offsets,
+        weights.nodes,
+        weights.weights,
+        weights.default_weight,
+    )
+
+
 class Forward(_tsls.Forward):
     """
     The forward algorithm of the Li and Stephens HMM, which gives the
@@ -721,7 +812,7 @@ class Forward(_tsls.Forward):
     The haplotype and the rates of a run are as for :class:`tsls.Viterbi`.
     The values of the nodes at a site are scaled by their sum. A value that
     would be less than the smallest positive normal float64 is set to it,
-    so that no value underflows to zero.
+    except that weighted runs preserve exact zeros.
 
     Reuse a Forward across runs in one thread. For concurrent runs, share
     the :class:`tsls.Index` and create one Forward per thread.
@@ -744,13 +835,16 @@ class Forward(_tsls.Forward):
             index, model=_model_code(model), extended_checks=extended_checks
         )
 
-    def run(self, h, recombination, mismatch):
+    def run(self, h, recombination, mismatch, *, copying_weights=None):
         """
         Run the forward algorithm on a haplotype.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
         :param mismatch: The probability of each alternative allele at each site.
+        :param copying_weights: Optional vector of relative weights by node ID
+            or a :class:`tsls.CopyingWeights` schedule. Use the same weights
+            for both passes.
         :return: The :class:`tsls.CompressedMatrix` of forward
             values, scaled at each site.
         :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
@@ -759,6 +853,7 @@ class Forward(_tsls.Forward):
             h,
             _site_probability(recombination, self.index.ts.num_sites),
             _site_probability(mismatch, self.index.ts.num_sites),
+            copying_weights=_weights(self.index, copying_weights),
         )
         return CompressedMatrix(self.index.ts, *arrays)
 
@@ -794,7 +889,9 @@ class Backward(_tsls.Backward):
             index, model=_model_code(model), extended_checks=extended_checks
         )
 
-    def run(self, h, recombination, mismatch, normalisation_factor):
+    def run(
+        self, h, recombination, mismatch, normalisation_factor, *, copying_weights=None
+    ):
         """
         Run the backward algorithm on a haplotype, scaled by the
         normalisation factors of its forward matrix. The product of the
@@ -808,6 +905,9 @@ class Backward(_tsls.Backward):
             the :class:`tsls.CompressedMatrix` that :meth:`tsls.Forward.run`
             returned for the haplotype, with the same rates, from a Forward
             with the same index and model. Nothing checks that it is.
+        :param copying_weights: Optional vector of relative weights by node ID
+            or a :class:`tsls.CopyingWeights` schedule. Use the same weights
+            for both passes.
         :return: The :class:`tsls.CompressedMatrix` of backward
             probabilities.
         """
@@ -816,6 +916,7 @@ class Backward(_tsls.Backward):
             _site_probability(recombination, self.index.ts.num_sites),
             _site_probability(mismatch, self.index.ts.num_sites),
             normalisation_factor,
+            copying_weights=_weights(self.index, copying_weights),
         )
         return CompressedMatrix(self.index.ts, *arrays)
 
@@ -849,7 +950,7 @@ class AlleleProbabilities(_tsls.AlleleProbabilities):
         self.model = model
         super().__init__(index, model=_model_code(model))
 
-    def run(self, h, recombination, mismatch):
+    def run(self, h, recombination, mismatch, *, copying_weights=None):
         r"""
         Return the probability that each site of a haplotype was copied
         from a node with each allele, given the alleles of the haplotype.
@@ -872,6 +973,9 @@ class AlleleProbabilities(_tsls.AlleleProbabilities):
             a scalar or an array with one entry per site.
         :param mismatch: The probability of each alternative allele at each
             site: a scalar or an array with one entry per site.
+        :param copying_weights: Optional vector of relative weights by node ID
+            or a :class:`tsls.CopyingWeights` schedule. Use the same weights
+            for both passes.
         :return: A tuple ``(probabilities, normalisation_factor)``.
             ``probabilities[j, a]`` is the probability that site ``j`` was
             copied from a node with allele ``a`` of ``index.alleles[j]``.
@@ -887,6 +991,7 @@ class AlleleProbabilities(_tsls.AlleleProbabilities):
             h,
             _site_probability(recombination, self.index.ts.num_sites),
             _site_probability(mismatch, self.index.ts.num_sites),
+            copying_weights=_weights(self.index, copying_weights),
         )
 
 
@@ -1012,7 +1117,7 @@ def sample_path(
     )
 
 
-def forward(ts, h, recombination, mismatch, *, model="all_nodes"):
+def forward(ts, h, recombination, mismatch, *, model="all_nodes", copying_weights=None):
     """
     Run the forward algorithm on a haplotype against a tree sequence.
 
@@ -1025,14 +1130,26 @@ def forward(ts, h, recombination, mismatch, *, model="all_nodes"):
     :param recombination: The recombination probability at each site.
     :param mismatch: The probability of each alternative allele at each site.
     :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+    :param copying_weights: Optional node weights or :class:`tsls.CopyingWeights`.
     :return: The :class:`tsls.CompressedMatrix` of forward values, scaled
         at each site.
     :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
     """
-    return Forward(Index(ts), model=model).run(h, recombination, mismatch)
+    return Forward(_weight_index(ts, copying_weights), model=model).run(
+        h, recombination, mismatch, copying_weights=copying_weights
+    )
 
 
-def backward(ts, h, recombination, mismatch, normalisation_factor, *, model="all_nodes"):
+def backward(
+    ts,
+    h,
+    recombination,
+    mismatch,
+    normalisation_factor,
+    *,
+    model="all_nodes",
+    copying_weights=None,
+):
     """
     Run the backward algorithm on a haplotype against a tree sequence,
     scaled by the normalisation factors of its forward matrix.
@@ -1050,14 +1167,17 @@ def backward(ts, h, recombination, mismatch, normalisation_factor, *, model="all
         for the same tree sequence, haplotype, probabilities and model.
         Nothing checks that it is.
     :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+    :param copying_weights: Optional node weights or :class:`tsls.CopyingWeights`.
     :return: The :class:`tsls.CompressedMatrix` of backward probabilities.
     """
-    return Backward(Index(ts), model=model).run(
-        h, recombination, mismatch, normalisation_factor
+    return Backward(_weight_index(ts, copying_weights), model=model).run(
+        h, recombination, mismatch, normalisation_factor, copying_weights=copying_weights
     )
 
 
-def allele_probabilities(ts, h, recombination, mismatch, *, model="all_nodes"):
+def allele_probabilities(
+    ts, h, recombination, mismatch, *, model="all_nodes", copying_weights=None
+):
     """
     Return the probability that each site of a haplotype was copied from a
     node of a tree sequence with each allele, given the alleles of the
@@ -1074,13 +1194,16 @@ def allele_probabilities(ts, h, recombination, mismatch, *, model="all_nodes"):
     :param recombination: The recombination probability at each site.
     :param mismatch: The probability of each alternative allele at each site.
     :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+    :param copying_weights: Optional node weights or :class:`tsls.CopyingWeights`.
     :return: A tuple ``(probabilities, normalisation_factor)``:
         ``probabilities[j, a]`` is the probability that site ``j`` was
         copied from a node with allele ``a``, and ``normalisation_factor``
         is the array that :func:`tsls.forward` gives for the haplotype.
     :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
     """
-    return AlleleProbabilities(Index(ts), model=model).run(h, recombination, mismatch)
+    return AlleleProbabilities(_weight_index(ts, copying_weights), model=model).run(
+        h, recombination, mismatch, copying_weights=copying_weights
+    )
 
 
 class ViterbiManager:

@@ -3208,6 +3208,19 @@ test_allele_probabilities(void)
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_EQUAL(memcmp(norm, other_norm, m * sizeof(*norm)), 0);
     CU_ASSERT_EQUAL(memcmp(Q, other_Q, m * REFERENCE_NUM_ALLELES * sizeof(*Q)), 0);
+    /* A constant unit weight, with a spill between every pair of breaks. */
+    {
+        const tsk_id_t starts[] = { 0 }, offsets[] = { 0, 0 };
+        const tsls_copying_weights_t weights = { 1, 0, starts, offsets, NULL, NULL, 1 };
+        other.snap_limit = 1;
+        ret = tsls_allele_probabilities_run_weighted(&other, h, rho_values, mu_values,
+            REFERENCE_NUM_ALLELES, other_norm, other_Q, &weights);
+        CU_ASSERT_EQUAL_FATAL(ret, 0);
+        CU_ASSERT_PTR_NULL(other.snap_file);
+        CU_ASSERT_PTR_NULL(other.batches);
+        CU_ASSERT_EQUAL(memcmp(norm, other_norm, m * sizeof(*norm)), 0);
+        CU_ASSERT_EQUAL(memcmp(Q, other_Q, m * REFERENCE_NUM_ALLELES * sizeof(*Q)), 0);
+    }
     tsls_allele_probabilities_free(&other);
 
     /* Fewer columns than a site has alleles */

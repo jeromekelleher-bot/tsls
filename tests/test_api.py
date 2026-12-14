@@ -11,6 +11,7 @@ API = [
     "AlleleProbabilities",
     "Backward",
     "CompressedMatrix",
+    "CopyingWeights",
     "Forward",
     "Index",
     "LibraryError",

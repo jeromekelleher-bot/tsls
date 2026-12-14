@@ -972,12 +972,54 @@ static PyTypeObject PathSamplerType = {
  * (normalisation_factor, offsets, nodes, values), where the values at site
  * j are values[offsets[j]: offsets[j + 1]] and similarly for nodes. */
 
+/* The public Python wrapper supplies immutable arrays. The argument tuple
+ * owns them until the run returns. Check the layout before borrowing. */
+static int
+parse_copying_weights(PyObject *obj, tsls_copying_weights_t *w)
+{
+    PyArrayObject *a[4];
+    int i;
+    if (obj == Py_None) {
+        return 0;
+    }
+    if (!PyTuple_Check(obj)) {
+        PyErr_SetString(PyExc_TypeError, "Expected a copying weight tuple");
+        return -1;
+    }
+    if (!PyArg_ParseTuple(obj, "O!O!O!O!d", &PyArray_Type, &a[0], &PyArray_Type, &a[1],
+            &PyArray_Type, &a[2], &PyArray_Type, &a[3], &w->default_weight)) {
+        return -1;
+    }
+    for (i = 0; i < 4; i++) {
+        if (PyArray_NDIM(a[i]) != 1 || !PyArray_ISCARRAY_RO(a[i])
+            || PyArray_TYPE(a[i]) != (i == 3 ? NPY_FLOAT64 : NPY_INT32)) {
+            PyErr_SetString(PyExc_ValueError, "Invalid weight array");
+            return -1;
+        }
+    }
+    w->num_rows = PyArray_DIM(a[0], 0);
+    w->num_entries = PyArray_DIM(a[2], 0);
+    if (PyArray_DIM(a[1], 0) != PyArray_DIM(a[0], 0) + 1
+        || PyArray_DIM(a[3], 0) != PyArray_DIM(a[2], 0)) {
+        PyErr_SetString(PyExc_ValueError, "Invalid weight array lengths");
+        return -1;
+    }
+    w->starts = PyArray_DATA(a[0]);
+    w->offsets = PyArray_DATA(a[1]);
+    w->nodes = PyArray_DATA(a[2]);
+    w->weights = PyArray_DATA(a[3]);
+    return 0;
+}
+
 static PyObject *
 Forward_run(Forward *self, PyObject *args, PyObject *kwds)
 {
     int err;
+    PyObject *weights = Py_None;
+    tsls_copying_weights_t schedule;
     PyObject *ret = NULL;
-    static char *kwlist[] = { "haplotype", "recombination", "mismatch", NULL };
+    static char *kwlist[]
+        = { "haplotype", "recombination", "mismatch", "copying_weights", NULL };
     PyObject *haplotype = NULL;
     PyObject *recombination = NULL;
     PyObject *mismatch = NULL;
@@ -989,8 +1031,8 @@ Forward_run(Forward *self, PyObject *args, PyObject *kwds)
     if (Forward_check_state(self) != 0) {
         goto out;
     }
-    if (!PyArg_ParseTupleAndKeywords(
-            args, kwds, "OOO", kwlist, &haplotype, &recombination, &mismatch)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOO|$O", kwlist, &haplotype,
+            &recombination, &mismatch, &weights)) {
         goto out;
     }
     index = self->index->index;
@@ -1001,9 +1043,13 @@ Forward_run(Forward *self, PyObject *args, PyObject *kwds)
     if (compressed_matrix_alloc(&cm, index) != 0) {
         goto out;
     }
+    if (parse_copying_weights(weights, &schedule) != 0) {
+        goto out;
+    }
     Py_BEGIN_ALLOW_THREADS
-    err = tsls_forward_run(self->forward, PyArray_DATA(inputs.haplotype),
-        PyArray_DATA(inputs.recombination), PyArray_DATA(inputs.mismatch), &cm);
+    err = tsls_forward_run_weighted(self->forward, PyArray_DATA(inputs.haplotype),
+        PyArray_DATA(inputs.recombination), PyArray_DATA(inputs.mismatch), &cm,
+        weights == Py_None ? NULL : &schedule);
     Py_END_ALLOW_THREADS
     if (err != 0) {
         handle_library_error(err);
@@ -1042,9 +1088,11 @@ static PyObject *
 Backward_run(Backward *self, PyObject *args, PyObject *kwds)
 {
     int err;
+    PyObject *weights = Py_None;
+    tsls_copying_weights_t schedule;
     PyObject *ret = NULL;
-    static char *kwlist[]
-        = { "haplotype", "recombination", "mismatch", "normalisation_factor", NULL };
+    static char *kwlist[] = { "haplotype", "recombination", "mismatch",
+        "normalisation_factor", "copying_weights", NULL };
     PyObject *haplotype = NULL;
     PyObject *recombination = NULL;
     PyObject *mismatch = NULL;
@@ -1058,8 +1106,8 @@ Backward_run(Backward *self, PyObject *args, PyObject *kwds)
     if (Backward_check_state(self) != 0) {
         goto out;
     }
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOO", kwlist, &haplotype,
-            &recombination, &mismatch, &forward_norm)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOO|$O", kwlist, &haplotype,
+            &recombination, &mismatch, &forward_norm, &weights)) {
         goto out;
     }
     index = self->index->index;
@@ -1080,10 +1128,13 @@ Backward_run(Backward *self, PyObject *args, PyObject *kwds)
     if (compressed_matrix_alloc(&cm, index) != 0) {
         goto out;
     }
+    if (parse_copying_weights(weights, &schedule) != 0) {
+        goto out;
+    }
     Py_BEGIN_ALLOW_THREADS
-    err = tsls_backward_run(self->backward, PyArray_DATA(inputs.haplotype),
+    err = tsls_backward_run_weighted(self->backward, PyArray_DATA(inputs.haplotype),
         PyArray_DATA(inputs.recombination), PyArray_DATA(inputs.mismatch),
-        PyArray_DATA(forward_norm_array), &cm);
+        PyArray_DATA(forward_norm_array), &cm, weights == Py_None ? NULL : &schedule);
     Py_END_ALLOW_THREADS
     if (err != 0) {
         handle_library_error(err);
@@ -1136,8 +1187,11 @@ static PyObject *
 AlleleProbabilities_run(AlleleProbabilities *self, PyObject *args, PyObject *kwds)
 {
     int err;
+    PyObject *weights = Py_None;
+    tsls_copying_weights_t schedule;
     PyObject *ret = NULL;
-    static char *kwlist[] = { "haplotype", "recombination", "mismatch", NULL };
+    static char *kwlist[]
+        = { "haplotype", "recombination", "mismatch", "copying_weights", NULL };
     PyObject *haplotype = NULL;
     PyObject *recombination = NULL;
     PyObject *mismatch = NULL;
@@ -1152,8 +1206,8 @@ AlleleProbabilities_run(AlleleProbabilities *self, PyObject *args, PyObject *kwd
     if (AlleleProbabilities_check_state(self) != 0) {
         goto out;
     }
-    if (!PyArg_ParseTupleAndKeywords(
-            args, kwds, "OOO", kwlist, &haplotype, &recombination, &mismatch)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOO|$O", kwlist, &haplotype,
+            &recombination, &mismatch, &weights)) {
         goto out;
     }
     index = self->index->index;
@@ -1171,11 +1225,14 @@ AlleleProbabilities_run(AlleleProbabilities *self, PyObject *args, PyObject *kwd
         goto out;
     }
 
+    if (parse_copying_weights(weights, &schedule) != 0) {
+        goto out;
+    }
     Py_BEGIN_ALLOW_THREADS
-    err = tsls_allele_probabilities_run(self->allele_probabilities,
+    err = tsls_allele_probabilities_run_weighted(self->allele_probabilities,
         PyArray_DATA(inputs.haplotype), PyArray_DATA(inputs.recombination),
         PyArray_DATA(inputs.mismatch), num_alleles, PyArray_DATA(normalisation_factor),
-        PyArray_DATA(probabilities));
+        PyArray_DATA(probabilities), weights == Py_None ? NULL : &schedule);
     Py_END_ALLOW_THREADS
     if (err != 0) {
         handle_library_error(err);
@@ -1189,7 +1246,24 @@ out:
     return ret;
 }
 
+static PyObject *
+AlleleProbabilities_stats(AlleleProbabilities *self, PyObject *Py_UNUSED(args))
+{
+    const tsls_allele_probabilities_t *ap;
+    if (AlleleProbabilities_check_state(self) != 0) {
+        return NULL;
+    }
+    ap = self->allele_probabilities;
+    return Py_BuildValue("{sK,sK,sK,sK}", "snapshot_entries",
+        (unsigned long long) ap->snapshot_entries, "spilled_entries",
+        (unsigned long long) ap->spilled_entries, "missing_breaks",
+        (unsigned long long) ap->missing_breaks, "missing_scans",
+        (unsigned long long) ap->missing_scans);
+}
+
 static PyMethodDef AlleleProbabilities_methods[] = {
+    { "_stats", (PyCFunction) AlleleProbabilities_stats, METH_NOARGS,
+        "Diagnostic counters for the last imputation run." },
     { "run", (PyCFunction) AlleleProbabilities_run, METH_VARARGS | METH_KEYWORDS,
         "Returns the probability that each site was copied from a node with "
         "each allele, and the normalisation factors of the forward algorithm." },

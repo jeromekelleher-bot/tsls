@@ -1800,6 +1800,140 @@ tsls_state_init_traceback_tree(
  *===================================================================
  */
 
+/* A run owns a cursor, never the shared index. Keep two rows because at
+ * a boundary the incoming frame uses the old weights, the refresh the new.
+ * Only the exceptions need to be reset for a sparse schedule. */
+struct tsls_weight_cursor {
+    const tsls_copying_weights_t *schedule;
+    tsk_id_t row, other_row;
+    size_t num_nodes;
+    double *current, *other;
+    double total, other_default, current_default;
+    double active, correction;
+    int32_t positive;
+};
+
+static int
+weights_init(
+    tsls_weight_cursor_t *w, const tsls_copying_weights_t *s, const tsls_index_t *index)
+{
+    size_t j, k;
+    tsk_id_t u;
+    w->schedule = s;
+    w->row = w->other_row = -1;
+    w->num_nodes = index->num_nodes;
+    if (s->num_rows == 0 || s->num_rows > TSK_MAX(1, index->num_sites)
+        || s->starts[0] != 0 || s->offsets[0] != 0 || s->num_entries > INT32_MAX
+        || s->offsets[s->num_rows] != (tsk_id_t) s->num_entries
+        || !isfinite(s->default_weight) || s->default_weight < 0) {
+        return TSLS_ERR_BAD_PARAM_VALUE;
+    }
+    w->current = calloc(w->num_nodes + 1, sizeof(double));
+    w->other = calloc(w->num_nodes + 1, sizeof(double));
+    if (w->current == NULL || w->other == NULL) {
+        return TSLS_ERR_NO_MEMORY;
+    }
+    for (j = 0; j < s->num_rows; j++) {
+        if ((j > 0
+                && (s->starts[j] <= s->starts[j - 1]
+                    || s->starts[j] >= (tsk_id_t) index->num_sites))
+            || s->offsets[j + 1] < s->offsets[j]
+            || (size_t) s->offsets[j + 1] > s->num_entries) {
+            return TSLS_ERR_BAD_PARAM_VALUE;
+        }
+        for (k = (size_t) s->offsets[j]; k < (size_t) s->offsets[j + 1]; k++) {
+            u = s->nodes[k];
+            if (u < 0 || (size_t) u >= w->num_nodes || !isfinite(s->weights[k])
+                || s->weights[k] < 0 || w->current[u] == (double) (j + 1)) {
+                return TSLS_ERR_BAD_PARAM_VALUE;
+            }
+            w->current[u] = (double) (j + 1);
+        }
+    }
+    return 0;
+}
+
+static void
+weights_move(tsls_weight_cursor_t *w, tsk_id_t row)
+{
+    const tsls_copying_weights_t *s = w->schedule;
+    double *next = w->other;
+    tsk_id_t j, a = s->offsets[row], b = s->offsets[row + 1], old = w->other_row;
+    size_t k, defaults = w->num_nodes - (size_t) (b - a);
+    double scale = defaults > 0 ? s->default_weight : 0;
+    double base;
+    for (j = a; j < b; j++) {
+        scale = TSK_MAX(scale, s->weights[j]);
+    }
+    if (scale == 0) {
+        scale = 1;
+    }
+    base = defaults > 0 ? s->default_weight / scale : 0;
+    if (old < 0 || w->other_default != base) {
+        for (k = 0; k < w->num_nodes; k++) {
+            next[k] = base;
+        }
+    } else {
+        for (j = s->offsets[old]; j < s->offsets[old + 1]; j++) {
+            next[s->nodes[j]] = base;
+        }
+    }
+    w->total = base * (double) defaults;
+    for (j = a; j < b; j++) {
+        next[s->nodes[j]] = s->weights[j] / scale;
+        w->total += next[s->nodes[j]];
+    }
+    w->other = w->current;
+    w->current = next;
+    w->other_row = w->row;
+    w->row = row;
+    w->other_default = w->current_default;
+    w->current_default = base;
+}
+
+static inline double
+node_weight(const tsls_weight_cursor_t *w, tsk_id_t u)
+{
+    return w == NULL ? 1 : w->current[u];
+}
+
+static inline double
+scaled_value(const tsls_weight_cursor_t *w, double x)
+{
+    return w != NULL && x <= 0 ? 0 : TSK_MAX(x, DBL_MIN);
+}
+
+/* Split inheritance at every edge with unequal weights. Together with
+ * mutation splits this makes both weight and allele constant within each
+ * listed class, including when a node changes parent. */
+static double
+weights_split(tsls_state_t *state, tsk_id_t site)
+{
+    tsls_weight_cursor_t *w = state->weights;
+    const tsls_copying_weights_t *s = w->schedule;
+    tsk_id_t u, p, v;
+    double active = 0;
+    if (w->row < 0) {
+        weights_move(w, site == 0 ? 0 : (tsk_id_t) s->num_rows - 1);
+    } else if (site < s->starts[w->row]) {
+        weights_move(w, w->row - 1);
+    } else if ((size_t) w->row + 1 < s->num_rows && site >= s->starts[w->row + 1]) {
+        weights_move(w, w->row + 1);
+    }
+    for (u = 0; u < (tsk_id_t) state->num_nodes; u++) {
+        p = state->tree[u].parent;
+        if (p != NULL_NODE || state->num_children[u] > 0) {
+            active += w->current[u];
+            if (p != NULL_NODE && w->current[u] != w->current[p]
+                && state->likelihood[u].value == NULL_LIKELIHOOD) {
+                v = tsls_state_find_listed(state, p);
+                tsls_state_add_likelihood(state, u, state->likelihood[v].value);
+            }
+        }
+    }
+    return state->model == TSLS_MODEL_ALL_NODES ? w->total : active;
+}
+
 /* Recombination redistributes the total probability over the states at the
  * previous site, including nodes that have since left the tree, so we
  * compute the total at the end of each site and use it at the next. At the
@@ -1815,7 +1949,7 @@ tsls_forward_process_site(tsls_forward_t *self, const tsk_id_t site,
     int ret = 0;
     const tsk_id_t *restrict L_nodes = self->state.likelihood_nodes;
     tsls_node_t *restrict tree = self->state.tree;
-    const double n = tsls_model_num_nodes(self->state.index, self->state.model, site);
+    double n = tsls_model_num_nodes(self->state.index, self->state.model, site);
     const double num_alleles = (double) self->state.index->num_alleles[site];
     const tsls_allele_t ancestral_state = self->state.index->ancestral_state[site];
     tsk_id_t *restrict touched = self->state.likelihood_nodes_tmp;
@@ -1824,11 +1958,28 @@ tsls_forward_process_site(tsls_forward_t *self, const tsk_id_t site,
     tsk_id_t u;
     int j;
 
+    tsls_weight_cursor_t *w = self->state.weights;
+    if (w != NULL) {
+        n = weights_split(&self->state, site);
+        if (!(n > 0)) {
+            if (site == 0 || rho > 0
+                || (tsls_model_is_conserving(self->state.model) && *left_total > 0)) {
+                return TSLS_ERR_MATCH_IMPOSSIBLE;
+            }
+            n = 1;
+        }
+    }
     tsls_state_insert_mutation_likelihoods(&self->state, site);
     tsls_state_compute_num_inheriting(
         &self->state, self->num_below, self->num_inheriting, NULL, site);
     total = *previous_total;
     if (total < 0) {
+        if (w != NULL) {
+            for (j = 0; j < self->state.num_likelihood_nodes; j++) {
+                u = L_nodes[j];
+                L[u].value = w->current[u] / n;
+            }
+        }
         total = tsls_state_total_likelihood(&self->state, self->num_inheriting);
     }
     /* What each node gets by recombination: from every node of the last
@@ -1845,7 +1996,7 @@ tsls_forward_process_site(tsls_forward_t *self, const tsk_id_t site,
         p_e = emission_probability(
             get_memoised_allelic_state(tree, u, ancestral_state, touched, &num_touched),
             state, mu, num_alleles);
-        L[u].value = (L[u].value * (1 - rho) + recombining) * p_e;
+        L[u].value = (L[u].value * (1 - rho) + recombining * node_weight(w, u)) * p_e;
     }
     clear_touched_allelic_state(tree, touched, num_touched);
     tsls_state_unset_allelic_state(&self->state, site);
@@ -1857,7 +2008,7 @@ tsls_forward_process_site(tsls_forward_t *self, const tsk_id_t site,
     }
     for (j = 0; j < self->state.num_likelihood_nodes; j++) {
         u = L_nodes[j];
-        L[u].value = TSK_MAX(L[u].value / normalisation_factor, DBL_MIN);
+        L[u].value = scaled_value(w, L[u].value / normalisation_factor);
     }
     *previous_total = tsls_state_total_likelihood(&self->state, self->num_inheriting);
     ret = tsls_compressed_matrix_store_site(output, site, normalisation_factor,
@@ -1967,7 +2118,24 @@ tsls_forward_run(tsls_forward_t *self, const tsls_allele_t *haplotype,
     const double *recombination_probability, const double *mismatch_probability,
     tsls_compressed_matrix_t *output)
 {
+    return tsls_forward_run_weighted(
+        self, haplotype, recombination_probability, mismatch_probability, output, NULL);
+}
+
+int
+tsls_forward_run_weighted(tsls_forward_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_probability, const double *mismatch_probability,
+    tsls_compressed_matrix_t *output, const tsls_copying_weights_t *weights)
+{
+    tsls_weight_cursor_t cursor = { 0 };
     int ret = 0;
+    if (weights != NULL) {
+        ret = weights_init(&cursor, weights, self->state.index);
+        if (ret != 0) {
+            goto out;
+        }
+        self->state.weights = &cursor;
+    }
 
     if (output->num_sites != self->state.index->num_sites) {
         ret = TSLS_ERR_BAD_SITE_RANGE;
@@ -1980,6 +2148,9 @@ tsls_forward_run(tsls_forward_t *self, const tsls_allele_t *haplotype,
         tsls_state_clear_probabilities(&self->state);
     }
 out:
+    self->state.weights = NULL;
+    free(cursor.current);
+    free(cursor.other);
     return ret;
 }
 
@@ -2021,12 +2192,29 @@ tsls_backward_process_site(tsls_backward_t *self, const tsk_id_t site,
     tsk_id_t u;
     int j;
 
+    tsls_weight_cursor_t *w = self->state.weights;
+    double mean = 0,
+           n = tsls_model_num_nodes(self->state.index, self->state.model, site);
+    if (w != NULL) {
+        n = weights_split(&self->state, site);
+        if (!(n > 0)) {
+            if (site == 0 || rho > 0) {
+                return TSLS_ERR_MATCH_IMPOSSIBLE;
+            }
+            n = 1;
+        }
+    }
     if (transition->pending) {
         for (j = 0; j < self->state.num_likelihood_nodes; j++) {
             u = L_nodes[j];
-            x = (1 - transition->rho) * L[u].value
-                + transition->rho * transition->total / transition->n;
-            L[u].value = TSK_MAX(x / transition->normalisation_factor, DBL_MIN);
+            /* A conditional backward likelihood can overflow on a state
+             * that no path can reach. A zero transition still contributes
+             * exactly zero to its neighbours. */
+            x = transition->rho == 1 ? 0 : (1 - transition->rho) * L[u].value;
+            if (transition->rho > 0) {
+                x += transition->rho * transition->total / transition->n;
+            }
+            L[u].value = scaled_value(w, x / transition->normalisation_factor);
         }
     }
     tsls_state_insert_mutation_likelihoods(&self->state, site);
@@ -2041,16 +2229,22 @@ tsls_backward_process_site(tsls_backward_t *self, const tsk_id_t site,
     tsls_state_set_allelic_state(&self->state, site);
     for (j = 0; j < self->state.num_likelihood_nodes; j++) {
         u = L_nodes[j];
-        L[u].value *= emission_probability(
+        x = emission_probability(
             get_memoised_allelic_state(tree, u, ancestral_state, touched, &num_touched),
             state, mu, num_alleles);
+        L[u].value = x == 0 ? 0 : L[u].value * x;
+        if (w != NULL && w->current[u] > 0) {
+            mean += L[u].value * w->current[u] * self->num_inheriting[u];
+        }
     }
     clear_touched_allelic_state(tree, touched, num_touched);
     tsls_state_unset_allelic_state(&self->state, site);
     transition->pending = true;
-    transition->total = tsls_state_total_likelihood(&self->state, self->num_inheriting);
+    transition->total
+        = w != NULL ? mean
+                    : tsls_state_total_likelihood(&self->state, self->num_inheriting);
     transition->rho = rho;
-    transition->n = tsls_model_num_nodes(self->state.index, self->state.model, site);
+    transition->n = n;
     transition->normalisation_factor = forward_normalisation_factor[site];
     if (tsls_model_is_conserving(self->state.model)) {
         /* A node that enters the tree before the next site to the left
@@ -2160,8 +2354,26 @@ tsls_backward_run(tsls_backward_t *self, const tsls_allele_t *haplotype,
     const double *recombination_probability, const double *mismatch_probability,
     const double *forward_normalisation_factor, tsls_compressed_matrix_t *output)
 {
+    return tsls_backward_run_weighted(self, haplotype, recombination_probability,
+        mismatch_probability, forward_normalisation_factor, output, NULL);
+}
+
+int
+tsls_backward_run_weighted(tsls_backward_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_probability, const double *mismatch_probability,
+    const double *forward_normalisation_factor, tsls_compressed_matrix_t *output,
+    const tsls_copying_weights_t *weights)
+{
+    tsls_weight_cursor_t cursor = { 0 };
     int ret = 0;
     size_t j;
+    if (weights != NULL) {
+        ret = weights_init(&cursor, weights, self->state.index);
+        if (ret != 0) {
+            goto out;
+        }
+        self->state.weights = &cursor;
+    }
 
     if (output->num_sites != self->state.index->num_sites) {
         ret = TSLS_ERR_BAD_SITE_RANGE;
@@ -2181,6 +2393,9 @@ tsls_backward_run(tsls_backward_t *self, const tsls_allele_t *haplotype,
         tsls_state_clear_probabilities(&self->state);
     }
 out:
+    self->state.weights = NULL;
+    free(cursor.current);
+    free(cursor.other);
     return ret;
 }
 
@@ -4678,10 +4893,12 @@ tsls_viterbi_get_total_memory(tsls_viterbi_t *self)
  *
  *   PF * PB * (FG(w) + SB * F(w) + SF * G(w) + SF * SB * N(w))
  *
- * where FG, F, G and N are the sums of f * g, f, g and 1 over the nodes
- * below w. They are kept for every node in the backward pass, by walking
- * to the root as edges are removed and inserted, so a missing site is a
- * lookup at the nodes of its mutations.
+ * for unit weights. In a weighted run F = PF * (f + SF * weight) and
+ * B = PB * (g + SB). Then FG, F, G and N are the sums of
+ * f * g, f, weight * g and weight over the nodes
+ * below w. A schedule change always starts a new frame. They are kept for every node in
+ * the backward pass, by walking to the root as edges are removed and inserted, so a
+ * missing site is a lookup at the nodes of its mutations.
  *
  * A site with an allele is a break, and so is a site where P would leave
  * [TSLS_SMALL_FRAME, TSLS_LARGE_FRAME]: the sums lose precision in
@@ -4768,6 +4985,7 @@ tsls_allele_probabilities_alloc(
     self->model = model;
     /* The arrays by slot are as long as the number of nodes, but only the
      * slots that are used are written to */
+    self->snap_limit = 16 * 1024 * 1024;
     self->slot = malloc(N * sizeof(*self->slot));
     self->returning = calloc(N, sizeof(*self->returning));
     self->tree = malloc(N * sizeof(*self->tree));
@@ -4847,6 +5065,63 @@ tsls_allele_probabilities_frame_is_exact(
                   >= S * DBL_EPSILON;
 }
 
+/* Compensated summation matters when a heavy donor leaves a tree of
+ * much lighter donors. Reset on the last removal to keep zeros exact. */
+static inline void
+change_active(tsls_weight_cursor_t *w, double x)
+{
+    double sum;
+    if (x != 0) {
+        w->positive += x > 0 ? 1 : -1;
+        sum = w->active + x;
+        if (fabs(w->active) >= fabs(x)) {
+            w->correction += (w->active - sum) + x;
+        } else {
+            w->correction += (x - sum) + w->active;
+        }
+        w->active = sum;
+        if (w->positive == 0) {
+            w->active = 0;
+            w->correction = 0;
+        }
+    }
+}
+
+/* A boundary is a break even at a missing site. Refresh probabilities
+ * use the new row. The f in the snapshot is still in the old frame. */
+static void
+allele_weights_move(tsls_allele_probabilities_t *self, tsk_id_t row)
+{
+    tsls_weight_cursor_t *w = self->weights;
+    int32_t s;
+    weights_move(w, row);
+    w->active = 0;
+    w->correction = 0;
+    w->positive = 0;
+    for (s = 0; s < self->num_slots; s++) {
+        if (self->value[s].node != TSK_NULL) {
+            change_active(w, w->current[self->value[s].node]);
+        }
+    }
+}
+
+static inline double
+active_weight(const tsls_allele_probabilities_t *self)
+{
+    return self->weights == NULL ? self->num_tree
+                                 : self->weights->active + self->weights->correction;
+}
+
+static inline double
+weight_denominator(const tsls_allele_probabilities_t *self, tsk_id_t site)
+{
+    if (self->weights == NULL) {
+        return tsls_model_num_nodes(self->index, self->model, site);
+    }
+    return self->model == TSLS_MODEL_ALL_NODES ? self->weights->total
+                                               : active_weight(self);
+}
+
 /* Returns the slot given to node u, which is entering the tree. */
 static inline int32_t
 tsls_allele_probabilities_enter(tsls_allele_probabilities_t *self, tsk_id_t u)
@@ -4869,6 +5144,9 @@ tsls_allele_probabilities_enter(tsls_allele_probabilities_t *self, tsk_id_t u)
     value->snap_key = TSK_NULL;
     value->allele_site = TSK_NULL;
     value->isolated_at = 0;
+    if (self->weights != NULL) {
+        change_active(self->weights, self->weights->current[u]);
+    }
     self->num_tree++;
     return s;
 }
@@ -4877,6 +5155,9 @@ tsls_allele_probabilities_enter(tsls_allele_probabilities_t *self, tsk_id_t u)
 static inline void
 tsls_allele_probabilities_leave(tsls_allele_probabilities_t *self, int32_t s)
 {
+    if (self->weights != NULL) {
+        change_active(self->weights, -self->weights->current[self->value[s].node]);
+    }
     self->slot[self->value[s].node] = -1;
     self->value[s].node = TSK_NULL;
     self->free_slots[self->num_free] = s;
@@ -4931,6 +5212,48 @@ out:
     return ret;
 }
 
+/* Snapshots are consumed exactly once, in reverse order. Batch them so
+ * even a dense schedule only needs one temporary file and one seek per
+ * batch. Each snapshot lies wholly inside one batch. */
+typedef struct tsls_snapshot_batch {
+    struct tsls_snapshot_batch *previous;
+    fpos_t position;
+    size_t size;
+} tsls_snapshot_batch_t;
+
+static int
+spill_snapshots(tsls_allele_probabilities_t *self)
+{
+    size_t n = self->snap_size;
+    tsls_snapshot_batch_t *batch = malloc(sizeof(*batch));
+    if (batch == NULL) {
+        return TSLS_ERR_NO_MEMORY;
+    }
+    batch->size = n;
+    batch->previous = self->batches;
+    self->batches = batch;
+    if (self->snap_file == NULL) {
+        self->snap_file = tmpfile();
+    }
+    if (self->snap_file == NULL || fgetpos(self->snap_file, &batch->position) != 0
+        || fwrite(self->snap_nodes, sizeof(*self->snap_nodes), n, self->snap_file) != n
+        || fwrite(self->snap_values, sizeof(*self->snap_values), n, self->snap_file) != n
+        || fflush(self->snap_file) != 0) {
+        return TSLS_ERR_SNAPSHOT_IO;
+    }
+    self->spilled_entries += n;
+    self->snap_size = 0;
+    return 0;
+}
+
+static void
+pop_batch(tsls_allele_probabilities_t *self)
+{
+    tsls_snapshot_batch_t *batch = self->batches;
+    self->batches = batch->previous;
+    free(batch);
+}
+
 /* Store the f of the nodes in the tree as snapshot key: of the roots, and
  * of the nodes whose f differs from their parent's. */
 static int WARN_UNUSED
@@ -4942,6 +5265,13 @@ tsls_allele_probabilities_store_snapshot(tsls_allele_probabilities_t *self, tsk_
     size_t size;
     int32_t s, p;
 
+    if (self->snap_size > 0
+        && self->snap_size + (size_t) self->num_slots > self->snap_limit) {
+        ret = spill_snapshots(self);
+        if (ret != 0) {
+            goto out;
+        }
+    }
     ret = tsls_allele_probabilities_expand_snapshots(self, (size_t) self->num_slots);
     if (ret != 0) {
         goto out;
@@ -4959,6 +5289,7 @@ tsls_allele_probabilities_store_snapshot(tsls_allele_probabilities_t *self, tsk_
         }
     }
     self->snap_end[key] = size;
+    self->snapshot_entries += size - self->snap_size;
     self->snap_size = size;
 out:
     return ret;
@@ -4966,7 +5297,7 @@ out:
 
 /* Set the snap_value of every node in the tree from snapshot key: a node
  * that was not stored has the value of its nearest ancestor that was. */
-static void
+static int WARN_UNUSED
 tsls_allele_probabilities_load_snapshot(tsls_allele_probabilities_t *self, tsk_id_t key)
 {
     const tsls_slot_tree_t *restrict tree = self->tree;
@@ -4975,6 +5306,18 @@ tsls_allele_probabilities_load_snapshot(tsls_allele_probabilities_t *self, tsk_i
     size_t j;
     int32_t s, u, v;
 
+    if (self->snap_size == 0 && self->batches != NULL) {
+        size_t n = self->batches->size;
+        if (fsetpos(self->snap_file, &self->batches->position) != 0
+            || fread(self->snap_nodes, sizeof(*self->snap_nodes), n, self->snap_file)
+                   != n
+            || fread(self->snap_values, sizeof(*self->snap_values), n, self->snap_file)
+                   != n) {
+            return TSLS_ERR_SNAPSHOT_IO;
+        }
+        pop_batch(self);
+    }
+    self->snap_size = self->snap_start[key];
     for (j = self->snap_start[key]; j < self->snap_end[key]; j++) {
         s = self->slot[self->snap_nodes[j]];
         value[s].snap_key = key;
@@ -4993,6 +5336,7 @@ tsls_allele_probabilities_load_snapshot(tsls_allele_probabilities_t *self, tsk_i
             }
         }
     }
+    return 0;
 }
 
 /* Give the nodes of the site's mutations that are in the tree their
@@ -5056,9 +5400,9 @@ tsls_allele_probabilities_insert_edge_forward(
     for (j = 0; j < 2; j++) {
         if (self->slot[nodes[j]] == -1) {
             s = tsls_allele_probabilities_enter(self, nodes[j]);
-            self->value[s].f = -self->S;
-            self->total_f -= self->S;
-            self->size_f += self->S;
+            self->value[s].f = -self->S * node_weight(self->weights, nodes[j]);
+            self->total_f += self->value[s].f;
+            self->size_f -= self->value[s].f;
             self->num_updates++;
             self->min_entered = TSK_MIN(self->min_entered, -self->S);
         }
@@ -5127,7 +5471,10 @@ tsls_allele_probabilities_update_tree_forward(
             self->leave_node[self->num_left] = self->value[s].node;
             self->leave_value[self->num_left] = self->value[s].f;
             self->num_left++;
-            self->left_total += self->P * (self->value[s].f + self->S);
+            self->left_total
+                += self->P
+                   * (self->value[s].f
+                       + self->S * node_weight(self->weights, self->value[s].node));
             self->total_f -= self->value[s].f;
             self->num_updates++;
             tsls_allele_probabilities_leave(self, s);
@@ -5160,10 +5507,15 @@ tsls_allele_probabilities_forward(tsls_allele_probabilities_t *self, double *nf)
     double n, T, num_alleles, match, a, b, scale, total, x, P, S;
     tsk_id_t site, j;
     int32_t s;
-    bool valid, framed;
+    bool valid, framed, change;
+    tsls_weight_cursor_t *w = self->weights;
+    double prior, weight;
 
     tsk_tree_position_init(&tp, index->tree_sequence, 0);
     tsls_allele_probabilities_clear_tree(self);
+    if (w != NULL) {
+        allele_weights_move(self, 0);
+    }
     ret = seek_tree_position(&tp, position[0]);
     if (ret != 0) {
         goto out;
@@ -5175,13 +5527,17 @@ tsls_allele_probabilities_forward(tsls_allele_probabilities_t *self, double *nf)
                 self, in[j].parent, in[j].child);
         }
     }
-    /* Every node in the tree starts with the same value. T is the sum of
+    /* Start in the initial copying distribution. T is the sum of
      * the values at the last site. */
-    n = tsls_model_num_nodes(index, self->model, 0);
-    for (s = 0; s < self->num_slots; s++) {
-        value[s].f = 1 / n;
+    n = weight_denominator(self, 0);
+    if (!(n > 0)) {
+        ret = TSLS_ERR_MATCH_IMPOSSIBLE;
+        goto out;
     }
-    self->total_f = self->num_tree / n;
+    for (s = 0; s < self->num_slots; s++) {
+        value[s].f = node_weight(w, value[s].node) / n;
+    }
+    self->total_f = active_weight(self) / n;
     self->size_f = self->total_f;
     self->num_updates = 0;
     self->min_entered = INFINITY;
@@ -5204,7 +5560,20 @@ tsls_allele_probabilities_forward(tsls_allele_probabilities_t *self, double *nf)
         /* What each node gets by recombination: from every node of the
          * last site, and in the conserving model the rest of the nodes
          * that have left the tree since */
-        n = tsls_model_num_nodes(index, self->model, site);
+        change = w != NULL && (size_t) w->row + 1 < w->schedule->num_rows
+                 && site == w->schedule->starts[w->row + 1];
+        if (change) {
+            allele_weights_move(self, w->row + 1);
+        }
+        n = weight_denominator(self, site);
+        if (!(n > 0)) {
+            if (rho[site] > 0
+                || (tsls_model_is_conserving(self->model) && self->left_total > 0)) {
+                ret = TSLS_ERR_MATCH_IMPOSSIBLE;
+                goto out;
+            }
+            n = 1;
+        }
         b = rho[site] * T / n;
         if (tsls_model_is_conserving(self->model)) {
             b += a * self->left_total / n;
@@ -5213,18 +5582,18 @@ tsls_allele_probabilities_forward(tsls_allele_probabilities_t *self, double *nf)
         scale = self->P * a * match;
         framed = false;
         total = 0;
-        if (h[site] == TSLS_MISSING_DATA && TSLS_SMALL_FRAME < scale
+        if (!change && h[site] == TSLS_MISSING_DATA && TSLS_SMALL_FRAME < scale
             && scale < TSLS_LARGE_FRAME) {
             P = self->P * a;
             S = self->S + b / P;
             P *= match;
-            total = P * (self->total_f + S * self->num_tree);
+            total = P * (self->total_f + S * active_weight(self));
             /* The site is a break if the values of the nodes would not be
              * known well enough in the frame, or their sum, which is the
              * normalisation factor, from the sum that is kept */
             if (total > 0
                 && tsls_allele_probabilities_frame_is_exact(self, b / (self->P * a))
-                && P * (self->size_f + S * self->num_tree)
+                && P * (self->size_f + S * active_weight(self))
                            * tsls_allele_probabilities_sum_error(self)
                        <= TSLS_ALLELE_PROBABILITIES_TOLERANCE * total) {
                 framed = true;
@@ -5236,6 +5605,7 @@ tsls_allele_probabilities_forward(tsls_allele_probabilities_t *self, double *nf)
             }
         }
         if (!framed) {
+            self->missing_breaks += h[site] == TSLS_MISSING_DATA;
             self->is_break[site] = true;
             self->pre_P[site] = self->P;
             self->pre_S[site] = self->S;
@@ -5248,7 +5618,9 @@ tsls_allele_probabilities_forward(tsls_allele_probabilities_t *self, double *nf)
             total = 0;
             for (s = 0; s < self->num_slots; s++) {
                 if (value[s].node != TSK_NULL) {
-                    x = (a * (self->P * (value[s].f + self->S)) + b)
+                    weight = node_weight(w, value[s].node);
+                    prior = change ? w->other[value[s].node] : weight;
+                    x = (a * (self->P * (value[s].f + self->S * prior)) + b * weight)
                         * emission_probability(
                             tsls_allele_probabilities_node_allele(self, s, site),
                             h[site], mu[site], num_alleles);
@@ -5263,7 +5635,7 @@ tsls_allele_probabilities_forward(tsls_allele_probabilities_t *self, double *nf)
             T = 0;
             for (s = 0; s < self->num_slots; s++) {
                 if (value[s].node != TSK_NULL) {
-                    x = TSK_MAX(value[s].f / total, DBL_MIN);
+                    x = scaled_value(w, value[s].f / total);
                     value[s].f = x;
                     T += x;
                 }
@@ -5308,8 +5680,9 @@ tsls_allele_probabilities_rebuild_sums(tsls_allele_probabilities_t *self)
 
     for (s = 0; s < self->num_slots; s++) {
         if (value[s].node != TSK_NULL) {
+            tree[s].sums[SUM_N] = node_weight(self->weights, value[s].node);
             tree[s].sums[SUM_F] = value[s].f;
-            tree[s].sums[SUM_G] = value[s].g;
+            tree[s].sums[SUM_G] = value[s].g * tree[s].sums[SUM_N];
             tree[s].sums[SUM_FG] = value[s].f * value[s].g;
             total_f += tree[s].sums[SUM_F];
             total_g += tree[s].sums[SUM_G];
@@ -5329,6 +5702,7 @@ tsls_allele_probabilities_rebuild_sums(tsls_allele_probabilities_t *self)
         s = stack[top];
         p = tree[s].parent;
         if (p != -1) {
+            tree[p].sums[SUM_N] += tree[s].sums[SUM_N];
             tree[p].sums[SUM_F] += tree[s].sums[SUM_F];
             tree[p].sums[SUM_G] += tree[s].sums[SUM_G];
             tree[p].sums[SUM_FG] += tree[s].sums[SUM_FG];
@@ -5369,9 +5743,9 @@ tsls_allele_probabilities_insert_edge_backward(
             /* The value of the node is entering_value in the frame */
             value->g = self->entering_value / self->P - self->S;
             self->min_entered = TSK_MIN(self->min_entered, value->g);
-            tree[s].sums[SUM_N] = 1;
+            tree[s].sums[SUM_N] = node_weight(self->weights, value->node);
             tree[s].sums[SUM_F] = value->f;
-            tree[s].sums[SUM_G] = value->g;
+            tree[s].sums[SUM_G] = value->g * tree[s].sums[SUM_N];
             tree[s].sums[SUM_FG] = value->f * value->g;
             self->total_f += tree[s].sums[SUM_F];
             self->total_g += tree[s].sums[SUM_G];
@@ -5441,7 +5815,7 @@ tsls_allele_probabilities_update_tree_backward(tsls_allele_probabilities_t *self
         if (tsls_allele_probabilities_has_left(self, s)) {
             value = &self->value[s];
             self->total_f -= value->f;
-            self->total_g -= value->g;
+            self->total_g -= value->g * node_weight(self->weights, value->node);
             self->total_fg -= value->f * value->g;
             tsls_allele_probabilities_leave(self, s);
         }
@@ -5469,7 +5843,7 @@ tsls_allele_probabilities_backward(
     double *restrict row;
     tsk_tree_position_t tp;
     size_t num_returned = self->num_left;
-    /* The sum over the nodes of the backward value times the emission, at
+    /* The weighted mean of the backward value times the emission, at
      * the site after this one */
     double next_total = 0;
     double num_alleles, match, a, shift, scale, emission, forward, backward, SF, below;
@@ -5478,10 +5852,17 @@ tsls_allele_probabilities_backward(
     tsk_id_t site, j, parent;
     tsls_allele_t allele;
     int32_t s;
-    bool valid, rebuild;
+    bool valid, rebuild, change;
+    tsls_weight_cursor_t *w = self->weights;
+    double n, prior, weight;
 
     tsk_tree_position_init(&tp, index->tree_sequence, 0);
     tsls_allele_probabilities_clear_tree(self);
+    if (w != NULL) {
+        w->active = 0;
+        w->correction = 0;
+        w->positive = 0;
+    }
     ret = seek_tree_position(&tp, position[num_sites - 1]);
     if (ret != 0) {
         goto out;
@@ -5497,7 +5878,10 @@ tsls_allele_probabilities_backward(
      * site, unless it is a break */
     rebuild = false;
     if (!self->is_break[num_sites - 1]) {
-        tsls_allele_probabilities_load_snapshot(self, num_sites);
+        ret = tsls_allele_probabilities_load_snapshot(self, num_sites);
+        if (ret != 0) {
+            goto out;
+        }
         rebuild = true;
     }
     for (s = 0; s < self->num_slots; s++) {
@@ -5519,9 +5903,7 @@ tsls_allele_probabilities_backward(
         if (site < num_sites - 1) {
             /* The transition from the site after this one */
             a = (1 - rho[site + 1]) / nf[site + 1];
-            shift
-                = rho[site + 1] * next_total
-                  / (tsls_model_num_nodes(index, self->model, site + 1) * nf[site + 1]);
+            shift = rho[site + 1] * next_total / nf[site + 1];
             scale = self->P * a;
             if (TSLS_SMALL_FRAME < scale && scale < TSLS_LARGE_FRAME
                 && tsls_allele_probabilities_frame_is_exact(self, shift / scale)) {
@@ -5530,8 +5912,8 @@ tsls_allele_probabilities_backward(
             } else {
                 for (s = 0; s < self->num_slots; s++) {
                     if (value[s].node != TSK_NULL) {
-                        value[s].g = TSK_MAX(
-                            a * (self->P * (value[s].g + self->S)) + shift, DBL_MIN);
+                        value[s].g = scaled_value(
+                            w, a * (self->P * (value[s].g + self->S)) + shift);
                     }
                 }
                 self->P = 1;
@@ -5543,8 +5925,17 @@ tsls_allele_probabilities_backward(
         num_alleles = (double) index->num_alleles[site];
         match = 1 - (num_alleles - 1) * mu[site];
         row = Q + (size_t) site * num_columns;
+        n = weight_denominator(self, site);
         if (self->is_break[site]) {
-            tsls_allele_probabilities_load_snapshot(self, site);
+            change = w != NULL && w->row > 0 && site == w->schedule->starts[w->row];
+            if (change) {
+                allele_weights_move(self, w->row - 1);
+            }
+            next_total = 0;
+            ret = tsls_allele_probabilities_load_snapshot(self, site);
+            if (ret != 0) {
+                goto out;
+            }
             tsls_allele_probabilities_mark_mutations(self, site);
             a = 1 - rho[site];
             for (s = 0; s < self->num_slots; s++) {
@@ -5552,22 +5943,36 @@ tsls_allele_probabilities_backward(
                     allele = tsls_allele_probabilities_node_allele(self, s, site);
                     emission
                         = emission_probability(allele, h[site], mu[site], num_alleles);
-                    backward = TSK_MAX(self->P * (value[s].g + self->S), DBL_MIN);
-                    forward = a
-                                  * (self->pre_P[site]
-                                      * (value[s].snap_value + self->pre_S[site]))
-                              + self->pre_b[site];
-                    forward = TSK_MAX(forward * emission / nf[site], DBL_MIN);
+                    backward = scaled_value(w, self->P * (value[s].g + self->S));
+                    prior = node_weight(w, value[s].node);
+                    weight = change ? w->other[value[s].node] : prior;
+                    forward
+                        = a
+                              * (self->pre_P[site]
+                                  * (value[s].snap_value + self->pre_S[site] * prior))
+                          + self->pre_b[site] * weight;
+                    forward = scaled_value(w, forward * emission / nf[site]);
+                    /* No prefix reaches a structural zero. Its conditional
+                     * suffix can be arbitrarily large, so remove it before
+                     * forming products or propagating it to earlier sites. */
+                    if (forward == 0) {
+                        backward = 0;
+                    }
                     row[allele] += forward * backward;
                     value[s].f = value[s].snap_value;
                     value[s].g = emission * backward;
+                    if (change) {
+                        next_total += weight * value[s].g;
+                    }
                 }
             }
             self->P = 1;
             self->S = 0;
             self->min_entered = INFINITY;
             tsls_allele_probabilities_rebuild_sums(self);
-            next_total = self->total_g;
+            if (!change) {
+                next_total = self->total_g;
+            }
         } else {
             if (rebuild) {
                 tsls_allele_probabilities_rebuild_sums(self);
@@ -5577,14 +5982,14 @@ tsls_allele_probabilities_backward(
             /* The sum of the backward values, and whether it and the
              * probabilities of the alleles, which sum to 1, are known well
              * enough from the sums */
-            total = self->P * (self->total_g + self->S * self->num_tree);
+            total = self->P * (self->total_g + self->S * active_weight(self));
             error = tsls_allele_probabilities_sum_error(self);
             if (total > 0
-                && self->P * (self->size_g + self->S * self->num_tree) * error
+                && self->P * (self->size_g + self->S * active_weight(self)) * error
                        <= TSLS_ALLELE_PROBABILITIES_TOLERANCE * total
                 && scale
                            * (self->size_fg + self->S * self->size_f + SF * self->size_g
-                               + SF * self->S * self->num_tree)
+                               + SF * self->S * active_weight(self))
                            * error
                        <= TSLS_ALLELE_PROBABILITIES_TOLERANCE) {
                 /* The nodes below a mutation have its allele, apart from
@@ -5592,9 +5997,10 @@ tsls_allele_probabilities_backward(
                  * mutation is taken from the allele of its parent, or from
                  * the ancestral state if it has none. A mutation whose node
                  * is in the tree has a parent whose node is. */
-                ancestral = scale
-                            * (self->total_fg + self->S * self->total_f
-                                + SF * self->total_g + SF * self->S * self->num_tree);
+                ancestral
+                    = scale
+                      * (self->total_fg + self->S * self->total_f + SF * self->total_g
+                          + SF * self->S * active_weight(self));
                 for (m = index->site_mutations_offset[site];
                     m < index->site_mutations_offset[site + 1]; m++) {
                     s = self->slot[index->mutation_node[m]];
@@ -5614,16 +6020,18 @@ tsls_allele_probabilities_backward(
                 }
                 row[index->ancestral_state[site]] += ancestral;
             } else {
+                self->missing_scans++;
                 /* From the values of the nodes, which are not negative */
                 tsls_allele_probabilities_mark_mutations(self, site);
                 total = 0;
                 for (s = 0; s < self->num_slots; s++) {
                     if (value[s].node != TSK_NULL) {
-                        forward = self->frame_P[site] * (value[s].f + SF);
+                        forward = self->frame_P[site]
+                                  * (value[s].f + SF * node_weight(w, value[s].node));
                         backward = self->P * (value[s].g + self->S);
                         row[tsls_allele_probabilities_node_allele(self, s, site)]
                             += forward * backward;
-                        total += backward;
+                        total += backward * node_weight(w, value[s].node);
                     }
                 }
                 if (self->num_updates > 0) {
@@ -5634,13 +6042,13 @@ tsls_allele_probabilities_backward(
             self->P *= match;
             next_total = match * total;
         }
+        next_total = n > 0 ? next_total / n : 0;
         if (tsls_model_is_conserving(self->model)) {
             /* A node that enters the tree before the next site to the left
              * can only recombine into this one. The transition takes x to
-             * a x + shift, which is next_total / (n nf) when x is
-             * next_total / n. */
-            self->entering_value
-                = next_total / tsls_model_num_nodes(index, self->model, site);
+             * a x + shift, which is next_total / nf when x is
+             * next_total. */
+            self->entering_value = next_total;
         }
         rebuild = false;
     }
@@ -5662,9 +6070,33 @@ tsls_allele_probabilities_run(tsls_allele_probabilities_t *self,
     const double *mismatch_probability, tsk_size_t num_alleles,
     double *normalisation_factor, double *probabilities)
 {
+    return tsls_allele_probabilities_run_weighted(self, haplotype,
+        recombination_probability, mismatch_probability, num_alleles,
+        normalisation_factor, probabilities, NULL);
+}
+
+int
+tsls_allele_probabilities_run_weighted(tsls_allele_probabilities_t *self,
+    const tsls_allele_t *haplotype, const double *recombination_probability,
+    const double *mismatch_probability, tsk_size_t num_alleles,
+    double *normalisation_factor, double *probabilities,
+    const tsls_copying_weights_t *weights)
+{
+    tsls_weight_cursor_t cursor = { 0 };
     int ret = 0;
     const tsls_index_t *index = self->index;
     size_t j;
+    self->snapshot_entries = 0;
+    self->spilled_entries = 0;
+    self->missing_breaks = 0;
+    self->missing_scans = 0;
+    if (weights != NULL) {
+        ret = weights_init(&cursor, weights, self->index);
+        if (ret != 0) {
+            goto out;
+        }
+        self->weights = &cursor;
+    }
 
     for (j = 0; j < index->num_sites; j++) {
         if (index->num_alleles[j] > num_alleles) {
@@ -5694,6 +6126,16 @@ tsls_allele_probabilities_run(tsls_allele_probabilities_t *self,
             self, normalisation_factor, (size_t) num_alleles, probabilities);
     }
 out:
+    self->weights = NULL;
+    free(cursor.current);
+    free(cursor.other);
+    while (self->batches != NULL) {
+        pop_batch(self);
+    }
+    if (self->snap_file != NULL) {
+        fclose(self->snap_file);
+        self->snap_file = NULL;
+    }
     self->haplotype = NULL;
     self->recombination_probability = NULL;
     self->mismatch_probability = NULL;
