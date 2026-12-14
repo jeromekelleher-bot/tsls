@@ -501,9 +501,11 @@ tsls_clade_run(const tsls_clade_panel_t *p, const tsls_allele_t *h, const double
     }
     for (i = 0; i < p->num_sites; i++) {
         const site_t *s = &p->sites[i];
-        if (h[i] != TSLS_MISSING_DATA
-            && (!s->marker || h[i] < 0 || (size_t) h[i] >= s->num_alleles)) {
+        if (h[i] != TSLS_MISSING_DATA && (h[i] < 0 || (size_t) h[i] >= s->num_alleles)) {
             return TSLS_ERR_BAD_HAPLOTYPE_ALLELE;
+        }
+        if (!s->marker && h[i] != TSLS_MISSING_DATA) {
+            return TSLS_ERR_OBSERVED_NONMARKER;
         }
         if (!isfinite(mu[i]) || mu[i] < 0 || mu[i] > 1
             || (double) (s->num_alleles - 1) * mu[i] > 1) {

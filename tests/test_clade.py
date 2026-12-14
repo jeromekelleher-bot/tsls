@@ -202,3 +202,17 @@ class TestCladeImputation:
         index = tsls.Index(tables.tree_sequence())
         with pytest.raises(ValueError):
             tsls.CladeImputation(index, [0], [True], max_clade_size=1)
+
+    def test_mask_and_encoding_errors(self, example):
+        panel = tsls.CladeImputation(
+            example, np.arange(6), [True] + [False] * 5, max_clade_size=3
+        )
+        options = {"mismatch": 0.1, "global_rate": 1, "local_rate": 2}
+        with pytest.raises(ValueError, match="non-marker"):
+            panel.run([-1, 0, -1, -1, -1, -1], **options)
+        with pytest.raises(ValueError, match="num_alleles"):
+            panel.run([2, -1, -1, -1, -1, -1], **options)
+        # A failed run leaves the immutable panel usable.
+        prob, norm = panel.run([-1] * 6, **options)
+        np.testing.assert_array_equal(norm, 1)
+        np.testing.assert_allclose(prob[:, 1], [0.2, 0.2, 0.6, 0.8, 0.2, 0.2])

@@ -31,6 +31,9 @@ tsls_strerror(int err)
             ret = "Cannot find match: the specified recombination probability is "
                   "zero and no matches could be found";
             break;
+        case TSLS_ERR_OBSERVED_NONMARKER:
+            ret = "Haplotype must be missing at every non-marker site";
+            break;
         case TSLS_ERR_BAD_HAPLOTYPE_ALLELE:
             ret = "Haplotype allele must be missing (-1) or >= 0 and < num_alleles";
             break;

@@ -36,9 +36,9 @@ handle_library_error(int err)
                || err == TSLS_ERR_MATCH_IMPOSSIBLE_EXTREME_MUTATION_PROBA
                || err == TSLS_ERR_MATCH_IMPOSSIBLE_ZERO_RECOMB_PRECISION) {
         PyErr_Format(TslsMatchImpossible, "%s", tsls_strerror(err));
-    } else if (err == TSLS_ERR_BAD_HAPLOTYPE_ALLELE || err == TSLS_ERR_UNKNOWN_ALLELE
-               || err == TSLS_ERR_TOO_MANY_ALLELES || err == TSLS_ERR_DUPLICATE_ALLELE
-               || err == TSLS_ERR_BAD_SITE_RANGE
+    } else if (err == TSLS_ERR_BAD_HAPLOTYPE_ALLELE || err == TSLS_ERR_OBSERVED_NONMARKER
+               || err == TSLS_ERR_UNKNOWN_ALLELE || err == TSLS_ERR_TOO_MANY_ALLELES
+               || err == TSLS_ERR_DUPLICATE_ALLELE || err == TSLS_ERR_BAD_SITE_RANGE
                || err == TSLS_ERR_BAD_NORMALISATION_FACTOR || err == TSLS_ERR_BAD_PRUNING
                || err == TSLS_ERR_BAD_PARAM_VALUE) {
         /* Errors in the inputs */
@@ -1344,6 +1344,12 @@ CladePanel_run(CladePanel *self, PyObject *args)
     err = tsls_clade_run(self->panel, PyArray_DATA(h), PyArray_DATA(mu), g, l,
         PyArray_DATA(norm), PyArray_DATA(prob));
     Py_END_ALLOW_THREADS
+    if (err == TSLS_ERR_BAD_PARAM_VALUE) {
+        PyErr_SetString(PyExc_ValueError,
+            "Rates must be finite and nonnegative and mismatch must "
+            "give valid emission probabilities");
+        goto out;
+    }
     if (err) {
         handle_library_error(err);
         goto out;
