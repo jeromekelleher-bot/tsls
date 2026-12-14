@@ -10,6 +10,7 @@ import tsls
 API = [
     "AlleleProbabilities",
     "Backward",
+    "CladeImputation",
     "CompressedMatrix",
     "Forward",
     "Index",

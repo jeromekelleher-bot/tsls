@@ -269,3 +269,67 @@ this at each site even if traceback uses few of the sampled predecessors.
 On a star tree the scan can visit a number of children proportional to the
 number of leaves at each site. Large polytomies can therefore make a draw
 substantially more expensive than computing the forward matrix.
+
+## Sample copying conditioned on clades
+
+{class}`tsls.CladeImputation` uses a fixed set of $N$ reference samples.
+It starts uniformly over these donors. At each marker, ascend from each
+sample while its parent's subtree contains at most $K$ samples. Samples
+reaching the same node form a group. An internal sample already above
+the cut stays in a group of its own. Multiple roots and isolated samples
+therefore need no special transitions.
+
+At rate $g$ per unit of genetic distance draw a new donor uniformly from
+the panel. Independently at rate $l$ draw uniformly from the current
+donor's group. Both draws allow the current donor. Use the partition
+at the nearest marker, changing at the genetic midpoint and extending
+the end partitions to the sequence boundaries. Changing partition
+preserves the donor. The marker mask is part of the model, even if the
+query has missing observations at some markers.
+
+Write $G$ for averaging over all samples and $L$ for averaging within
+groups. These symmetric projections satisfy $GL=LG=G$. Over distance
+$d$ within a partition the transition is
+
+$$
+P(d) = ab I + a(1-b)L + (1-a)G,
+\qquad a=\exp(-gd),\quad b=\exp(-ld).
+$$
+
+The three terms correspond to no draw, local draws only, and at least
+one global draw. Setting $l=0$ gives uniform sample copying. Successive
+partitions can give noncommuting transitions, so smoothing applies
+them in reverse order on the backward pass.
+
+Split the sequence at markers and partition changes. Given forward
+message $f$ just after a possible left emission and backward message $b$
+including the right observation, donor $i$ has posterior probability at
+offset $t$ in a segment of length $d$
+
+$$
+\frac{[P(t) f]_i [P(d-t)b]_i}{f^\top P(d)b}.
+$$
+
+The denominator is constant across the segment. At an observed site
+with $A$ alleles, a match has probability $1-(A-1)\mu$ and each
+alternative has probability $\mu$. A missing observation contributes 1.
+The output sums posterior probabilities by donor allele. No query
+alleles are used to choose groups.
+
+For example, with genetic coordinates in Morgans both rates are in
+events per Morgan. These values illustrate the units only.
+
+```python
+panel = tsls.CladeImputation(index, morgans, marker_mask, max_clade_size=64)
+prob, scales = panel.run(h, global_rate=10, local_rate=100, mismatch=0.01)
+```
+
+For $M$ markers the shared panel stores $NM$ group labels (two bytes
+each for up to 65,535 samples, four otherwise), and one byte per sample
+at each marker or non-biallelic site. Other sites use a list of minority
+carriers or a bitmap, whichever is smaller. Each query costs linear
+time in the number of sites plus $NM$, dense allele entries, bitmap
+words and carriers visited. Block replay requires $O(N\sqrt M)$
+temporary message storage per concurrent query, in addition to inputs
+and outputs. Building the panel temporarily requires both the index
+and these shared data. The index can be released afterwards.

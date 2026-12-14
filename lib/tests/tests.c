@@ -160,6 +160,39 @@ index_init_acgt(tsls_index_t *index, const tsk_treeseq_t *ts)
 }
 
 static void
+test_clade_panel(void)
+{
+    tsk_treeseq_t ts;
+    tsls_index_t index;
+    tsls_clade_panel_t *panel;
+    double x[] = { 0, 0, 1, 2, 3 };
+    uint8_t markers[] = { 1, 0, 1, 0, 0 };
+    double mu[] = { 0, 0, 0, 0, 0 };
+    tsls_allele_t h[] = { -1, -1, -1, -1, -1 };
+    double prob[5][4], norm[5];
+    size_t i;
+    build_forest_ts(&ts, true);
+    CU_ASSERT_EQUAL_FATAL(index_init_acgt(&index, &ts), 0);
+    CU_ASSERT_EQUAL_FATAL(tsls_clade_panel_init(&panel, &index, x, markers, 2), 0);
+    tsls_index_free(&index);
+    tsk_treeseq_free(&ts);
+
+    CU_ASSERT_EQUAL_FATAL(tsls_clade_run(panel, h, mu, 0.2, 3, norm, prob[0]), 0);
+    for (i = 0; i < 5; i++)
+        CU_ASSERT_DOUBLE_EQUAL(norm[i], 1, 1e-14);
+    CU_ASSERT_DOUBLE_EQUAL(prob[0][1], 2.0 / 3, 1e-14);
+    CU_ASSERT_DOUBLE_EQUAL(prob[0][2], 1.0 / 3, 1e-14);
+    h[0] = 0;
+    CU_ASSERT_EQUAL(
+        tsls_clade_run(panel, h, mu, 0.2, 3, norm, prob[0]), TSLS_ERR_MATCH_IMPOSSIBLE);
+    h[0] = 1;
+    CU_ASSERT_EQUAL_FATAL(tsls_clade_run(panel, h, mu, 0.2, 3, norm, prob[0]), 0);
+    CU_ASSERT_DOUBLE_EQUAL(prob[0][1], 1, 1e-14);
+    CU_ASSERT_DOUBLE_EQUAL(norm[0], 2.0 / 3, 1e-14);
+    tsls_clade_panel_free(panel);
+}
+
+static void
 test_allele_encoding(void)
 {
     int ret;
@@ -3823,6 +3856,7 @@ main(int argc, char **argv)
     CU_pSuite suite;
     CU_TestInfo tests[] = {
         { "test_allele_encoding", test_allele_encoding },
+        { "test_clade_panel", test_clade_panel },
         { "test_forest_matching", test_forest_matching },
         { "test_bad_inputs", test_bad_inputs },
         { "test_params_change", test_params_change },

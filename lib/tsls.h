@@ -182,6 +182,15 @@ typedef struct {
     tsls_edge_t *removal_edges;
 } tsls_index_t;
 
+/* Self-contained panel for sample copying with clade-local refreshes. */
+typedef struct tsls_clade_panel tsls_clade_panel_t;
+int tsls_clade_panel_init(tsls_clade_panel_t **out, const tsls_index_t *index,
+    const double *position, const uint8_t *markers, size_t max_clade_size);
+void tsls_clade_panel_free(tsls_clade_panel_t *panel);
+int tsls_clade_run(const tsls_clade_panel_t *panel, const tsls_allele_t *haplotype,
+    const double *mismatch, double global_rate, double local_rate, double *norm,
+    double *probabilities);
+
 /* The state of a node that the walks up the tree read, kept together (in
  * 16 bytes, so that records don't straddle cache lines) so that each step
  * of a walk reads one record. */

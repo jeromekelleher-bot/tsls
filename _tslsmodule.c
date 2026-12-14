@@ -1215,6 +1215,161 @@ static PyTypeObject AlleleProbabilitiesType = {
  *===================================================================
  */
 
+typedef struct {
+    PyObject_HEAD
+    tsls_clade_panel_t *panel;
+    size_t num_sites, width;
+} CladePanel;
+
+static void
+CladePanel_dealloc(CladePanel *self)
+{
+    tsls_clade_panel_free(self->panel);
+    Py_TYPE(self)->tp_free((PyObject *) self);
+}
+
+static int
+CladePanel_init(CladePanel *self, PyObject *args, PyObject *kwds)
+{
+    Index *index;
+    PyObject *positions, *markers;
+    PyArrayObject *x = NULL, *mask = NULL;
+    Py_ssize_t limit;
+    size_t i, m;
+    int err, ret = -1;
+    static char *kwlist[]
+        = { "index", "genetic_position", "markers", "max_clade_size", NULL };
+    tsls_clade_panel_t *panel = NULL;
+    const tsls_index_t *source;
+    if (self->panel != NULL) {
+        PyErr_SetString(PyExc_RuntimeError, "Panel already initialised");
+        goto out;
+    }
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!OOn", kwlist, &IndexType, &index,
+            &positions, &markers, &limit)
+        || Index_check_state(index) != 0) {
+        goto out;
+    }
+    source = index->index;
+    m = source->num_sites;
+    x = parse_probability(positions, "genetic_position", m);
+    if (!x) {
+        goto out;
+    }
+    mask = (PyArrayObject *) PyArray_FROMANY(
+        markers, NPY_BOOL, 1, 1, NPY_ARRAY_IN_ARRAY | NPY_ARRAY_ENSURECOPY);
+    if (!mask) {
+        goto out;
+    }
+    if (PyArray_DIM(mask, 0) != (npy_intp) m) {
+        PyErr_SetString(PyExc_ValueError, "Expected one marker flag per site");
+        goto out;
+    }
+    if (limit < 1) {
+        PyErr_SetString(PyExc_ValueError, "max_clade_size must be positive");
+        goto out;
+    }
+    if (source->tree_sequence->num_samples == 0) {
+        PyErr_SetString(PyExc_ValueError, "At least one reference sample is required");
+        goto out;
+    }
+    for (i = 0; i < m && !((npy_bool *) PyArray_DATA(mask))[i]; i++) {
+        /* Find the first marker. */
+    }
+    if (i == m) {
+        PyErr_SetString(PyExc_ValueError, "At least one marker is required");
+        goto out;
+    }
+    Py_BEGIN_ALLOW_THREADS
+    err = tsls_clade_panel_init(
+        &panel, source, PyArray_DATA(x), PyArray_DATA(mask), (size_t) limit);
+    Py_END_ALLOW_THREADS
+    if (err == TSLS_ERR_BAD_PARAM_VALUE) {
+        PyErr_SetString(PyExc_ValueError,
+            "Genetic positions must be finite and nondecreasing with finite span");
+        goto out;
+    }
+    if (err) {
+        handle_library_error(err);
+        goto out;
+    }
+    if (self->panel != NULL) {
+        tsls_clade_panel_free(panel);
+        PyErr_SetString(PyExc_RuntimeError, "Panel already initialised");
+        goto out;
+    }
+    self->panel = panel;
+    self->num_sites = m;
+    for (i = 0; i < m; i++) {
+        self->width = TSK_MAX(self->width, source->num_alleles[i]);
+    }
+    ret = 0;
+out:
+    Py_XDECREF(x);
+    Py_XDECREF(mask);
+    return ret;
+}
+
+static PyObject *
+CladePanel_run(CladePanel *self, PyObject *args)
+{
+    PyObject *haplotype, *mismatch, *ret = NULL;
+    PyArrayObject *h = NULL, *mu = NULL, *prob = NULL, *norm = NULL;
+    double g, l;
+    npy_intp dims[2];
+    int err;
+    if (!self->panel) {
+        PyErr_SetString(PyExc_RuntimeError, "Uninitialised panel");
+        goto out;
+    }
+    if (!PyArg_ParseTuple(args, "OOdd", &haplotype, &mismatch, &g, &l)) {
+        goto out;
+    }
+    h = parse_haplotype(haplotype, self->num_sites);
+    if (!h) {
+        goto out;
+    }
+    mu = parse_probability(mismatch, "mismatch", self->num_sites);
+    if (!mu) {
+        goto out;
+    }
+    dims[0] = (npy_intp) self->num_sites;
+    dims[1] = (npy_intp) self->width;
+    prob = (PyArrayObject *) PyArray_SimpleNew(2, dims, NPY_FLOAT64);
+    norm = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
+    if (!prob || !norm) {
+        goto out;
+    }
+    Py_BEGIN_ALLOW_THREADS
+    err = tsls_clade_run(self->panel, PyArray_DATA(h), PyArray_DATA(mu), g, l,
+        PyArray_DATA(norm), PyArray_DATA(prob));
+    Py_END_ALLOW_THREADS
+    if (err) {
+        handle_library_error(err);
+        goto out;
+    }
+    ret = Py_BuildValue("OO", prob, norm);
+out:
+    Py_XDECREF(h);
+    Py_XDECREF(mu);
+    Py_XDECREF(prob);
+    Py_XDECREF(norm);
+    return ret;
+}
+
+static PyMethodDef CladePanel_methods[]
+    = { { "run", (PyCFunction) CladePanel_run, METH_VARARGS, "Impute a haplotype." },
+          { NULL } };
+
+static PyTypeObject CladePanelType = {
+    PyVarObject_HEAD_INIT(NULL, 0).tp_name = "_tsls.CladeImputation",
+    .tp_basicsize = sizeof(CladePanel),
+    .tp_dealloc = (destructor) CladePanel_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_methods = CladePanel_methods,
+    .tp_init = (initproc) CladePanel_init,
+    .tp_new = PyType_GenericNew,
+};
 static PyMethodDef tsls_methods[] = {
     { NULL } /* Sentinel */
 };
@@ -1273,6 +1428,11 @@ init_tsls(void)
     (void) register_lwt_class;
 
     /* Index type */
+    if (PyType_Ready(&CladePanelType) < 0) {
+        INITERROR;
+    }
+    Py_INCREF(&CladePanelType);
+    PyModule_AddObject(module, "CladeImputation", (PyObject *) &CladePanelType);
     IndexType.tp_new = PyType_GenericNew;
     if (PyType_Ready(&IndexType) < 0) {
         INITERROR;

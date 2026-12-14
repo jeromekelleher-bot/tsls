@@ -1264,3 +1264,45 @@ class ViterbiManager:
                 future.cancel()
             for _ in pending:
                 done.get()
+
+
+class CladeImputation(_tsls.CladeImputation):
+    """Impute from reference samples with local and global donor refreshes.
+
+    At each marker partition samples into maximal subtrees of at most
+    max_clade_size samples. An internal sample above the cut is a
+    singleton. Isolated samples carry their ancestral state unless mutated.
+    Use the nearest marker's partition in genetic distance. Donor identity
+    persists across partition changes. The initial donor is uniform.
+
+    The compiled panel is independent of the index and can be shared by
+    concurrent runs. At least one sample and one marker are required.
+
+    :param tsls.Index index: Reference panel with allele encoding.
+    :param genetic_position: Finite, nondecreasing coordinates, one per site.
+    :param markers: Boolean mask of the sites that may be observed.
+    :param int max_clade_size: Positive bound on local group size.
+    """
+
+    def __init__(self, index, genetic_position, markers, *, max_clade_size):
+        super().__init__(index, genetic_position, markers, max_clade_size)
+        self._num_sites = index.ts.num_sites
+
+    def run(self, h, *, global_rate, local_rate, mismatch):
+        """Return posterior donor allele probabilities and forward scales.
+
+        :param h: An int8 haplotype as in :meth:`tsls.AlleleProbabilities.run`.
+            All non-marker sites must be missing. Markers can also be missing.
+        :param global_rate: Nonnegative Poisson rate of uniform panel draws
+            per unit of genetic position.
+        :param local_rate: Nonnegative Poisson rate of uniform draws within
+            the donor's current group, in the same units.
+        :param mismatch: Probability of each alternative allele, scalar or
+            one per site. Missing observations have unit likelihood.
+        :return: A pair of arrays as in :meth:`tsls.AlleleProbabilities.run`.
+            The sum of log scales is the log likelihood of the observations.
+        :raises tsls.MatchImpossible: If the likelihood is zero.
+        """
+        return super().run(
+            h, _site_probability(mismatch, self._num_sites), global_rate, local_rate
+        )

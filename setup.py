@@ -16,6 +16,7 @@ includes = [lwtdir, libdir, tskroot, tskdir, kasdir]
 
 tsls_source_files = [
     "hmm.c",
+    "clade.c",
     "err.c",
     "blockalloc.c",
 ]

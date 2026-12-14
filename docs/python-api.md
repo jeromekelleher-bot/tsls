@@ -52,6 +52,9 @@ haplotype, use the classes below.
 .. autoclass:: tsls.AlleleProbabilities(index, *, model="all_nodes")
     :members: run
 
+.. autoclass:: tsls.CladeImputation
+    :members: run
+
 .. autoclass:: tsls.ViterbiManager
     :members: run, close
 

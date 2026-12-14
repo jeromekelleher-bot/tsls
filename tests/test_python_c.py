@@ -1624,6 +1624,7 @@ class TestModule:
         names = {name for name in dir(_tsls) if not name.startswith("__")}
         assert names == {
             "Backward",
+            "CladeImputation",
             "Forward",
             "Index",
             "LibraryError",

@@ -8,6 +8,7 @@ from ._version import __version__
 from .matching import (
     AlleleProbabilities,
     Backward,
+    CladeImputation,
     CompressedMatrix,
     Forward,
     Index,
@@ -39,6 +40,7 @@ __all__ = [
     "THRESHOLD_TOLERANCE",
     "AlleleProbabilities",
     "Backward",
+    "CladeImputation",
     "CompressedMatrix",
     "Forward",
     "Index",
