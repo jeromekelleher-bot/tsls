@@ -154,8 +154,10 @@ to copy.
 
 A change of weights costs a full pass over the active nodes, even at
 a missing site. The imputation engine stores compressed forward snapshots.
-Large batches (about 16 million entries) spill to a temporary file that
-is closed on return. The matrix algorithms check for weight differences
+If a batch grows beyond about 50 million entries, the engine saves its
+initial tree and forward values to a temporary file. The backward pass
+reconstructs that batch from this checkpoint and the original scaling
+factors. The file is closed on return. The matrix algorithms check for weight differences
 along edges by scanning the node table at each site and may produce large
 matrices. Prefer the imputation engine when only allele probabilities
 are needed.

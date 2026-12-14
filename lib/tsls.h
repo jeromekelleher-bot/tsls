@@ -615,8 +615,14 @@ typedef struct {
     double *snap_values;
     size_t snap_size;
     size_t snap_capacity;
-    /* Spill whole batches of snapshots in reverse retrieval order. */
+    /* One restart point per batch of snapshots, read in reverse. */
+    struct tsls_checkpoint_node *checkpoint;
+    size_t checkpoint_capacity;
+    tsk_tree_position_t checkpoint_position;
+    tsk_id_t checkpoint_first, checkpoint_row;
+    size_t checkpoint_size;
     size_t snap_limit;
+    /* Number of snapshot pairs produced and checkpoint nodes written. */
     size_t snapshot_entries, spilled_entries;
     size_t missing_breaks, missing_scans;
     FILE *snap_file;

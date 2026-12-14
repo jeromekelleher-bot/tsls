@@ -3221,6 +3221,29 @@ test_allele_probabilities(void)
         CU_ASSERT_EQUAL(memcmp(norm, other_norm, m * sizeof(*norm)), 0);
         CU_ASSERT_EQUAL(memcmp(Q, other_Q, m * REFERENCE_NUM_ALLELES * sizeof(*Q)), 0);
     }
+    /* Multiple breaks per batch, including missing sites where the
+     * destination distribution changes. Replay on a changing tree. */
+    {
+        const tsk_id_t starts[] = { 0, 3, 6, 9 }, offsets[] = { 0, 1, 2, 3, 4 };
+        const tsk_id_t nodes[] = { 1, 0, 2, 3 };
+        const double values[] = { 0, 4, .02, 3 };
+        const tsls_copying_weights_t weights
+            = { 4, 4, starts, offsets, nodes, values, 1 };
+        CU_ASSERT_FATAL(m > 9);
+        ret = tsls_allele_probabilities_run_weighted(allele_probabilities, h, rho_values,
+            mu_values, REFERENCE_NUM_ALLELES, norm, Q, &weights);
+        CU_ASSERT_EQUAL_FATAL(ret, 0);
+        for (j = 1; j <= 4; j++) {
+            other.snap_limit = j * fixture.index.num_tree_nodes[0];
+            ret = tsls_allele_probabilities_run_weighted(&other, h, rho_values,
+                mu_values, REFERENCE_NUM_ALLELES, other_norm, other_Q, &weights);
+            CU_ASSERT_EQUAL_FATAL(ret, 0);
+            CU_ASSERT(other.spilled_entries > 0);
+            CU_ASSERT_EQUAL(memcmp(norm, other_norm, m * sizeof(*norm)), 0);
+            CU_ASSERT_EQUAL(
+                memcmp(Q, other_Q, m * REFERENCE_NUM_ALLELES * sizeof(*Q)), 0);
+        }
+    }
     tsls_allele_probabilities_free(&other);
 
     /* Fewer columns than a site has alleles */

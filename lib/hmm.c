@@ -4955,6 +4955,7 @@ tsls_allele_probabilities_free(tsls_allele_probabilities_t *self)
     tsls_safe_free(self->pre_P);
     tsls_safe_free(self->pre_S);
     tsls_safe_free(self->pre_b);
+    tsls_safe_free(self->checkpoint);
     tsls_safe_free(self->snap_start);
     tsls_safe_free(self->snap_end);
     tsls_safe_free(self->snap_nodes);
@@ -4985,7 +4986,7 @@ tsls_allele_probabilities_alloc(
     self->model = model;
     /* The arrays by slot are as long as the number of nodes, but only the
      * slots that are used are written to */
-    self->snap_limit = 16 * 1024 * 1024;
+    self->snap_limit = 48 * 1024 * 1024;
     self->slot = malloc(N * sizeof(*self->slot));
     self->returning = calloc(N, sizeof(*self->returning));
     self->tree = malloc(N * sizeof(*self->tree));
@@ -5212,32 +5213,72 @@ out:
     return ret;
 }
 
-/* Snapshots are consumed exactly once, in reverse order. Batch them so
- * even a dense schedule only needs one temporary file and one seek per
- * batch. Each snapshot lies wholly inside one batch. */
+/* Keep one tree and its unscaled f values at the first break of the
+ * current batch. If another batch is needed, spill only this checkpoint.
+ * The tree position borrows its edge orders from the immutable index. */
+typedef struct tsls_checkpoint_node {
+    double f;
+    tsk_id_t node, parent;
+} tsls_checkpoint_node_t;
+
 typedef struct tsls_snapshot_batch {
     struct tsls_snapshot_batch *previous;
     fpos_t position;
+    tsk_tree_position_t tp;
+    tsk_id_t first, row;
     size_t size;
 } tsls_snapshot_batch_t;
 
 static int
+checkpoint_tree(tsls_allele_probabilities_t *self, const tsk_tree_position_t *tp,
+    tsk_id_t site, bool change)
+{
+    tsls_checkpoint_node_t *nodes = self->checkpoint;
+    int32_t s, p;
+    size_t n = 0;
+    if ((size_t) self->num_slots > self->checkpoint_capacity) {
+        nodes = realloc(nodes, (size_t) self->num_slots * sizeof(*nodes));
+        if (nodes == NULL) {
+            return TSLS_ERR_NO_MEMORY;
+        }
+        self->checkpoint = nodes;
+        self->checkpoint_capacity = (size_t) self->num_slots;
+    }
+    for (s = 0; s < self->num_slots; s++) {
+        if (self->value[s].node != TSK_NULL) {
+            p = self->tree[s].parent;
+            nodes[n].node = self->value[s].node;
+            nodes[n].parent = p == -1 ? TSK_NULL : self->value[p].node;
+            nodes[n].f = self->value[s].f;
+            n++;
+        }
+    }
+    self->checkpoint_size = n;
+    self->checkpoint_first = site;
+    self->checkpoint_row = self->weights == NULL ? 0 : self->weights->row - (int) change;
+    self->checkpoint_position = *tp;
+    return 0;
+}
+
+static int
 spill_snapshots(tsls_allele_probabilities_t *self)
 {
-    size_t n = self->snap_size;
+    size_t n = self->checkpoint_size;
     tsls_snapshot_batch_t *batch = malloc(sizeof(*batch));
     if (batch == NULL) {
         return TSLS_ERR_NO_MEMORY;
     }
     batch->size = n;
+    batch->first = self->checkpoint_first;
+    batch->tp = self->checkpoint_position;
+    batch->row = self->checkpoint_row;
     batch->previous = self->batches;
     self->batches = batch;
     if (self->snap_file == NULL) {
         self->snap_file = tmpfile();
     }
     if (self->snap_file == NULL || fgetpos(self->snap_file, &batch->position) != 0
-        || fwrite(self->snap_nodes, sizeof(*self->snap_nodes), n, self->snap_file) != n
-        || fwrite(self->snap_values, sizeof(*self->snap_values), n, self->snap_file) != n
+        || fwrite(self->checkpoint, sizeof(*self->checkpoint), n, self->snap_file) != n
         || fflush(self->snap_file) != 0) {
         return TSLS_ERR_SNAPSHOT_IO;
     }
@@ -5257,28 +5298,22 @@ pop_batch(tsls_allele_probabilities_t *self)
 /* Store the f of the nodes in the tree as snapshot key: of the roots, and
  * of the nodes whose f differs from their parent's. */
 static int WARN_UNUSED
-tsls_allele_probabilities_store_snapshot(tsls_allele_probabilities_t *self, tsk_id_t key)
+write_snapshot(tsls_allele_probabilities_t *self, const tsls_allele_probabilities_t *src,
+    tsk_id_t key)
 {
     int ret = 0;
-    const tsls_slot_tree_t *restrict tree = self->tree;
-    const tsls_slot_value_t *restrict value = self->value;
+    const tsls_slot_tree_t *restrict tree = src->tree;
+    const tsls_slot_value_t *restrict value = src->value;
     size_t size;
     int32_t s, p;
 
-    if (self->snap_size > 0
-        && self->snap_size + (size_t) self->num_slots > self->snap_limit) {
-        ret = spill_snapshots(self);
-        if (ret != 0) {
-            goto out;
-        }
-    }
-    ret = tsls_allele_probabilities_expand_snapshots(self, (size_t) self->num_slots);
+    ret = tsls_allele_probabilities_expand_snapshots(self, (size_t) src->num_slots);
     if (ret != 0) {
         goto out;
     }
     size = self->snap_size;
     self->snap_start[key] = size;
-    for (s = 0; s < self->num_slots; s++) {
+    for (s = 0; s < src->num_slots; s++) {
         if (value[s].node != TSK_NULL) {
             p = tree[s].parent;
             if (p == -1 || value[s].f != value[p].f) {
@@ -5289,16 +5324,45 @@ tsls_allele_probabilities_store_snapshot(tsls_allele_probabilities_t *self, tsk_
         }
     }
     self->snap_end[key] = size;
-    self->snapshot_entries += size - self->snap_size;
+    if (src == self) {
+        self->snapshot_entries += size - self->snap_size;
+    }
     self->snap_size = size;
 out:
     return ret;
 }
 
+static int WARN_UNUSED
+tsls_allele_probabilities_store_snapshot(tsls_allele_probabilities_t *self,
+    const tsk_tree_position_t *tp, tsk_id_t key, bool change)
+{
+    int ret;
+    if (self->snap_size > 0
+        && self->snap_size + (size_t) self->num_slots > self->snap_limit) {
+        ret = spill_snapshots(self);
+        if (ret != 0) {
+            goto out;
+        }
+    }
+    if (self->snap_size == 0 && key < (tsk_id_t) self->index->num_sites) {
+        ret = checkpoint_tree(self, tp, key, change);
+        if (ret != 0) {
+            goto out;
+        }
+    }
+    ret = write_snapshot(self, self, key);
+out:
+    return ret;
+}
+
+static int WARN_UNUSED replay_snapshots(
+    tsls_allele_probabilities_t *self, tsk_id_t last, const double *nf);
+
 /* Set the snap_value of every node in the tree from snapshot key: a node
  * that was not stored has the value of its nearest ancestor that was. */
 static int WARN_UNUSED
-tsls_allele_probabilities_load_snapshot(tsls_allele_probabilities_t *self, tsk_id_t key)
+tsls_allele_probabilities_load_snapshot(
+    tsls_allele_probabilities_t *self, tsk_id_t key, const double *nf)
 {
     const tsls_slot_tree_t *restrict tree = self->tree;
     tsls_slot_value_t *restrict value = self->value;
@@ -5307,13 +5371,9 @@ tsls_allele_probabilities_load_snapshot(tsls_allele_probabilities_t *self, tsk_i
     int32_t s, u, v;
 
     if (self->snap_size == 0 && self->batches != NULL) {
-        size_t n = self->batches->size;
-        if (fsetpos(self->snap_file, &self->batches->position) != 0
-            || fread(self->snap_nodes, sizeof(*self->snap_nodes), n, self->snap_file)
-                   != n
-            || fread(self->snap_values, sizeof(*self->snap_values), n, self->snap_file)
-                   != n) {
-            return TSLS_ERR_SNAPSHOT_IO;
+        int ret = replay_snapshots(self, key, nf);
+        if (ret != 0) {
+            return ret;
         }
         pop_batch(self);
     }
@@ -5490,6 +5550,104 @@ out:
     return ret;
 }
 
+/* Replay only the current batch. Per-site frames and normalisation factors
+ * come from the original pass, so sums never depend on the replay's slot
+ * ordering. The temporary tree walks forward while the main tree is
+ * stationary in the backward pass. */
+static int WARN_UNUSED
+replay_snapshots(tsls_allele_probabilities_t *self, tsk_id_t last, const double *nf)
+{
+    tsls_snapshot_batch_t *batch = self->batches;
+    tsk_tree_position_t tp = batch->tp;
+    tsls_checkpoint_node_t *nodes = self->checkpoint;
+    tsls_allele_probabilities_t tmp;
+    tsls_weight_cursor_t cursor = { 0 };
+    const tsls_index_t *index = self->index;
+    tsk_id_t j, site, u;
+    int32_t s, p;
+    bool change;
+    int ret;
+    double x, weight, prior, a, emission;
+    if (fsetpos(self->snap_file, &batch->position) != 0
+        || fread(nodes, sizeof(*nodes), batch->size, self->snap_file) != batch->size) {
+        return TSLS_ERR_SNAPSHOT_IO;
+    }
+    ret = tsls_allele_probabilities_alloc(&tmp, index, self->model);
+    if (ret != 0) {
+        goto out;
+    }
+    tsls_allele_probabilities_clear_tree(&tmp);
+    if (self->weights != NULL) {
+        ret = weights_init(&cursor, self->weights->schedule, index);
+        if (ret != 0) {
+            goto out;
+        }
+        tmp.weights = &cursor;
+        weights_move(&cursor, batch->row);
+    }
+    for (j = 0; j < (tsk_id_t) batch->size; j++) {
+        s = tsls_allele_probabilities_enter(&tmp, nodes[j].node);
+        tmp.value[s].f = nodes[j].f;
+    }
+    for (j = 0; j < (tsk_id_t) batch->size; j++) {
+        if (nodes[j].parent != TSK_NULL) {
+            p = tmp.slot[nodes[j].parent];
+            tmp.tree[j].parent = p;
+            tmp.tree[p].num_children++;
+        }
+    }
+    for (site = batch->first; site <= last; site++) {
+        while (index->sites_position[site] >= tp.interval.right) {
+            if (!tsk_tree_position_next(&tp)) {
+                ret = TSLS_ERR_GENERIC;
+                goto out;
+            }
+            tmp.num_left = 0;
+            ret = tsls_allele_probabilities_update_tree_forward(&tmp, &tp);
+            if (ret != 0) {
+                goto out;
+            }
+        }
+        if (self->is_break[site]) {
+            ret = write_snapshot(self, &tmp, site);
+            if (ret != 0 || site == last) {
+                goto out;
+            }
+            change = tmp.weights != NULL
+                     && (size_t) cursor.row + 1 < cursor.schedule->num_rows
+                     && site == cursor.schedule->starts[cursor.row + 1];
+            if (change) {
+                allele_weights_move(&tmp, cursor.row + 1);
+            }
+            tsls_allele_probabilities_mark_mutations(&tmp, site);
+            a = 1 - self->recombination_probability[site];
+            for (s = 0; s < tmp.num_slots; s++) {
+                u = tmp.value[s].node;
+                if (u != TSK_NULL) {
+                    weight = node_weight(tmp.weights, u);
+                    prior = change ? cursor.other[u] : weight;
+                    x = a
+                            * (self->pre_P[site]
+                                * (tmp.value[s].f + self->pre_S[site] * prior))
+                        + self->pre_b[site] * weight;
+                    emission = emission_probability(
+                        tsls_allele_probabilities_node_allele(&tmp, s, site),
+                        self->haplotype[site], self->mismatch_probability[site],
+                        (double) index->num_alleles[site]);
+                    tmp.value[s].f = scaled_value(tmp.weights, x * emission / nf[site]);
+                }
+            }
+        }
+        tmp.P = self->frame_P[site];
+        tmp.S = self->frame_S[site];
+    }
+out:
+    free(cursor.current);
+    free(cursor.other);
+    tsls_allele_probabilities_free(&tmp);
+    return ret;
+}
+
 /* The forward pass, which sets the normalisation factor of each site. */
 static int WARN_UNUSED
 tsls_allele_probabilities_forward(tsls_allele_probabilities_t *self, double *nf)
@@ -5610,7 +5768,7 @@ tsls_allele_probabilities_forward(tsls_allele_probabilities_t *self, double *nf)
             self->pre_P[site] = self->P;
             self->pre_S[site] = self->S;
             self->pre_b[site] = b;
-            ret = tsls_allele_probabilities_store_snapshot(self, site);
+            ret = tsls_allele_probabilities_store_snapshot(self, &tp, site, change);
             if (ret != 0) {
                 goto out;
             }
@@ -5652,7 +5810,7 @@ tsls_allele_probabilities_forward(tsls_allele_probabilities_t *self, double *nf)
         nf[site] = total;
     }
     if (!self->is_break[num_sites - 1]) {
-        ret = tsls_allele_probabilities_store_snapshot(self, num_sites);
+        ret = tsls_allele_probabilities_store_snapshot(self, &tp, num_sites, false);
     }
 out:
     tsk_tree_position_free(&tp);
@@ -5878,7 +6036,7 @@ tsls_allele_probabilities_backward(
      * site, unless it is a break */
     rebuild = false;
     if (!self->is_break[num_sites - 1]) {
-        ret = tsls_allele_probabilities_load_snapshot(self, num_sites);
+        ret = tsls_allele_probabilities_load_snapshot(self, num_sites, nf);
         if (ret != 0) {
             goto out;
         }
@@ -5932,7 +6090,7 @@ tsls_allele_probabilities_backward(
                 allele_weights_move(self, w->row - 1);
             }
             next_total = 0;
-            ret = tsls_allele_probabilities_load_snapshot(self, site);
+            ret = tsls_allele_probabilities_load_snapshot(self, site, nf);
             if (ret != 0) {
                 goto out;
             }
