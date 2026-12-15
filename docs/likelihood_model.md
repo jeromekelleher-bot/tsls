@@ -282,7 +282,7 @@ $B$ of suffix weights is $T_j B T_j^T$.
 Write $e_a(u)$ for the haploid emission weight of allele $a$ from node
 $u$. Multiply entry $(u,v)$ by $e_a(u)e_a(v)$ for a homozygote $2a$,
 and by $e_0(u)e_1(v)+e_1(u)e_0(v)$ for a heterozygote. A missing call
-has weight $(1-\\mu_j)^2$. Normalise after each observation. The sum
+has weight $(1-\mu_j)^2$. Normalise after each observation. The sum
 of the logs of the forward normalisation factors is the log likelihood.
 
 To track phase, label the homolog carrying allele 0 at the most recent

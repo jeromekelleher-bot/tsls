@@ -411,3 +411,82 @@ def diploid(A, present, continuous, g, rho, mu, model):
             B, _ = observe(B, j)
             B = T[j] @ B @ T[j].T
     return gp, np.array(same[:0:-1]), c
+
+
+def merge_histories(first, second):
+    """Replace two weighted products by the product of their marginals."""
+    w, p, q = first
+    v, x, y = second
+    if w + v == 0:
+        return first
+    a = w / (w + v)
+    b = v / (w + v)
+    return w + v, a * p + b * x, a * q + b * y
+
+
+def diploid_factors(A, present, continuous, g, rho, mu, model, rank):
+    """The rank-limited algorithm, storing explicit vectors for every site.
+
+    A history is a weight and two donor vectors. Order histories by the
+    phase links from newest to oldest, so adjacent pairs can be merged.
+    """
+    m = len(g)
+    n, _ = model_arguments(present, model)
+    T = [transition_matrix(present, continuous, rho, model, j) for j in range(m)]
+
+    def observe(histories, j, anchored):
+        if g[j] == 1:
+            if anchored:
+                histories = histories + [(w, q, p) for w, p, q in histories]
+            else:
+                histories = [(2 * w, p, q) for w, p, q in histories]
+        a, b = {-1: (-1, -1), 0: (0, 0), 1: (0, 1), 2: (1, 1)}[g[j]]
+        left = emission(A[j], a, mu[j], 2)
+        right = emission(A[j], b, mu[j], 2)
+        updated = []
+        for w, p, q in histories:
+            x, y = p * left, q * right
+            u, v = x.sum(), y.sum()
+            updated.append((w * u * v, x / (u or 1), y / (v or 1)))
+        total = sum(w for w, _, _ in updated)
+        if total == 0:
+            raise ValueError("Impossible genotype sequence")
+        if len(updated) > rank:
+            updated = [
+                merge_histories(x, y) for x, y in zip(updated[::2], updated[1::2])
+            ]
+        return [(w / total, p, q) for w, p, q in updated], total
+
+    f = present[0] / site_num_nodes(n, 0)
+    prefix = [(1, f, f)]
+    forward = []
+    anchored = False
+    c = np.empty(m)
+    for j in range(m):
+        prefix = [(w, p @ T[j], q @ T[j]) for w, p, q in prefix]
+        prefix, c[j] = observe(prefix, j, anchored)
+        forward.append(prefix)
+        anchored |= g[j] == 1
+
+    b = present[-1].astype(float)
+    suffix = [(1, b, b)]
+    anchored = False
+    gp = np.eye(3)[g]
+    same = []
+    for j in reversed(range(m)):
+        if g[j] == -1 or (g[j] == 1 and anchored):
+            # Expand the products here so the native contractions are
+            # checked without depending on their implementation.
+            F = sum(w * np.outer(p, q) for w, p, q in forward[j])
+            B = sum(w * np.outer(p, q) for w, p, q in suffix)
+            joint = F * (B + B.T)
+            if g[j] == 1:
+                same.append(np.sum(F * B) / joint.sum())
+            else:
+                counts = np.add.outer(A[j], A[j])
+                gp[j] = [joint[counts == k].sum() / joint.sum() for k in range(3)]
+        if j > 0:
+            suffix, _ = observe(suffix, j, anchored)
+            suffix = [(w, T[j] @ p, T[j] @ q) for w, p, q in suffix]
+            anchored |= g[j] == 1
+    return gp, np.array(same[::-1]), c

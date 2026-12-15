@@ -74,3 +74,35 @@ def test_likelihoods_sum_to_one(panel):
         )
         total += np.prod(c)
     assert total == pytest.approx(1)
+
+
+@pytest.mark.parametrize("model", reference.MODELS)
+@pytest.mark.parametrize("rank", [2, 4])
+def test_factors(panel, model, rank):
+    ts, states = panel
+    m = ts.num_sites
+    rho = np.linspace(0.01, 0.3, m)
+    mu = np.linspace(0.05, 0.2, m)
+    g = np.full(m, -1)
+    g[1::4] = 2
+    g[np.linspace(0, m - 1, rank.bit_length(), dtype=int)] = 1
+    args = (*states, g, rho, mu, model)
+    exact = reference.diploid(*args)
+    limited = reference.diploid_factors(*args, rank)
+    for a, b in zip(exact, limited):
+        np.testing.assert_allclose(a, b, atol=1e-12)
+    g[::2] = 1
+    gp, same, c = reference.diploid_factors(*args, rank)
+    np.testing.assert_allclose(gp.sum(axis=1), 1)
+    assert np.all((same >= 0) & (same <= 1))
+    assert np.all(c > 0)
+    assert not np.allclose(reference.diploid(*args)[1], same, rtol=1e-10)
+
+
+def test_merge():
+    rng = np.random.default_rng(42)
+    p, q, x, y = rng.dirichlet(np.ones(6), size=4)
+    joint = 0.2 * np.outer(p, q) + 0.3 * np.outer(x, y)
+    w, u, v = reference.merge_histories((0.2, p, q), (0.3, x, y))
+    for axis in (0, 1):
+        np.testing.assert_allclose(joint.sum(axis), w * np.outer(u, v).sum(axis))
