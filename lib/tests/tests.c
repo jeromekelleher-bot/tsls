@@ -3769,6 +3769,50 @@ test_allele_probabilities_precision(void)
 }
 
 static void
+test_diploid(void)
+{
+    const double time[] = { 0, 0, 1 };
+    const edge_spec_t edges[] = { { 0, 4, 2, 0 }, { 0, 4, 2, 1 } };
+    const double positions[] = { 1, 2, 3 };
+    const mutation_spec_t mutations[] = { { 0, 0, "C" }, { 1, 0, "C" }, { 2, 0, "C" } };
+    double rho[] = { 0, 0, 0 }, mu[] = { 0, 0, 0 };
+    tsls_allele_t g[] = { 1, TSLS_MISSING_DATA, 1 };
+    double norm[3], gp[9], same[3];
+    tsk_treeseq_t ts;
+    tsls_index_t index;
+    tsls_diploid_t d;
+    int rank;
+
+    build_ts(&ts, 4, 3, time, 2, edges, 3, positions, 3, mutations);
+    CU_ASSERT_EQUAL_FATAL(tsls_index_init(&index, &ts, NULL, NULL), 0);
+    CU_ASSERT_EQUAL(tsls_diploid_alloc(&d, &index, -1), TSLS_ERR_BAD_PARAM_VALUE);
+    tsls_diploid_free(&d);
+    CU_ASSERT_EQUAL_FATAL(tsls_diploid_alloc(&d, &index, fixture_model), 0);
+    CU_ASSERT_EQUAL(
+        tsls_diploid_run(&d, g, rho, mu, 3, norm, gp, same), TSLS_ERR_BAD_PARAM_VALUE);
+    g[2] = 3;
+    CU_ASSERT_EQUAL(
+        tsls_diploid_run(&d, g, rho, mu, 2, norm, gp, same), TSLS_ERR_BAD_PARAM_VALUE);
+    g[2] = 0;
+    CU_ASSERT_EQUAL(
+        tsls_diploid_run(&d, g, rho, mu, 2, norm, gp, same), TSLS_ERR_MATCH_IMPOSSIBLE);
+    CU_ASSERT_PTR_NULL(d.state.mismatch_probability);
+    g[2] = 1;
+    for (rank = 2; rank <= 4; rank += 2) {
+        CU_ASSERT_EQUAL_FATAL(tsls_diploid_run(&d, g, rho, mu, rank, norm, gp, same), 0);
+        CU_ASSERT_PTR_NULL(d.state.recombination_probability);
+        CU_ASSERT_DOUBLE_EQUAL(norm[0], 4.0 / 9, 1e-14);
+        CU_ASSERT_DOUBLE_EQUAL(norm[1], 1, 1e-14);
+        CU_ASSERT_DOUBLE_EQUAL(norm[2], 1, 1e-14);
+        CU_ASSERT_DOUBLE_EQUAL(same[0], 1, 1e-14);
+        CU_ASSERT_DOUBLE_EQUAL(gp[4], 1, 1e-14);
+    }
+    tsls_diploid_free(&d);
+    tsls_index_free(&index);
+    tsk_treeseq_free(&ts);
+}
+
+static void
 handle_cunit_error(void)
 {
     fprintf(stderr, "CUnit error occured: %d: %s\n", CU_get_error(), CU_get_error_msg());
@@ -3795,6 +3839,7 @@ run_with_model(int model)
     test_breakpoint_ranges();
     test_missing_data();
     test_allele_probabilities();
+    test_diploid();
     test_pruning();
     test_certain_recombination();
     test_small_recombination();
@@ -3843,6 +3888,7 @@ main(int argc, char **argv)
         { "test_matrix_block_too_small", test_matrix_block_too_small },
         { "test_windows", test_windows },
         { "test_missing_data", test_missing_data },
+        { "test_diploid", test_diploid },
         { "test_allele_probabilities", test_allele_probabilities },
         { "test_pruning", test_pruning },
         { "test_statistics", test_statistics },
