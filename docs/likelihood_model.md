@@ -17,8 +17,9 @@ to the same node after a gap in its presence requires a recombination.
 There are three models, which differ in the nodes that a recombination
 chooses among, and in what becomes of a node that leaves the tree. The
 `model` of each algorithm's class ({class}`tsls.Viterbi`,
-{class}`tsls.PathSampler`, {class}`tsls.Forward`, {class}`tsls.Backward` and
-{class}`tsls.AlleleProbabilities`) and of a {class}`tsls.ViterbiManager` chooses one. For $u$ at the previous site
+{class}`tsls.PathSampler`, {class}`tsls.Forward`, {class}`tsls.Backward`,
+{class}`tsls.AlleleProbabilities` and {class}`tsls.Diploid`) and of a
+{class}`tsls.ViterbiManager` chooses one. For $u$ at the previous site
 and $v\in S_j$, the transition weight $T_j(u,v)$ is:
 
 | `model` | $u$ in every tree between the sites | otherwise | start |

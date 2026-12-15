@@ -8,10 +8,10 @@
 
 ## Running an algorithm once
 
-Each of these functions runs an algorithm on one haplotype against a tree
-sequence. It builds the {class}`tsls.Index` of the tree sequence and the
-working memory of the algorithm for the one run, so to run more than one
-haplotype, use the classes below.
+Each function runs an algorithm on one haplotype or diploid genotype
+vector against a tree sequence. It builds the {class}`tsls.Index` and the
+working memory of the algorithm for the one run. For repeated runs use
+the classes below.
 
 ```{eval-rst}
 .. autofunction:: tsls.viterbi
@@ -25,6 +25,8 @@ haplotype, use the classes below.
 .. autofunction:: tsls.backward
 
 .. autofunction:: tsls.allele_probabilities
+
+.. autofunction:: tsls.diploid
 ```
 
 ## Matching
@@ -58,7 +60,34 @@ haplotype, use the classes below.
 .. py:data:: MISSING_DATA
     :value: -1
 
-    The value of missing data in a haplotype.
+    The value of missing data in a haplotype or genotype vector.
+```
+
+## Diploid imputation and phasing (experimental)
+
+Build an index once for a biallelic reference. For a reference with
+states "0" and "1", use explicit allele indices so that counts always
+refer to "1", including at sites where "1" is ancestral.
+
+```python
+index = tsls.Index(ts, alleles=["0", "1"])
+algorithm = tsls.Diploid(index, model="conserving")
+r = tsls.recombination_probabilities(1e-8, ts.sites_position)
+result = algorithm.run(genotypes, r, mismatch=0.01)
+dosage = result.dosage
+```
+
+Here `genotypes` has one entry per site, with -1 for sites to impute.
+Both rates apply independently to each homolog. To check sensitivity
+to the approximation, compare the default rank of four with `rank=2`.
+See {ref}`sec_likelihood_model` for the model and phase history reduction.
+
+```{eval-rst}
+.. autoclass:: tsls.Diploid(index, *, model="all_nodes")
+    :members: run
+
+.. autoclass:: tsls.DiploidResult
+    :members: dosage, log_likelihood
 ```
 
 ## Compressed matrices
