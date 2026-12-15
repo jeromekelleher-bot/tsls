@@ -112,3 +112,47 @@ and for the number of nodes that goes with each model.
 
     An error in the tsls or tskit C library.
 ```
+
+## Joint diploid inference (experimental)
+
+Build an index once with the same allele coding as the target. For a
+binary reference using strings "0" and "1", and an example rate of
+one expected global or local refresh per megabase, use
+
+```python
+index = tsls.Index(ts, alleles=["0", "1"])
+hazard = ts.sites_position * 1e-6
+result = tsls.diploid(index, genotypes, hazard, mismatch=0.01)
+dosage = result.dosage
+```
+
+The two homologs copy independently conditional on the reference.
+An observed heterozygote admits two orientations. The calculation
+retains a mixture of pairs of haploid probability vectors, orienting
+the first homolog to allele zero at the last heterozygote visited in
+each direction. It sums over both label alignments at a hidden site.
+There is no parental label information. A rank of four keeps all
+alternatives through the first three heterozygotes. Later merges
+preserve each marginal but can change the joint prediction. Comparing
+ranks two and four can reveal sensitivity to the approximation.
+
+The hierarchical kernel uses one refresh clock per internal node.
+When it rings, a path inside that subtree redraws uniformly among all
+nodes in the subtree, including its root. The clocks share a rate
+chosen so the mean rate of local donor changes over uniformly sampled
+donors equals the local share of the hazard. A separate global clock
+can reach any active node. At each breakpoint a disappearing lineage
+redraws uniformly on the new tree.
+
+The solver groups donors between observations using edge changes and
+mutations. It retains within-group differences and includes their
+cross-products in posterior calculations. Checkpoint replay avoids
+saving every forward message. Each invocation constructs an event
+schedule and allocates its own workspace.
+
+```{eval-rst}
+.. autofunction:: tsls.diploid
+
+.. autoclass:: tsls.DiploidResult
+   :members:
+```

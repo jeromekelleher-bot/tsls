@@ -1,0 +1,102 @@
+"""Experimental joint phasing and imputation on biallelic reference trees."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass
+class DiploidResult:
+    """Posterior probabilities and a minimum expected switch count phase.
+
+    The columns of genotype_probabilities correspond to zero, one and two
+    copies of allele 1. same_phase gives the probability that consecutive
+    observed heterozygotes carry allele 1 on the same homolog. haplotypes
+    contains two rows of phased observed calls, with missing calls left
+    missing. The first heterozygote fixes the arbitrary homolog labels.
+    log_likelihood is approximate when the mixture has been reduced.
+    """
+
+    genotype_probabilities: np.ndarray
+    same_phase: np.ndarray
+    haplotypes: np.ndarray
+    log_likelihood: float
+
+    @property
+    def dosage(self):
+        """Expected number of copies of allele 1 at each site."""
+        p = self.genotype_probabilities
+        return p[:, 1] + 2 * p[:, 2]
+
+
+def diploid(
+    index,
+    genotypes,
+    cumulative_hazard,
+    mismatch,
+    *,
+    positions=None,
+    model="hierarchy",
+    local_fraction=None,
+    rank=4,
+    block_size=64,
+):
+    """Jointly impute and phase an unphased diploid against a tsls.Index.
+
+    Experimental. Use biallelic sites with genotype counts 0, 1, 2 or -1
+    for missing. All nodes incident to an edge are copying states. Each
+    homolog independently mismatches typed alleles with probability
+    mismatch (strictly between zero and one). Imputed alleles copy directly.
+
+    Supply a cumulative redraw hazard at each site, e.g. genetic distance
+    in Morgans multiplied by 4 Ne / number of reference haplotypes.
+    Alternatively supply strictly increasing map positions and a matching
+    vector of cumulative hazards. Values are interpolated linearly at
+    sites and tree boundaries and held constant beyond the map.
+
+    With model="hierarchy", local_fraction (default 0.5) allocates part
+    of the rate to subtree refreshes scaled to unit mean departure rate.
+    The rest refreshes uniformly. A disappearing donor redraws at the
+    boundary. With model="conserving", redraws are uniform at the next
+    site and local_fraction must be zero. Both start uniformly.
+
+    rank (2 or 4) limits the number of oriented products per direction.
+    The oldest phase distinction is merged by matching both marginals.
+    block_size limits events in a tile (extended to the next site with
+    conserving). It changes memory and time, not the model.
+
+    Returns a DiploidResult. Requires at least one site and a nonempty
+    marginal tree throughout the interval spanning the sites.
+    """
+    y = np.asarray(genotypes)
+    if (
+        y.shape != (index.ts.num_sites,)
+        or y.dtype.kind not in "iu"
+        or not np.isin(y, [-1, 0, 1, 2]).all()
+    ):
+        raise ValueError("Expected one integer genotype (-1, 0, 1 or 2) per site")
+    if model not in ("conserving", "hierarchy"):
+        raise ValueError("Unknown diploid model")
+    if local_fraction is None:
+        local_fraction = 0 if model == "conserving" else 0.5
+    if positions is None:
+        positions = index.ts.sites_position
+    gp, links, logp = index._joint(
+        y.astype(np.int8),
+        np.asarray(positions, dtype=float),
+        np.asarray(cumulative_hazard, dtype=float),
+        mismatch,
+        local_fraction,
+        int(model == "conserving"),
+        block_size,
+        rank,
+    )
+    het = np.flatnonzero(y == 1)
+    same = links[het[:-1]]
+    phased = np.full((2, len(y)), -1, dtype=np.int8)
+    phased[:, y == 0] = 0
+    phased[:, y == 2] = 1
+    if len(het):
+        phased[0, het] = np.cumsum(np.r_[0, same < 0.5]) % 2
+        phased[1, het] = 1 - phased[0, het]
+    return DiploidResult(gp, same, phased, logp)

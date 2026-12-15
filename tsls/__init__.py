@@ -5,6 +5,7 @@ The Li and Stephens HMM on a tree sequence.
 from _tsls import MISSING_DATA, LibraryError, MatchImpossible
 
 from ._version import __version__
+from .diploid import DiploidResult, diploid
 from .matching import (
     AlleleProbabilities,
     Backward,
@@ -40,6 +41,7 @@ __all__ = [
     "AlleleProbabilities",
     "Backward",
     "CompressedMatrix",
+    "DiploidResult",
     "Forward",
     "Index",
     "LibraryError",
@@ -52,6 +54,7 @@ __all__ = [
     "__version__",
     "allele_probabilities",
     "backward",
+    "diploid",
     "forward",
     "mismatch_odds",
     "mismatch_probability",
