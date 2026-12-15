@@ -273,3 +273,37 @@ def test_conserving_haploid_products(panel, rank):
     )
     np.testing.assert_allclose(result.same_phase, same / total, atol=1e-10)
     assert result.log_likelihood == pytest.approx(np.log(total))
+
+
+def test_long_missing_interval():
+    rng = np.random.default_rng(42)
+    ts = changing_forest_ts(rng, 300, 6)
+    algorithm = tsls.Diploid(tsls.Index(ts), model="conserving")
+    g = np.full(ts.num_sites, -1)
+    g[:4] = g[-4:] = 1
+    rho = np.linspace(0, 0.02, len(g))
+    mu = np.full(len(g), 0.01)
+    check_run(algorithm, reference.node_states(ts, ["A", "C"]), g, rho, mu, 4)
+    mu[100] = 1
+    with pytest.raises(tsls.MatchImpossible):
+        algorithm.run(g, rho, mu)
+
+
+def test_back_mutation():
+    tables = tskit.Tree.generate_balanced(4, span=3).tree_sequence.dump_tables()
+    for j in range(3):
+        tables.sites.add_row(j, "A")
+        parent = tables.mutations.add_row(j, 4, "C")
+        tables.mutations.add_row(j, 0, "A", parent=parent)
+        tables.mutations.add_row(j, 2, "C")
+    ts = tables.tree_sequence()
+    alleles = [["C", "A"], ["A", "C"], ["A", "C"]]
+    algorithm = tsls.Diploid(tsls.Index(ts, alleles=alleles))
+    check_run(
+        algorithm,
+        reference.node_states(ts, alleles),
+        np.array([1, -1, 1]),
+        np.full(3, 0.02),
+        np.full(3, 0.01),
+        4,
+    )

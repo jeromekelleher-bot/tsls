@@ -25,6 +25,8 @@
  * - tsls_allele_probabilities_t computes the posterior probability of each
  *   allele at each site. It keeps a value for every node of its tree, and
  *   shares nothing with the others but the index.
+ * - tsls_diploid_t keeps a few pairs of haploid vectors on the active
+ *   nodes and uses the traceback tree in both directions.
  *
  * What an algorithm needs of the tree updates is in the arguments that it
  * passes them (see tsls_state_update_tree).
@@ -5861,28 +5863,30 @@ diploid_transition(
     double n = tsls_model_num_nodes(state->index, state->model, site);
     int i, k, width = 2 * rank;
     tsk_id_t u;
-    double stay;
-
+    /* In the conserving forward pass every live column sums to one. */
     for (i = 0; i < state->num_likelihood_nodes; i++) {
         u = state->likelihood_nodes[i];
         self->entered[u] = false;
-        for (k = 0; k < width; k++) {
-            sum.value[k] += rows[u].value[k];
+        if (!forward || !conserving) {
+            for (k = 0; k < width; k++) {
+                sum.value[k] += rows[u].value[k];
+            }
         }
     }
     diploid_move(self, tp, forward ? site : site - 1,
         forward && conserving ? &left : NULL, width);
     for (k = 0; k < width; k++) {
-        sum.value[k] /= n;
+        sum.value[k] = forward && conserving ? 1 / n : sum.value[k] / n;
         left.value[k] = rho * sum.value[k] + (1 - rho) * left.value[k] / n;
     }
     for (i = 0; i < state->num_likelihood_nodes; i++) {
         u = state->likelihood_nodes[i];
-        for (k = 0; k < width; k++) {
-            stay = self->entered[u] ? 0 : rows[u].value[k];
-            rows[u].value[k] = !forward && conserving && self->entered[u]
-                                   ? sum.value[k]
-                                   : (1 - rho) * stay + left.value[k];
+        if (self->entered[u]) {
+            rows[u] = !forward && conserving ? sum : left;
+        } else {
+            for (k = 0; k < width; k++) {
+                rows[u].value[k] = (1 - rho) * rows[u].value[k] + left.value[k];
+            }
         }
     }
 }
@@ -6056,7 +6060,18 @@ static int
 diploid_forward_site(tsls_diploid_t *self, tsk_tree_position_t *tp,
     tsls_diploid_mixture_t *mix, int rank, tsk_id_t site, tsls_allele_t g, double *norm)
 {
+    double match;
+
     diploid_transition(self, tp, site, mix->rank, true);
+    /* With no loss of mass the missing emission is the entire
+     * normalisation factor, and leaves each donor vector unchanged. */
+    if (g == TSLS_MISSING_DATA && tsls_model_is_conserving(self->state.model)) {
+        match = 1 - self->state.mismatch_probability[site];
+        *norm = match * match;
+        return match > 0 && self->state.num_likelihood_nodes > 0
+                   ? 0
+                   : TSLS_ERR_MATCH_IMPOSSIBLE;
+    }
     diploid_decode(self, site);
     return diploid_observe(
         self, self->forward, mix, rank, g, self->state.mismatch_probability[site], norm);
@@ -6143,10 +6158,16 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
                 goto out;
             }
             if (j > 0) {
-                ret = diploid_observe(self, self->backward, &right, rank, genotypes[j],
-                    mismatch_probability[j], &unused);
-                if (ret != 0) {
-                    goto out;
+                /* A missing observation scales the whole suffix equally.
+                 * The conserving adjoint averages values, so it is safe
+                 * to defer normalisation until the next observation. */
+                if (genotypes[j] != TSLS_MISSING_DATA
+                    || !tsls_model_is_conserving(state->model)) {
+                    ret = diploid_observe(self, self->backward, &right, rank,
+                        genotypes[j], mismatch_probability[j], &unused);
+                    if (ret != 0) {
+                        goto out;
+                    }
                 }
                 diploid_transition(self, &tp, j, right.rank, false);
             }
