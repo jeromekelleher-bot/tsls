@@ -1230,7 +1230,10 @@ static PyTypeObject AlleleProbabilitiesType = {
 static PyObject *
 Diploid_run(Diploid *self, PyObject *args, PyObject *kwds)
 {
-    static char *kwlist[] = { "genotypes", "recombination", "mismatch", "rank", NULL };
+    static char *kwlist[] = { "genotypes", "recombination", "mismatch", "rank",
+        "terminal_inheritance", NULL };
+    PyObject *inheritance = Py_None;
+    PyArrayObject *probability = NULL;
     PyObject *genotypes, *recombination, *mismatch, *ret = NULL;
     PyArrayObject *gp = NULL, *same = NULL, *norm = NULL;
     const tsls_index_t *index;
@@ -1241,14 +1244,21 @@ Diploid_run(Diploid *self, PyObject *args, PyObject *kwds)
     if (Diploid_check_state(self) != 0) {
         goto out;
     }
-    if (!PyArg_ParseTupleAndKeywords(
-            args, kwds, "OOO|i", kwlist, &genotypes, &recombination, &mismatch, &rank)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOO|iO", kwlist, &genotypes,
+            &recombination, &mismatch, &rank, &inheritance)) {
         goto out;
     }
     index = self->index->index;
     if (run_inputs_parse(&inputs, index, genotypes, recombination, mismatch, "genotypes")
         != 0) {
         goto out;
+    }
+    if (inheritance != Py_None) {
+        probability
+            = parse_probability(inheritance, "terminal_inheritance", index->num_sites);
+        if (probability == NULL) {
+            goto out;
+        }
     }
     dims[0] = (npy_intp) index->num_sites;
     dims[1] = 3;
@@ -1259,9 +1269,11 @@ Diploid_run(Diploid *self, PyObject *args, PyObject *kwds)
         goto out;
     }
     Py_BEGIN_ALLOW_THREADS
-    err = tsls_diploid_run(self->diploid, PyArray_DATA(inputs.haplotype),
-        PyArray_DATA(inputs.recombination), PyArray_DATA(inputs.mismatch), rank,
-        PyArray_DATA(norm), PyArray_DATA(gp), PyArray_DATA(same));
+    err = tsls_diploid_run_with_inheritance(self->diploid,
+        PyArray_DATA(inputs.haplotype), PyArray_DATA(inputs.recombination),
+        PyArray_DATA(inputs.mismatch),
+        probability == NULL ? NULL : PyArray_DATA(probability), rank, PyArray_DATA(norm),
+        PyArray_DATA(gp), PyArray_DATA(same));
     Py_END_ALLOW_THREADS
     if (err != 0) {
         handle_library_error(err);
@@ -1269,6 +1281,7 @@ Diploid_run(Diploid *self, PyObject *args, PyObject *kwds)
     }
     ret = Py_BuildValue("OOO", gp, same, norm);
 out:
+    Py_XDECREF(probability);
     run_inputs_free(&inputs);
     Py_XDECREF(gp);
     Py_XDECREF(same);

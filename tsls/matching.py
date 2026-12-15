@@ -943,7 +943,9 @@ class Diploid(_tsls.Diploid):
         self.model = model
         super().__init__(index, model=_model_code(model))
 
-    def run(self, genotypes, recombination, mismatch, *, rank=4):
+    def run(
+        self, genotypes, recombination, mismatch, *, rank=4, terminal_inheritance=None
+    ):
         """
         Return a :class:`tsls.DiploidResult` for one unphased individual.
 
@@ -953,6 +955,12 @@ class Diploid(_tsls.Diploid):
             a scalar or an array with one entry per site.
         :param mismatch: The mismatch probability per homolog, a scalar or
             an array with one entry per site.
+        :param terminal_inheritance: Probability of copying the allele of a
+            sample leaf instead of its parent, independently per homolog and
+            site. A scalar or an array with one entry per site. The default
+            is one. Mixing precedes mismatch at observed sites and also
+            applies to imputed genotype probabilities. Internal nodes and
+            roots copy their own allele.
         :param int rank: Retain at most 2 or 4 phase histories per direction.
             Merging older histories can change posteriors and likelihoods.
         :raises tsls.MatchImpossible: If the genotype sequence has zero weight.
@@ -965,7 +973,13 @@ class Diploid(_tsls.Diploid):
             raise ValueError("Expected one integer genotype (-1, 0, 1 or 2) per site")
         g = g.astype(np.int8, copy=False)
         gp, links, norm = super().run(
-            g, _site_probability(recombination, m), _site_probability(mismatch, m), rank
+            g,
+            _site_probability(recombination, m),
+            _site_probability(mismatch, m),
+            rank,
+            None
+            if terminal_inheritance is None
+            else _site_probability(terminal_inheritance, m),
         )
         het = np.flatnonzero(g == 1)
         same = links[het[:-1]]
@@ -1169,7 +1183,16 @@ def allele_probabilities(ts, h, recombination, mismatch, *, model="all_nodes"):
     return AlleleProbabilities(Index(ts), model=model).run(h, recombination, mismatch)
 
 
-def diploid(ts, genotypes, recombination, mismatch, *, model="all_nodes", rank=4):
+def diploid(
+    ts,
+    genotypes,
+    recombination,
+    mismatch,
+    *,
+    model="all_nodes",
+    rank=4,
+    terminal_inheritance=None,
+):
     """
     Impute and phase an unphased genotype vector against a tree sequence.
 
@@ -1178,7 +1201,11 @@ def diploid(ts, genotypes, recombination, mismatch, *, model="all_nodes", rank=4
     The likelihood model defaults to ``all_nodes``.
     """
     return Diploid(Index(ts), model=model).run(
-        genotypes, recombination, mismatch, rank=rank
+        genotypes,
+        recombination,
+        mismatch,
+        rank=rank,
+        terminal_inheritance=terminal_inheritance,
     )
 
 

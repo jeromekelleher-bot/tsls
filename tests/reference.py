@@ -378,12 +378,17 @@ def diploid(A, present, continuous, g, rho, mu, model):
     T = [transition_matrix(present, continuous, rho, model, j) for j in range(m)]
 
     def observe(matrix, j):
+        # A may contain allele-1 probabilities after integrating over attachment.
+        def weight(allele):
+            if allele == -1:
+                return np.full(N, 1 - mu[j])
+            match = A[j] if allele == 1 else 1 - A[j]
+            return mu[j] + (1 - 2 * mu[j]) * match
+
         if g[j] == 1:
             matrix = matrix + matrix.T
         a, b = (-1, -1) if g[j] == -1 else (g[j] // 2, (g[j] + 1) // 2)
-        matrix = matrix * np.outer(
-            emission(A[j], a, mu[j], 2), emission(A[j], b, mu[j], 2)
-        )
+        matrix = matrix * np.outer(weight(a), weight(b))
         total = matrix.sum()
         if total == 0:
             raise ValueError("Impossible genotype sequence")
@@ -402,8 +407,14 @@ def diploid(A, present, continuous, g, rho, mu, model):
     for j in reversed(range(m)):
         if g[j] == -1:
             joint = F[j] * (B + B.T)
-            counts = np.add.outer(A[j], A[j])
-            gp[j] = [joint[counts == k].sum() / joint.sum() for k in range(3)]
+            one = A[j]
+            zero = 1 - one
+            gp[j] = [
+                zero @ joint @ zero,
+                zero @ joint @ one + one @ joint @ zero,
+                one @ joint @ one,
+            ]
+            gp[j] /= joint.sum()
         if g[j] == 1:
             aligned = np.sum(F[j] * B)
             same.append(aligned / (aligned + np.sum(F[j] * B.T)))

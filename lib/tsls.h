@@ -634,7 +634,10 @@ typedef struct {
     tsls_state_t state;
     tsk_id_t *slot;
     bool *entered;
+    /* Emission classes 0, 1, and optionally terminal changes 0->1 and 1->0. */
     tsls_allele_t *allele;
+    int num_classes;
+    double inheritance;
     tsls_diploid_row_t *forward, *backward;
     size_t block_size, max_donors;
     tsls_diploid_mixture_t *mixtures;
@@ -750,6 +753,13 @@ int tsls_diploid_free(tsls_diploid_t *self);
 int tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     const double *recombination_probability, const double *mismatch_probability,
     int rank, double *normalisation_factor, double *probabilities, double *same_phase);
+
+/* As above, with optional per-site probabilities of inheriting the allele
+ * at a sample leaf instead of its parent's allele. NULL means all ones. */
+int tsls_diploid_run_with_inheritance(tsls_diploid_t *self,
+    const tsls_allele_t *genotypes, const double *recombination_probability,
+    const double *mismatch_probability, const double *terminal_inheritance, int rank,
+    double *normalisation_factor, double *probabilities, double *same_phase);
 
 #define tsls_safe_free(pointer)                                                         \
     do {                                                                                \

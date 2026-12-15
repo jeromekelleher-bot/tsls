@@ -297,6 +297,32 @@ Divide the first by their sum. At a missing site combine both alignments
 and sum by the count of copied alleles, without another emission.
 Observed genotypes keep their given counts.
 
+### Terminal mutation inheritance
+
+A target lineage can join a sample branch above a mutation on that
+branch. Let $s_j$ be the probability of inheriting the sample endpoint
+at site $j$. For a sample leaf $u$ with parent $p$ and binary alleles
+$A_j$, the probability of allele 1 before mismatch is
+
+$$
+q_j(u) = s_j A_j(u) + (1-s_j) A_j(p).
+$$
+
+All other nodes use $q_j(u) = A_j(u)$. This uses the net change across
+the edge, including reversions. The observed allele 1 has weight
+$\mu_j + (1-2\mu_j)q_j(u)$, with the complementary weight for allele 0.
+At missing sites the genotype distribution conditional on two donors
+is the sum of two independent Bernoulli draws with probabilities
+$q_j(u)$ and $q_j(v)$.
+
+Pass `terminal_inheritance` as a scalar or one value per site. The
+default $s_j=1$ restores ordinary copying. All terminal changes at a
+site share this parameter. Marginalisation is independent across sites
+and homologs, so this does not model a common attachment time across
+linked mutations. The solver uses no branch lengths for this calculation.
+The transition, donor weights and number of phase histories are unchanged.
+
+
 ### Limiting the number of phase histories
 
 Each oriented history contributes a product $w p q^T$ of two normalised

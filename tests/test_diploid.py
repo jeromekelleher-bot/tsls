@@ -307,3 +307,61 @@ def test_back_mutation():
         np.full(3, 0.01),
         4,
     )
+
+
+class TestTerminalInheritance:
+    @pytest.mark.parametrize("model", reference.MODELS)
+    @pytest.mark.parametrize("alleles", [["0", "1"], ["1", "0"]])
+    def test_dense(self, panel, model, alleles):
+        ts, _ = panel
+        states = reference.node_states(ts, alleles)
+        a, present, continuous = states
+        q = a.astype(float)
+        g = np.full(ts.num_sites, -1)
+        g[1::4] = 0
+        g[3::6] = 2
+        g[[0, 7, ts.num_sites - 1]] = 1
+        rho = np.linspace(0, 0.1, ts.num_sites)
+        mu = np.linspace(0.01, 0.08, ts.num_sites)
+        probability = np.linspace(0, 1, ts.num_sites)
+        for tree in ts.trees():
+            for site in tree.sites():
+                j = site.id
+                for u in tree.samples():
+                    p = tree.parent(u)
+                    if p != -1 and tree.is_leaf(u):
+                        q[j, u] = (
+                            probability[j] * a[j, u] + (1 - probability[j]) * a[j, p]
+                        )
+        expected = reference.diploid(q, present, continuous, g, rho, mu, model)
+        engine = tsls.Diploid(tsls.Index(ts, alleles=alleles), model=model)
+        actual = engine.run(g, rho, mu, terminal_inheritance=probability)
+        np.testing.assert_allclose(
+            actual.genotype_probabilities, expected[0], atol=1e-12
+        )
+        np.testing.assert_allclose(actual.same_phase, expected[1], atol=1e-12)
+        np.testing.assert_allclose(actual.normalisation_factor, expected[2], atol=1e-12)
+        check_run(engine, states, g, rho, mu, 4)
+
+    def test_endpoint_changes(self):
+        tables = tskit.Tree.generate_balanced(2, span=3).tree_sequence.dump_tables()
+        for j in range(3):
+            tables.sites.add_row(j, "A")
+            m = tables.mutations.add_row(j, 0, "C")
+            if j > 0:
+                tables.mutations.add_row(j, 0, "A", parent=m)
+            if j == 2:
+                tables.mutations.add_row(j, 0, "C", parent=m + 1)
+        ts = tables.tree_sequence()
+        for p in (0.0, 0.3, 1.0):
+            r = tsls.diploid(ts, [-1] * 3, 0, 0.01, terminal_inheritance=p)
+            np.testing.assert_allclose(r.dosage, [2 * p / 3, 0, 2 * p / 3])
+            assert r.genotype_probabilities[0, 2] == pytest.approx((p / 3) ** 2)
+
+    @pytest.mark.parametrize("bad", [-0.01, 1.1, np.inf, np.nan, [0.2]])
+    def test_invalid(self, panel, bad):
+        ts, _ = panel
+        with pytest.raises(ValueError):
+            tsls.diploid(
+                ts, np.zeros(ts.num_sites, int), 0, 0.1, terminal_inheritance=bad
+            )
