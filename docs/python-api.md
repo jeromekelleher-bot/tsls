@@ -131,10 +131,27 @@ An observed heterozygote admits two orientations. The calculation
 retains a mixture of pairs of haploid probability vectors, orienting
 the first homolog to allele zero at the last heterozygote visited in
 each direction. It sums over both label alignments at a hidden site.
-There is no parental label information. A rank of four keeps all
+There is no parental label information. The default fixed rank of four keeps all
 alternatives through the first three heterozygotes. Later merges
 preserve each marginal but can change the joint prediction. Comparing
 ranks two and four can reveal sensitivity to the approximation.
+
+For adaptive merging set `merge_tolerance=0.001`, for example. At each
+subsequent heterozygote the solver greedily merges the least costly pair
+of oriented products. The cost is the L1 change in their joint donor
+distribution. It equals the product of the two marginal L1 distances
+times the product of the two weights divided by their sum. The solver
+stops when another merge would exceed the local budget, subject to the
+hard rank cap. This local budget gives no guarantee on smoothed errors.
+The default `None` uses the oldest phase distinction. A tolerance of zero
+still permits zero-cost merges and uses the greedy rule at the cap.
+
+`result.reductions` records the retained rank, sum of local costs and
+number of forced merges for each typed heterozygote and direction.
+Zero rows indicate no reduction step, including the first anchor seen
+in either direction and the unused reverse update at site zero.
+The kernel still allocates vectors for the full rank cap. Reducing the
+number of live components can therefore cost extra time.
 
 The hierarchical kernel uses one refresh clock per internal node.
 When it rings, a path inside that subtree redraws uniformly among all
@@ -150,8 +167,8 @@ cross-products in posterior calculations. Checkpoint replay avoids
 saving every forward message. Pass a matrix with one target per row to
 share the event schedule across the batch. The return value is then a
 list of results in input order. Each target has independent solver state.
-Each invocation constructs an event
-schedule and allocates its own workspace.
+The solver processes rows serially and stores the outputs of the entire
+batch. Use smaller batches to limit memory on long chromosomes.
 
 ```{eval-rst}
 .. autofunction:: tsls.diploid

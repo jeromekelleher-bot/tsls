@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <climits>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <vector>
@@ -24,6 +25,8 @@ struct Events {
     Ids site, offset, child, parent, mutation;
     const tsk_size_t *moff;
     const int8_t *state, *ancestral, *query;
+    double tolerance;
+    double *stats;
     Vec x;
     Events(const tsls_index_t &idx, const double *bp, const double *hazard,
         size_t length, double error, double local, bool conserving, int tile)
@@ -560,6 +563,109 @@ template <int Rank> struct Solver {
     {
         return s < 0 ? -1 : z.query[s];
     }
+    std::vector<std::array<double, 2>> factors;
+    // Optional greedy pair reductions at an anchor. Work on 2K oriented
+    // products, each factor normalized over the active marginal donors.
+    double
+    reduce(Array &v, Mix &mix, int s)
+    {
+        int r = mix.rank, m = 2 * r;
+        factors.resize(active.size() * m);
+        double w[LANES] = {}, total = 0;
+        for (int i = 0; i < m; i++) {
+            double norm[2] = {};
+            for (size_t t = 0; t < active.size(); t++) {
+                int u = active[t];
+                for (int h = 0; h < 2; h++) {
+                    double p = v[u][2 * (i % r) + (h ^ (i / r))]
+                               * (allele[u] == h ? 1 - z.mu : z.mu);
+                    factors[i * active.size() + t][h] = p;
+                    norm[h] += p;
+                }
+            }
+            w[i] = mix.w[i % r] * norm[0] * norm[1];
+            total += w[i];
+            if (!(norm[0] > 0 && norm[1] > 0))
+                throw std::runtime_error("zero factor");
+            for (size_t t = 0; t < active.size(); t++)
+                for (int h = 0; h < 2; h++)
+                    factors[i * active.size() + t][h] /= norm[h];
+        }
+        if (!(total > 0))
+            throw std::runtime_error("zero likelihood");
+        for (int i = 0; i < m; i++)
+            w[i] /= total;
+        // A merge changes only one product. Cache all other pair costs
+        // and move indices rather than copying the last pair of vectors.
+        int slot[LANES];
+        std::iota(slot, slot + m, 0);
+        auto row = [&](int i) { return factors.data() + slot[i] * active.size(); };
+        double costs[LANES][LANES];
+        auto update = [&](int i, int j) {
+            double d[2] = {};
+            for (size_t t = 0; t < active.size(); t++)
+                for (int h = 0; h < 2; h++)
+                    d[h] += std::abs(row(i)[t][h] - row(j)[t][h]);
+            // Replacing two products by their weight-averaged marginals
+            // incurs an L1 error that factorizes into two distances.
+            double sum = w[i] + w[j];
+            double cost = sum > 0 ? w[i] * w[j] / sum * d[0] * d[1] : 0.;
+            costs[slot[i]][slot[j]] = costs[slot[j]][slot[i]] = cost;
+        };
+        for (int i = 0; i < m; i++)
+            for (int j = i + 1; j < m; j++)
+                update(i, j);
+        double spent = 0;
+        int forced = 0;
+        while (m > 1) {
+            double best = std::numeric_limits<double>::infinity();
+            int a = 0, b = 1;
+            for (int i = 0; i < m; i++)
+                for (int j = i + 1; j < m; j++) {
+                    double cost = costs[slot[i]][slot[j]];
+                    if (cost < best) {
+                        best = cost;
+                        a = i;
+                        b = j;
+                    }
+                }
+            if (spent + best > z.tolerance) {
+                if (m <= K)
+                    break;
+                forced++;
+            }
+            spent += best;
+            double sum = w[a] + w[b];
+            if (sum > 0)
+                for (size_t t = 0; t < active.size(); t++)
+                    for (int h = 0; h < 2; h++)
+                        row(a)[t][h] = (row(a)[t][h] * w[a] + row(b)[t][h] * w[b]) / sum;
+            w[a] = sum;
+            w[b] = w[m - 1];
+            slot[b] = slot[m - 1];
+            m--;
+            if (m <= K && spent > z.tolerance)
+                break;
+            for (int i = 0; i < m; i++)
+                if (i != a)
+                    update(i, a);
+        }
+        mix.rank = m;
+        for (int i = 0; i < m; i++)
+            mix.w[i] = w[i];
+        for (size_t t = 0; t < active.size(); t++) {
+            V value = {};
+            for (int i = 0; i < m; i++)
+                for (int h = 0; h < 2; h++)
+                    value[2 * i + h] = row(i)[t][h];
+            v[active[t]] = value;
+        }
+        size_t offset = 6 * size_t(s) + (&mix == &right ? 3 : 0);
+        z.stats[offset] = m;
+        z.stats[offset + 1] = spent;
+        z.stats[offset + 2] = forced;
+        return total;
+    }
     // Observe and orient at the latest heterozygote. When full, forget
     // the oldest phase bit by averaging the two conditional marginals.
     double
@@ -569,6 +675,8 @@ template <int Rank> struct Solver {
         if (y < 0)
             return 1;
         decode(s);
+        if (z.stats && y == 1 && mix.anchored)
+            return reduce(v, mix, s);
         int r = mix.rank, branches = y == 1 && mix.anchored ? 2 : 1;
         int m = r * branches, group_size = m > K ? 2 : 1;
         V mass[2] = {};
@@ -852,12 +960,15 @@ template <int Rank> struct Solver {
 extern "C" int
 tsls_joint(const tsls_index_t *index, const int8_t *calls, const double *bp,
     const double *hazard, size_t length, double error, double local, int conserving,
-    int tile, int rank, size_t targets, double *gp, double *link, double *logp)
+    int tile, int rank, size_t targets, double tolerance, double *stats, double *gp,
+    double *link, double *logp)
 {
     try {
         Events events(*index, bp, hazard, length, error, local, conserving, tile);
+        events.tolerance = tolerance;
         size_t sites = index->num_sites;
         for (size_t i = 0; i < targets; i++) {
+            events.stats = stats ? stats + 6 * i * sites : nullptr;
             events.query = calls + i * sites;
             for (size_t j = 0; j < sites; j++)
                 if (events.query[j] < -1 || events.query[j] > 2)

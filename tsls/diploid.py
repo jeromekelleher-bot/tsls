@@ -15,12 +15,18 @@ class DiploidResult:
     contains two rows of phased observed calls, with missing calls left
     missing. The first heterozygote fixes the arbitrary homolog labels.
     log_likelihood is approximate when the mixture has been reduced.
+    With adaptive merging, reductions has shape (heterozygotes, 2, 3).
+    Each forward and reverse row gives retained rank, cumulative local L1
+    merge cost and number of over-budget merges. A zero row means no reduction
+    step was needed, e.g. at the first anchor in that direction.
+    With fixed ranks reductions is None.
     """
 
     genotype_probabilities: np.ndarray
     same_phase: np.ndarray
     haplotypes: np.ndarray
     log_likelihood: float
+    reductions: np.ndarray | None = None
 
     @property
     def dosage(self):
@@ -40,6 +46,7 @@ def diploid(
     local_fraction=None,
     rank=4,
     block_size=64,
+    merge_tolerance=None,
 ):
     """Jointly impute and phase an unphased diploid against a tsls.Index.
 
@@ -61,7 +68,10 @@ def diploid(
     site and local_fraction must be zero. Both start uniformly.
 
     rank (2 or 4) limits the number of oriented products per direction.
-    The oldest phase distinction is merged by matching both marginals.
+    By default the oldest phase distinction is merged by matching both
+    marginals. A finite, nonnegative merge_tolerance selects greedy merging
+    with this local L1 budget per heterozygote and direction. The rank cap
+    takes priority. The budget does not bound smoothed posterior error.
     block_size limits events in a tile (extended to the next site with
     conserving). It changes memory and time, not the model.
 
@@ -88,7 +98,11 @@ def diploid(
         local_fraction = 0 if model == "conserving" else 0.5
     if positions is None:
         positions = index.ts.sites_position
-    gp, links, logp = index._joint(
+    if merge_tolerance is not None:
+        merge_tolerance = float(merge_tolerance)
+        if not np.isfinite(merge_tolerance) or merge_tolerance < 0:
+            raise ValueError("Expected a finite nonnegative merge tolerance")
+    gp, links, logp, stats = index._joint(
         y.astype(np.int8),
         np.asarray(positions, dtype=float),
         np.asarray(cumulative_hazard, dtype=float),
@@ -97,15 +111,18 @@ def diploid(
         int(model == "conserving"),
         block_size,
         rank,
+        -1.0 if merge_tolerance is None else merge_tolerance,
     )
     results = [
-        _decode(row, p, q, float(z))
-        for row, p, q, z in zip(y, gp, links, logp, strict=True)
+        _decode(
+            row, gp[i], links[i], float(logp[i]), None if stats is None else stats[i]
+        )
+        for i, row in enumerate(y)
     ]
     return results[0] if single else results
 
 
-def _decode(y, gp, links, logp):
+def _decode(y, gp, links, logp, stats):
     het = np.flatnonzero(y == 1)
     same = links[het[:-1]]
     phased = np.full((2, len(y)), -1, dtype=np.int8)
@@ -114,4 +131,7 @@ def _decode(y, gp, links, logp):
     if len(het):
         phased[0, het] = np.cumsum(np.r_[0, same < 0.5]) % 2
         phased[1, het] = 1 - phased[0, het]
-    return DiploidResult(gp, same, phased, logp)
+    reductions = None
+    if stats is not None:
+        reductions = stats[het].reshape(len(het), 2, 3)
+    return DiploidResult(gp, same, phased, logp, reductions)

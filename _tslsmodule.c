@@ -271,8 +271,8 @@ static PyGetSetDef Index_getsetters[] = {
 
 /* C++ solver borrows the immutable index during the call. */
 extern int tsls_joint(const tsls_index_t *, const int8_t *, const double *,
-    const double *, size_t, double, double, int, int, int, size_t, double *, double *,
-    double *);
+    const double *, size_t, double, double, int, int, int, size_t, double, double *,
+    double *, double *, double *);
 
 static PyObject *
 Index_joint(Index *self, PyObject *args)
@@ -280,13 +280,14 @@ Index_joint(Index *self, PyObject *args)
     PyObject *calls, *positions, *map;
     PyArrayObject *y = NULL, *bp = NULL, *x = NULL, *gp = NULL, *links = NULL;
     PyObject *ret = NULL;
-    double mismatch, local;
+    double mismatch, local, tolerance;
+    PyArrayObject *stats = NULL;
     PyArrayObject *logp = NULL;
     int discrete, tile, rank, err;
     npy_intp dims[3];
     if (Index_check_state(self) != 0
-        || !PyArg_ParseTuple(args, "OOOddiii", &calls, &positions, &map, &mismatch,
-            &local, &discrete, &tile, &rank)) {
+        || !PyArg_ParseTuple(args, "OOOddiiid", &calls, &positions, &map, &mismatch,
+            &local, &discrete, &tile, &rank, &tolerance)) {
         goto out;
     }
     dims[1] = (npy_intp) self->index->num_sites;
@@ -316,10 +317,17 @@ Index_joint(Index *self, PyObject *args)
     links = (PyArrayObject *) PyArray_ZEROS(2, dims, NPY_DOUBLE, 0);
     if (links == NULL)
         goto out;
+    if (tolerance >= 0) {
+        dims[2] = 6;
+        stats = (PyArrayObject *) PyArray_ZEROS(3, dims, NPY_DOUBLE, 0);
+        if (stats == NULL)
+            goto out;
+    }
     Py_BEGIN_ALLOW_THREADS
     err = tsls_joint(self->index, PyArray_DATA(y), PyArray_DATA(bp), PyArray_DATA(x),
         (size_t) PyArray_DIM(x, 0), mismatch, local, discrete, tile, rank,
-        (size_t) dims[0], PyArray_DATA(gp), PyArray_DATA(links), PyArray_DATA(logp));
+        (size_t) dims[0], tolerance, stats ? PyArray_DATA(stats) : NULL,
+        PyArray_DATA(gp), PyArray_DATA(links), PyArray_DATA(logp));
     Py_END_ALLOW_THREADS
     if (err == TSLS_ERR_BAD_PARAM_VALUE) {
         PyErr_SetString(PyExc_ValueError,
@@ -327,9 +335,11 @@ Index_joint(Index *self, PyObject *args)
     } else if (err != 0) {
         handle_library_error(err);
     } else {
-        ret = Py_BuildValue("OOO", gp, links, logp);
+        ret = Py_BuildValue(
+            "OOOO", gp, links, logp, stats ? (PyObject *) stats : Py_None);
     }
 out:
+    Py_XDECREF(stats);
     Py_XDECREF(logp);
     Py_XDECREF(y);
     Py_XDECREF(bp);

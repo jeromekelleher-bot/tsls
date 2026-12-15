@@ -184,3 +184,44 @@ class TestDiploid:
         for bad in (calls[:0], calls[:, :-1], calls[..., None]):
             with pytest.raises(ValueError):
                 tsls.diploid(index, bad, x, 0.01)
+
+    @pytest.mark.parametrize("model", ["conserving", "hierarchy"])
+    @pytest.mark.parametrize("rank", [2, 4])
+    def test_adaptive(self, index, rank, model):
+        x = index.ts.sites_position * 0.002
+        y = np.full(len(x), -1)
+        het = np.arange(2, len(x), 5)
+        y[het] = 1
+        y[3::5] = 0
+        args = dict(model=model, rank=rank, merge_tolerance=0.001)
+        a = tsls.diploid(index, y, x, 0.02, block_size=1, **args)
+        b, empty = tsls.diploid(index, [y, y * 0], x, 0.02, block_size=109, **args)
+        assert empty.reductions.shape == (0, 2, 3)
+        assert a.reductions.shape == (len(het), 2, 3)
+        np.testing.assert_allclose(a.reductions, b.reductions, atol=1e-10)
+        np.testing.assert_allclose(a.same_phase, b.same_phase, atol=1e-10)
+        np.testing.assert_allclose(
+            a.genotype_probabilities, b.genotype_probabilities, atol=1e-10
+        )
+        assert a.log_likelihood == pytest.approx(b.log_likelihood)
+        records = np.concatenate([a.reductions[1:, 0], a.reductions[:-1, 1]])
+        assert np.all((records[:, 0] >= 1) & (records[:, 0] <= rank))
+        assert np.all((records[:, 1] > 0.001) == (records[:, 2] > 0))
+        assert records[:, 2].sum() > 0
+
+    def test_adaptive_limits(self, index):
+        x = index.ts.sites_position * 0.002
+        y = np.full(len(x), -1)
+        y[[0, 7, -1]] = 1
+        fixed = tsls.diploid(index, y, x, 0.02)
+        assert fixed.reductions is None
+        unmerged = tsls.diploid(index, y, x, 0.02, merge_tolerance=0)
+        np.testing.assert_allclose(fixed.same_phase, unmerged.same_phase)
+        np.testing.assert_allclose(
+            fixed.genotype_probabilities, unmerged.genotype_probabilities, atol=1e-12
+        )
+        merged = tsls.diploid(index, y, x, 0.02, merge_tolerance=10)
+        assert merged.reductions[:, :, 0].max() == 1
+        for bad in (-1, np.inf, np.nan):
+            with pytest.raises(ValueError):
+                tsls.diploid(index, y, x, 0.02, merge_tolerance=bad)
