@@ -269,3 +269,41 @@ this at each site even if traceback uses few of the sampled predecessors.
 On a star tree the scan can visit a number of children proportional to the
 number of leaves at each site. Large polytomies can therefore make a draw
 substantially more expensive than computing the forward matrix.
+
+## Diploid copying
+
+For a biallelic site let $g_j$ count copies of allele 1 in an unphased
+genotype. The hidden state is an ordered pair of nodes. Each homolog
+starts and moves independently according to the same model above.
+Thus a matrix $F$ of pair weights becomes $T_j^T F T_j$ on entering
+site $j$, including the first site. The reverse operation on a matrix
+$B$ of suffix weights is $T_j B T_j^T$.
+
+Write $e_a(u)$ for the haploid emission weight of allele $a$ from node
+$u$. Multiply entry $(u,v)$ by $e_a(u)e_a(v)$ for a homozygote $2a$,
+and by $e_0(u)e_1(v)+e_1(u)e_0(v)$ for a heterozygote. A missing call
+has weight $(1-\\mu_j)^2$. Normalise after each observation. The sum
+of the logs of the forward normalisation factors is the log likelihood.
+
+To track phase, label the homolog carrying allele 0 at the most recent
+heterozygote in the direction of the pass first. At a heterozygote add
+the incoming matrix to its transpose before applying $e_0(u)e_1(v)$.
+This includes both possible labellings, even at the first heterozygote.
+At a cut just after a heterozygote, the entrywise products of prefix
+and suffix matrices sum to the weight for the same phase at the next
+heterozygote. Transposing the suffix gives the opposite phase weight.
+Divide the first by their sum. At a missing site combine both alignments
+and sum by the count of copied alleles, without another emission.
+Observed genotypes keep their given counts.
+
+### Limiting the number of phase histories
+
+Each oriented history contributes a product $w p q^T$ of two normalised
+haploid vectors. The first heterozygote fixes the labels and each later
+one doubles the number of products. At a cap of two or four products,
+merge histories differing only at the oldest retained phase distinction.
+Replace the two products by one with their combined weight and the
+weighted mean of each homolog's vector. This preserves both donor
+marginals but can change their dependence. Both passes use this rule.
+The likelihood and posteriors can therefore be approximate. With rank
+four the calculation is exact through three heterozygotes in a pass.

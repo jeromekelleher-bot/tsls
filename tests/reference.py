@@ -338,3 +338,76 @@ def breakpoint_range(
     while hi + 1 < last and abs(log_likelihood(hi + 1) - value) < 1e-9:
         hi += 1
     return lo, hi
+
+
+def transition_matrix(present, continuous, rho, model, j):
+    """
+    Return the matrix T of the specified model at site j: T[u, v] is the
+    probability of copying node v at site j given node u at site j - 1.
+    A recombination chooses among n nodes, either all the nodes or those in
+    the tree at site j. A node that is in every tree from site j - 1 to
+    site j recombines with probability rho, and otherwise stays. In the
+    conserving model the other nodes of site j - 1 recombine, and in the
+    other two they recombine with probability rho and are lost otherwise.
+    The first site has no site before it: its nodes take the place of the
+    nodes of the site before, and continuous[0] is present[0].
+    """
+    N = present.shape[1]
+    n = N if model == "all_nodes" else np.sum(present[j])
+    before = present[max(j - 1, 0)]
+    T = np.zeros((N, N))
+    for u in np.flatnonzero(before):
+        for v in np.flatnonzero(present[j]):
+            if continuous[j, u]:
+                T[u, v] = rho[j] / n + (1 - rho[j]) * (u == v)
+            elif model == "conserving":
+                T[u, v] = 1 / n
+            else:
+                T[u, v] = rho[j] / n
+    return T
+
+
+def diploid(A, present, continuous, g, rho, mu, model):
+    """Dense donor-pair smoother. F includes the current emission, B excludes it.
+
+    Orient each matrix at the nearest heterozygote on its side of the cut.
+    A symmetric matrix before the first heterozygote needs no orientation.
+    """
+    m, N = A.shape
+    n, _ = model_arguments(present, model)
+    T = [transition_matrix(present, continuous, rho, model, j) for j in range(m)]
+
+    def observe(matrix, j):
+        if g[j] == 1:
+            matrix = matrix + matrix.T
+        a, b = (-1, -1) if g[j] == -1 else (g[j] // 2, (g[j] + 1) // 2)
+        matrix = matrix * np.outer(
+            emission(A[j], a, mu[j], 2), emission(A[j], b, mu[j], 2)
+        )
+        total = matrix.sum()
+        if total == 0:
+            raise ValueError("Impossible genotype sequence")
+        return matrix / total, total
+
+    f = present[0] / site_num_nodes(n, 0)
+    F = np.empty((m, N, N))
+    c = np.empty(m)
+    matrix = np.outer(f, f)
+    for j in range(m):
+        matrix, c[j] = observe(T[j].T @ matrix @ T[j], j)
+        F[j] = matrix
+    B = np.outer(present[-1], present[-1]).astype(float)
+    gp = np.eye(3)[g]
+    same = []
+    for j in reversed(range(m)):
+        if g[j] == -1:
+            joint = F[j] * (B + B.T)
+            counts = np.add.outer(A[j], A[j])
+            gp[j] = [joint[counts == k].sum() / joint.sum() for k in range(3)]
+        if g[j] == 1:
+            aligned = np.sum(F[j] * B)
+            same.append(aligned / (aligned + np.sum(F[j] * B.T)))
+        if j > 0:
+            B, _ = observe(B, j)
+            B = T[j] @ B @ T[j].T
+    return gp, np.array(same[:0:-1]), c

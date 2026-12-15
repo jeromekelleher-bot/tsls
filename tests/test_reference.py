@@ -22,33 +22,6 @@ MODEL_EXAMPLES = dict(
 RATES = [(0.05, 0.02), (0.3, 0.1), (1e-4, 1e-3)]
 
 
-def transition_matrix(present, continuous, rho, model, j):
-    """
-    Return the matrix T of the specified model at site j: T[u, v] is the
-    probability of copying node v at site j given node u at site j - 1.
-    A recombination chooses among n nodes, either all the nodes or those in
-    the tree at site j. A node that is in every tree from site j - 1 to
-    site j recombines with probability rho, and otherwise stays. In the
-    conserving model the other nodes of site j - 1 recombine, and in the
-    other two they recombine with probability rho and are lost otherwise.
-    The first site has no site before it: its nodes take the place of the
-    nodes of the site before, and continuous[0] is present[0].
-    """
-    N = present.shape[1]
-    n = N if model == "all_nodes" else np.sum(present[j])
-    before = present[max(j - 1, 0)]
-    T = np.zeros((N, N))
-    for u in np.flatnonzero(before):
-        for v in np.flatnonzero(present[j]):
-            if continuous[j, u]:
-                T[u, v] = rho[j] / n + (1 - rho[j]) * (u == v)
-            elif model == "conserving":
-                T[u, v] = 1 / n
-            else:
-                T[u, v] = rho[j] / n
-    return T
-
-
 def emissions(A, h, mu):
     """
     Return the (num_sites, num_nodes) array of the probability that each
@@ -71,7 +44,10 @@ def model_example(name, model, rho, mu):
     rho_a = np.full(m, rho)
     mu_a = np.full(m, mu)
     n, forced = reference.model_arguments(present, model)
-    T = [transition_matrix(present, continuous, rho_a, model, j) for j in range(m)]
+    T = [
+        reference.transition_matrix(present, continuous, rho_a, model, j)
+        for j in range(m)
+    ]
     return ts, (A, present, continuous), (rho_a, mu_a, A_NUM, n), forced, T
 
 
