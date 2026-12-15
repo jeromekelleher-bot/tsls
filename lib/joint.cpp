@@ -25,12 +25,11 @@ struct Events {
     const tsk_size_t *moff;
     const int8_t *state, *ancestral, *query;
     Vec x;
-    Events(const tsls_index_t &idx, const int8_t *calls, const double *bp,
-        const double *hazard, size_t length, double error, double local, bool conserving,
-        int tile)
+    Events(const tsls_index_t &idx, const double *bp, const double *hazard,
+        size_t length, double error, double local, bool conserving, int tile)
         : block(tile), g(1 - local), l(local), mu(error), discrete(conserving),
           moff(idx.site_mutations_offset), state(idx.mutation_derived_state),
-          ancestral(idx.ancestral_state), query(calls)
+          ancestral(idx.ancestral_state)
     {
         const auto &tables = *idx.tree_sequence->tables;
         const auto &edges = tables.edges;
@@ -94,8 +93,7 @@ struct Events {
                          * ((pos - bp[h]) / (bp[h + 1] - bp[h]));
             x.push_back(value);
             if (idx.sites_position[s] == pos) {
-                if (idx.num_alleles[s] != 2 || calls[s] < -1 || calls[s] > 2
-                    || !idx.num_tree_nodes[s])
+                if (idx.num_alleles[s] != 2 || !idx.num_tree_nodes[s])
                     throw std::invalid_argument(
                         "Expected biallelic sites with donors and diploid calls");
                 site.push_back(int(s++));
@@ -382,38 +380,32 @@ template <int Rank> struct Solver {
             v[u] = x[group[u]] + shift + a * residual[u];
         }
     }
-    int
-    sizes()
-    {
-        int total = 0;
-        for (size_t i = 0; i < core.size(); i++) {
-            int u = core[i];
-            top[i] = par[u] < 0 ? -1 : group[par[u]];
-            size[i] = live(u) ? width[i] : 0;
-            total += size[i];
-        }
-        for (size_t i = 0; i < core.size(); i++)
-            if (top[i] >= 0)
-                size[top[i]] += size[i];
-        return total;
-    }
     void
     interval(Array &x, double d, bool accumulate)
     {
         if (d == 0)
             return;
-        int total = sizes();
+        int total = 0;
         V mass = {};
         double trace = fixed_trace;
         for (size_t i = 0; i < core.size(); i++) {
+            int u = core[i];
+            top[i] = par[u] < 0 ? -1 : group[par[u]];
+            size[i] = live(u) ? width[i] : 0;
+            total += size[i];
             pool[i] = x[i] * double(width[i]);
             mass += pool[i];
+        }
+        // Children precede their parents, so each subtree is complete
+        // when we visit it. Accumulate sizes and masses together.
+        for (size_t i = 0; i < core.size(); i++) {
             if (size[i])
                 trace += size[i] - 1;
-        }
-        for (size_t i = 0; i < core.size(); i++)
-            if (top[i] >= 0)
+            if (top[i] >= 0) {
+                size[top[i]] += size[i];
                 pool[top[i]] += pool[i];
+            }
+        }
         double h = trace ? z.l * d * total / trace : 0;
         if (accumulate)
             inside += h;
@@ -446,7 +438,12 @@ template <int Rank> struct Solver {
             return;
         if (right)
             edges(k, true);
-        int total = sizes();
+        // Only membership matters for a uniform boundary redraw.
+        int total = 0;
+        for (size_t i = 0; i < core.size(); i++) {
+            size[i] = live(core[i]) ? width[i] : 0;
+            total += size[i];
+        }
         if (!total)
             throw std::invalid_argument("Empty marginal tree");
         V shift = {};
@@ -855,20 +852,29 @@ template <int Rank> struct Solver {
 extern "C" int
 tsls_joint(const tsls_index_t *index, const int8_t *calls, const double *bp,
     const double *hazard, size_t length, double error, double local, int conserving,
-    int tile, int rank, double *gp, double *link, double *logp)
+    int tile, int rank, size_t targets, double *gp, double *link, double *logp)
 {
     try {
-        Events events(*index, calls, bp, hazard, length, error, local, conserving, tile);
-        if (rank == 4) {
-            Solver<4> s(events, gp, link);
-            s.solve();
-            *logp = s.logp;
-        } else if (rank == 2) {
-            Solver<2> s(events, gp, link);
-            s.solve();
-            *logp = s.logp;
-        } else
-            return TSLS_ERR_BAD_PARAM_VALUE;
+        Events events(*index, bp, hazard, length, error, local, conserving, tile);
+        size_t sites = index->num_sites;
+        for (size_t i = 0; i < targets; i++) {
+            events.query = calls + i * sites;
+            for (size_t j = 0; j < sites; j++)
+                if (events.query[j] < -1 || events.query[j] > 2)
+                    return TSLS_ERR_BAD_PARAM_VALUE;
+            if (rank == 4) {
+                Solver<4> s(events, gp, link);
+                s.solve();
+                logp[i] = s.logp;
+            } else if (rank == 2) {
+                Solver<2> s(events, gp, link);
+                s.solve();
+                logp[i] = s.logp;
+            } else
+                return TSLS_ERR_BAD_PARAM_VALUE;
+            gp += 3 * sites;
+            link += sites;
+        }
         return 0;
     } catch (const std::bad_alloc &) {
         return TSLS_ERR_NO_MEMORY;

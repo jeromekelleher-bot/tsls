@@ -147,7 +147,10 @@ redraws uniformly on the new tree.
 The solver groups donors between observations using edge changes and
 mutations. It retains within-group differences and includes their
 cross-products in posterior calculations. Checkpoint replay avoids
-saving every forward message. Each invocation constructs an event
+saving every forward message. Pass a matrix with one target per row to
+share the event schedule across the batch. The return value is then a
+list of results in input order. Each target has independent solver state.
+Each invocation constructs an event
 schedule and allocates its own workspace.
 
 ```{eval-rst}

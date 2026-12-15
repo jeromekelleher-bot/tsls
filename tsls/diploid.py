@@ -65,12 +65,19 @@ def diploid(
     block_size limits events in a tile (extended to the next site with
     conserving). It changes memory and time, not the model.
 
-    Returns a DiploidResult. Requires at least one site and a nonempty
+    A vector returns one DiploidResult. A nonempty matrix with one target
+    per row returns a list in row order. The latter shares an event schedule
+    across independent runs. Requires at least one site and a nonempty
     marginal tree throughout the interval spanning the sites.
     """
     y = np.asarray(genotypes)
+    single = y.ndim == 1
+    if single:
+        y = y[None, :]
     if (
-        y.shape != (index.ts.num_sites,)
+        y.ndim != 2
+        or y.shape[1] != index.ts.num_sites
+        or len(y) == 0
         or y.dtype.kind not in "iu"
         or not np.isin(y, [-1, 0, 1, 2]).all()
     ):
@@ -91,6 +98,14 @@ def diploid(
         block_size,
         rank,
     )
+    results = [
+        _decode(row, p, q, float(z))
+        for row, p, q, z in zip(y, gp, links, logp, strict=True)
+    ]
+    return results[0] if single else results
+
+
+def _decode(y, gp, links, logp):
     het = np.flatnonzero(y == 1)
     same = links[het[:-1]]
     phased = np.full((2, len(y)), -1, dtype=np.int8)

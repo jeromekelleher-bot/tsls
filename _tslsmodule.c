@@ -271,7 +271,8 @@ static PyGetSetDef Index_getsetters[] = {
 
 /* C++ solver borrows the immutable index during the call. */
 extern int tsls_joint(const tsls_index_t *, const int8_t *, const double *,
-    const double *, size_t, double, double, int, int, int, double *, double *, double *);
+    const double *, size_t, double, double, int, int, int, size_t, double *, double *,
+    double *);
 
 static PyObject *
 Index_joint(Index *self, PyObject *args)
@@ -279,16 +280,17 @@ Index_joint(Index *self, PyObject *args)
     PyObject *calls, *positions, *map;
     PyArrayObject *y = NULL, *bp = NULL, *x = NULL, *gp = NULL, *links = NULL;
     PyObject *ret = NULL;
-    double mismatch, local, logp;
+    double mismatch, local;
+    PyArrayObject *logp = NULL;
     int discrete, tile, rank, err;
-    npy_intp dims[2];
+    npy_intp dims[3];
     if (Index_check_state(self) != 0
         || !PyArg_ParseTuple(args, "OOOddiii", &calls, &positions, &map, &mismatch,
             &local, &discrete, &tile, &rank)) {
         goto out;
     }
-    dims[0] = (npy_intp) self->index->num_sites;
-    dims[1] = 3;
+    dims[1] = (npy_intp) self->index->num_sites;
+    dims[2] = 3;
     y = (PyArrayObject *) PyArray_FROM_OTF(calls, NPY_INT8, NPY_ARRAY_IN_ARRAY);
     if (y == NULL)
         goto out;
@@ -298,21 +300,26 @@ Index_joint(Index *self, PyObject *args)
     x = (PyArrayObject *) PyArray_FROM_OTF(map, NPY_DOUBLE, NPY_ARRAY_IN_ARRAY);
     if (x == NULL)
         goto out;
-    if (PyArray_NDIM(y) != 1 || PyArray_DIM(y, 0) != dims[0] || PyArray_NDIM(x) != 1
-        || PyArray_NDIM(bp) != 1 || PyArray_DIM(x, 0) != PyArray_DIM(bp, 0)) {
+    if (PyArray_NDIM(y) != 2 || PyArray_DIM(y, 1) != dims[1] || !PyArray_DIM(y, 0)
+        || PyArray_NDIM(x) != 1 || PyArray_NDIM(bp) != 1
+        || PyArray_DIM(x, 0) != PyArray_DIM(bp, 0)) {
         PyErr_SetString(PyExc_ValueError, "Invalid genotype or map shape");
         goto out;
     }
-    gp = (PyArrayObject *) PyArray_SimpleNew(2, dims, NPY_DOUBLE);
+    dims[0] = PyArray_DIM(y, 0);
+    logp = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_DOUBLE);
+    if (logp == NULL)
+        goto out;
+    gp = (PyArrayObject *) PyArray_SimpleNew(3, dims, NPY_DOUBLE);
     if (gp == NULL)
         goto out;
-    links = (PyArrayObject *) PyArray_ZEROS(1, dims, NPY_DOUBLE, 0);
+    links = (PyArrayObject *) PyArray_ZEROS(2, dims, NPY_DOUBLE, 0);
     if (links == NULL)
         goto out;
     Py_BEGIN_ALLOW_THREADS
     err = tsls_joint(self->index, PyArray_DATA(y), PyArray_DATA(bp), PyArray_DATA(x),
         (size_t) PyArray_DIM(x, 0), mismatch, local, discrete, tile, rank,
-        PyArray_DATA(gp), PyArray_DATA(links), &logp);
+        (size_t) dims[0], PyArray_DATA(gp), PyArray_DATA(links), PyArray_DATA(logp));
     Py_END_ALLOW_THREADS
     if (err == TSLS_ERR_BAD_PARAM_VALUE) {
         PyErr_SetString(PyExc_ValueError,
@@ -320,9 +327,10 @@ Index_joint(Index *self, PyObject *args)
     } else if (err != 0) {
         handle_library_error(err);
     } else {
-        ret = Py_BuildValue("OOd", gp, links, logp);
+        ret = Py_BuildValue("OOO", gp, links, logp);
     }
 out:
+    Py_XDECREF(logp);
     Py_XDECREF(y);
     Py_XDECREF(bp);
     Py_XDECREF(x);

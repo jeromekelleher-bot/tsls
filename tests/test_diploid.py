@@ -166,3 +166,21 @@ class TestDiploid:
             [(1 - x) ** 2, 2 * x * (1 - x), x * x],
             atol=1e-12,
         )
+
+    @pytest.mark.parametrize("model", ["conserving", "hierarchy"])
+    def test_batch(self, index, model):
+        x = index.ts.sites_position * 0.003
+        calls = np.full((3, len(x)), -1, dtype=int)
+        calls[0, ::3] = 1
+        calls[1, 1::5] = 2
+        results = tsls.diploid(index, calls[::-1], x, 0.01, model=model)
+        for row, result in zip(calls[::-1], results, strict=True):
+            ref = tsls.diploid(index, row, x, 0.01, model=model)
+            np.testing.assert_array_equal(result.same_phase, ref.same_phase)
+            np.testing.assert_array_equal(
+                result.genotype_probabilities, ref.genotype_probabilities
+            )
+            assert result.log_likelihood == ref.log_likelihood
+        for bad in (calls[:0], calls[:, :-1], calls[..., None]):
+            with pytest.raises(ValueError):
+                tsls.diploid(index, bad, x, 0.01)
