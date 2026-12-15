@@ -993,9 +993,6 @@ tsls_state_print(const tsls_state_t *self, FILE *out)
     }
 }
 
-/* Allocate the state for the specified index, which is borrowed. The
- * memory must be zeroed, so that tsls_state_free can be called whether or
- * not this succeeds. */
 /* Borrow the probabilities of a run, from when it starts until it ends
  * (see tsls_state_t). */
 static inline void
@@ -1013,8 +1010,12 @@ tsls_state_clear_probabilities(tsls_state_t *self)
     self->mismatch_probability = NULL;
 }
 
+/* Allocate the state for the specified index, which is borrowed. The
+ * memory must be zeroed, so that tsls_state_free can be called whether or
+ * not this succeeds. */
 static int WARN_UNUSED
-tsls_state_alloc(tsls_state_t *self, const tsls_index_t *index, int model, int flags)
+tsls_state_alloc_tree(
+    tsls_state_t *self, const tsls_index_t *index, int model, int flags)
 {
     int ret = 0;
     const size_t N = index->num_nodes;
@@ -1028,18 +1029,33 @@ tsls_state_alloc(tsls_state_t *self, const tsls_index_t *index, int model, int f
     self->index = index;
     self->num_nodes = N;
     self->tree = tsls_large_alloc((N + 1) * sizeof(*self->tree));
-    self->likelihood = tsls_large_alloc((N + 1) * sizeof(*self->likelihood));
     self->num_children = tsls_large_alloc((N + 1) * sizeof(*self->num_children));
     self->likelihood_nodes = tsls_large_alloc((N + 1) * sizeof(*self->likelihood_nodes));
     self->likelihood_nodes_tmp
         = tsls_large_alloc((N + 1) * sizeof(*self->likelihood_nodes_tmp));
-    if (self->tree == NULL || self->likelihood == NULL || self->num_children == NULL
+    if (self->tree == NULL || self->num_children == NULL
         || self->likelihood_nodes == NULL || self->likelihood_nodes_tmp == NULL) {
         ret = TSLS_ERR_NO_MEMORY;
         goto out;
     }
     self->cache_stamp = 1;
 out:
+    return ret;
+}
+
+/* The scalar algorithms also need one likelihood per node. */
+static int WARN_UNUSED
+tsls_state_alloc(tsls_state_t *self, const tsls_index_t *index, int model, int flags)
+{
+    int ret = tsls_state_alloc_tree(self, index, model, flags);
+
+    if (ret == 0) {
+        self->likelihood
+            = tsls_large_alloc((self->num_nodes + 1) * sizeof(*self->likelihood));
+        if (self->likelihood == NULL) {
+            ret = TSLS_ERR_NO_MEMORY;
+        }
+    }
     return ret;
 }
 
