@@ -5,8 +5,11 @@ import itertools
 import msprime
 import numpy as np
 import pytest
+import tskit
+from test_models import changing_forest_ts, empty_tree_ts
 
 import reference
+import tsls
 
 
 @pytest.fixture(scope="module")
@@ -106,3 +109,167 @@ def test_merge():
     w, u, v = reference.merge_histories((0.2, p, q), (0.3, x, y))
     for axis in (0, 1):
         np.testing.assert_allclose(joint.sum(axis), w * np.outer(u, v).sum(axis))
+
+
+def check_run(algorithm, states, g, rho, mu, rank):
+    gp, same, c = reference.diploid_factors(*states, g, rho, mu, algorithm.model, rank)
+    result = algorithm.run(g, rho, mu, rank=rank)
+    np.testing.assert_allclose(result.normalisation_factor, c, rtol=1e-10)
+    np.testing.assert_allclose(result.genotype_probabilities, gp, atol=1e-11, rtol=1e-10)
+    np.testing.assert_allclose(result.same_phase, same, atol=1e-11, rtol=1e-10)
+    assert result.log_likelihood == pytest.approx(np.log(c).sum())
+    np.testing.assert_allclose(result.dosage, gp[:, 1] + 2 * gp[:, 2], atol=1e-11)
+    assert np.all(result.haplotypes[:, g == -1] == -1)
+    np.testing.assert_array_equal(result.haplotypes[:, g >= 0].sum(axis=0), g[g >= 0])
+    np.testing.assert_array_equal(
+        np.diff(result.haplotypes[0, g == 1]) == 0, result.same_phase >= 0.5
+    )
+
+
+@pytest.mark.parametrize("model", reference.MODELS)
+@pytest.mark.parametrize("alleles", [["0", "1"], ["1", "0"]])
+def test_against_reference(panel, model, alleles):
+    ts, _ = panel
+    states = reference.node_states(ts, alleles)
+    algorithm = tsls.Diploid(tsls.Index(ts, alleles=alleles), model=model)
+    rng = np.random.default_rng(42)
+    m = ts.num_sites
+    for rank in [2, 4]:
+        for g in [
+            np.full(m, -1),
+            np.ones(m, int),
+            rng.integers(-1, 3, m),
+            np.where(np.arange(m) % 3, -1, 1),
+        ]:
+            check_run(algorithm, states, g, rng.random(m), rng.random(m), rank)
+
+
+@pytest.mark.parametrize("model", reference.MODELS)
+@pytest.mark.parametrize("m", [1, 2, 8, 16, 29, 91])
+def test_forests(model, m):
+    rng = np.random.default_rng(m)
+    ts = changing_forest_ts(rng, m, 8)
+    states = reference.node_states(ts, ["A", "C"])
+    algorithm = tsls.Diploid(tsls.Index(ts), model=model)
+    for rank in [2, 4]:
+        g = rng.integers(-1, 3, m)
+        check_run(algorithm, states, g, rng.choice([0.01, 1], m), np.full(m, 0.01), rank)
+
+
+@pytest.mark.parametrize("model", reference.MODELS)
+def test_gap(model):
+    ts = empty_tree_ts()
+    with pytest.raises(tsls.MatchImpossible):
+        tsls.diploid(ts, [-1] * 5, 0.1, 0.01, model=model)
+    # The same donors reappear after an intervening tree with no sites.
+    ts = ts.delete_sites([2])
+    algorithm = tsls.Diploid(tsls.Index(ts), model=model)
+    g = np.array([1, -1, 0, 1])
+    check_run(
+        algorithm, reference.node_states(ts), g, np.full(4, 0.1), np.full(4, 0.02), 2
+    )
+    if model == "conserving":
+        check_run(
+            algorithm, reference.node_states(ts), g, np.zeros(4), np.full(4, 0.02), 4
+        )
+    else:
+        with pytest.raises(tsls.MatchImpossible):
+            algorithm.run(g, 0, 0.02)
+
+
+def test_one_shot(panel):
+    ts, _ = panel
+    m = ts.num_sites
+    g = np.full(m, -1)
+    g[::3] = 1
+    algorithm = tsls.Diploid(tsls.Index(ts))
+    assert algorithm.model == "all_nodes"
+    a = tsls.diploid(ts, g, 0.01, 0.02, rank=2)
+    b = algorithm.run(g.tolist(), np.full(m, 0.01), np.full(m, 0.02), rank=2)
+    assert isinstance(a, tsls.DiploidResult)
+    for name in vars(a):
+        np.testing.assert_array_equal(getattr(a, name), getattr(b, name))
+
+
+def test_no_sites():
+    ts = tskit.TableCollection(1).tree_sequence()
+    result = tsls.diploid(ts, [], 0, 0)
+    assert result.genotype_probabilities.shape == (0, 3)
+    assert result.haplotypes.shape == (2, 0)
+    assert result.same_phase.size == 0
+    assert result.log_likelihood == 0
+
+
+def test_boundary_rates():
+    tables = tskit.Tree.generate_balanced(2, span=6).tree_sequence.dump_tables()
+    for j in range(6):
+        tables.sites.add_row(j, "A")
+        tables.mutations.add_row(j, 0, "C")
+    ts = tables.tree_sequence()
+    algorithm = tsls.Diploid(tsls.Index(ts))
+    g = np.ones(6, dtype=np.int8)
+    for mu in [0, 1]:
+        check_run(
+            algorithm, reference.node_states(ts), g, np.zeros(6), np.full(6, mu), 2
+        )
+    with pytest.raises(tsls.MatchImpossible):
+        algorithm.run([0, 2, 0, 0, 0, 0], 0, 0)
+    result = algorithm.run([1, -1, 1, -1, 1, 1], 0, 0)
+    np.testing.assert_allclose(result.dosage, 1)
+    np.testing.assert_allclose(result.same_phase, 1)
+
+
+def test_inputs(panel):
+    ts, _ = panel
+    index = tsls.Index(ts)
+    algorithm = tsls.Diploid(index)
+    g = np.zeros(ts.num_sites, dtype=int)
+    with pytest.raises(TypeError):
+        tsls.Diploid(ts)
+    with pytest.raises(ValueError):
+        tsls.Diploid(index, model="hierarchy")
+    with pytest.raises(ValueError):
+        tsls.Diploid(tsls.Index(ts, alleles=["0", "1", "2"]))
+    for bad in [g[:-1], g + 3, g - 2, g + 256, g + 0.1, g[None, :]]:
+        with pytest.raises(ValueError):
+            algorithm.run(bad, 0, 0)
+    for rate in [-0.1, 1.1, np.nan, np.inf, g[:-1]]:
+        with pytest.raises(ValueError):
+            algorithm.run(g, rate, 0)
+        with pytest.raises(ValueError):
+            algorithm.run(g, 0, rate)
+    with pytest.raises(ValueError):
+        algorithm.run(g, 0, 0, rank=3)
+
+
+@pytest.mark.parametrize("rank", [2, 4])
+def test_conserving_haploid_products(panel, rank):
+    ts, states = panel
+    index = tsls.Index(ts, alleles=["0", "1"])
+    m = ts.num_sites
+    g = np.full(m, -1)
+    het = np.linspace(0, m - 1, rank.bit_length(), dtype=int)
+    g[het] = 1
+    rho = np.linspace(0, 0.1, m)
+    mu = 0.02
+    engine = tsls.AlleleProbabilities(index, model="conserving")
+    gp = np.zeros((m, 3))
+    same = np.zeros(len(het) - 1)
+    total = 0
+    for bits in itertools.product([0, 1], repeat=len(het)):
+        h = g.astype(np.int8)
+        h[het] = bits
+        a, za = engine.run(h, rho, mu)
+        h[het] = 1 - h[het]
+        b, zb = engine.run(h, rho, mu)
+        p, q = a[:, 1], b[:, 1]
+        w = np.prod(za * zb)
+        total += w
+        gp += w * np.column_stack(((1 - p) * (1 - q), p * (1 - q) + q * (1 - p), p * q))
+        same += w * (np.diff(bits) == 0)
+    result = tsls.Diploid(index, model="conserving").run(g, rho, mu, rank=rank)
+    np.testing.assert_allclose(
+        result.genotype_probabilities[g == -1], gp[g == -1] / total, atol=1e-10
+    )
+    np.testing.assert_allclose(result.same_phase, same / total, atol=1e-10)
+    assert result.log_likelihood == pytest.approx(np.log(total))

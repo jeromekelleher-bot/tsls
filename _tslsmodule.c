@@ -404,6 +404,14 @@ allele_probabilities_alloc(tsls_allele_probabilities_t *allele_probabilities,
     return tsls_allele_probabilities_alloc(allele_probabilities, index, model);
 }
 
+static int
+diploid_alloc(tsls_diploid_t *diploid, const tsls_index_t *index, int model, int flags)
+{
+    (void) flags;
+    return tsls_diploid_alloc(diploid, index, model);
+}
+
+DEFINE_ALGORITHM(Diploid, diploid, diploid_alloc, false)
 DEFINE_ALGORITHM(Viterbi, viterbi, tsls_viterbi_alloc, true)
 DEFINE_ALGORITHM(PathSampler, path_sampler, tsls_path_sampler_alloc, true)
 DEFINE_ALGORITHM(Forward, forward, tsls_forward_alloc, true)
@@ -443,7 +451,7 @@ out:
 /* Return a new reference to the specified haplotype as an array with a value
  * for each site, or NULL with an exception set. */
 static PyArrayObject *
-parse_haplotype(PyObject *haplotype, size_t num_sites)
+parse_query(PyObject *haplotype, size_t num_sites, const char *name)
 {
     PyArrayObject *ret = NULL;
     PyArrayObject *array = NULL;
@@ -454,7 +462,7 @@ parse_haplotype(PyObject *haplotype, size_t num_sites)
         goto out;
     }
     if (PyArray_DIM(array, 0) != (npy_intp) num_sites) {
-        PyErr_SetString(PyExc_ValueError, "Incorrect size for input haplotype.");
+        PyErr_Format(PyExc_ValueError, "Incorrect size for input %s.", name);
         goto out;
     }
     ret = array;
@@ -556,12 +564,12 @@ run_inputs_free(run_inputs_t *self)
  * case. */
 static int
 run_inputs_parse(run_inputs_t *self, const tsls_index_t *index, PyObject *haplotype,
-    PyObject *recombination, PyObject *mismatch)
+    PyObject *recombination, PyObject *mismatch, const char *name)
 {
     int ret = -1;
 
     memset(self, 0, sizeof(*self));
-    self->haplotype = parse_haplotype(haplotype, index->num_sites);
+    self->haplotype = parse_query(haplotype, index->num_sites, name);
     if (self->haplotype == NULL) {
         goto out;
     }
@@ -725,7 +733,8 @@ Viterbi_run_path(Viterbi *self, PyObject *args, PyObject *kwds, bool with_matrix
         options.sample_ties = true;
     }
     index = self->index->index;
-    if (run_inputs_parse(&inputs, index, haplotype, recombination, mismatch) != 0) {
+    if (run_inputs_parse(&inputs, index, haplotype, recombination, mismatch, "haplotype")
+        != 0) {
         goto out;
     }
     if (path_arrays_alloc(&path, index->num_sites) != 0) {
@@ -917,7 +926,8 @@ PathSampler_run(PathSampler *self, PyObject *args, PyObject *kwds)
         goto out;
     }
     index = self->index->index;
-    if (run_inputs_parse(&inputs, index, haplotype, recombination, mismatch) != 0) {
+    if (run_inputs_parse(&inputs, index, haplotype, recombination, mismatch, "haplotype")
+        != 0) {
         goto out;
     }
     if (path_arrays_alloc(&path, index->num_sites) != 0) {
@@ -994,7 +1004,8 @@ Forward_run(Forward *self, PyObject *args, PyObject *kwds)
         goto out;
     }
     index = self->index->index;
-    if (run_inputs_parse(&inputs, index, haplotype, recombination, mismatch) != 0) {
+    if (run_inputs_parse(&inputs, index, haplotype, recombination, mismatch, "haplotype")
+        != 0) {
         goto out;
     }
     cm_allocated = true;
@@ -1063,7 +1074,8 @@ Backward_run(Backward *self, PyObject *args, PyObject *kwds)
         goto out;
     }
     index = self->index->index;
-    if (run_inputs_parse(&inputs, index, haplotype, recombination, mismatch) != 0) {
+    if (run_inputs_parse(&inputs, index, haplotype, recombination, mismatch, "haplotype")
+        != 0) {
         goto out;
     }
     forward_norm_array = (PyArrayObject *) PyArray_FROMANY(
@@ -1157,7 +1169,8 @@ AlleleProbabilities_run(AlleleProbabilities *self, PyObject *args, PyObject *kwd
         goto out;
     }
     index = self->index->index;
-    if (run_inputs_parse(&inputs, index, haplotype, recombination, mismatch) != 0) {
+    if (run_inputs_parse(&inputs, index, haplotype, recombination, mismatch, "haplotype")
+        != 0) {
         goto out;
     }
     for (j = 0; j < index->num_sites; j++) {
@@ -1211,6 +1224,78 @@ static PyTypeObject AlleleProbabilitiesType = {
 };
 
 /*===================================================================
+ * Diploid
+ *===================================================================*/
+
+static PyObject *
+Diploid_run(Diploid *self, PyObject *args, PyObject *kwds)
+{
+    static char *kwlist[] = { "genotypes", "recombination", "mismatch", "rank", NULL };
+    PyObject *genotypes, *recombination, *mismatch, *ret = NULL;
+    PyArrayObject *gp = NULL, *same = NULL, *norm = NULL;
+    const tsls_index_t *index;
+    run_inputs_t inputs = { NULL, NULL, NULL };
+    npy_intp dims[2];
+    int err, rank = 4;
+
+    if (Diploid_check_state(self) != 0) {
+        goto out;
+    }
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwds, "OOO|i", kwlist, &genotypes, &recombination, &mismatch, &rank)) {
+        goto out;
+    }
+    index = self->index->index;
+    if (run_inputs_parse(&inputs, index, genotypes, recombination, mismatch, "genotypes")
+        != 0) {
+        goto out;
+    }
+    dims[0] = (npy_intp) index->num_sites;
+    dims[1] = 3;
+    gp = (PyArrayObject *) PyArray_SimpleNew(2, dims, NPY_FLOAT64);
+    same = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
+    norm = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
+    if (gp == NULL || same == NULL || norm == NULL) {
+        goto out;
+    }
+    Py_BEGIN_ALLOW_THREADS
+    err = tsls_diploid_run(self->diploid, PyArray_DATA(inputs.haplotype),
+        PyArray_DATA(inputs.recombination), PyArray_DATA(inputs.mismatch), rank,
+        PyArray_DATA(norm), PyArray_DATA(gp), PyArray_DATA(same));
+    Py_END_ALLOW_THREADS
+    if (err != 0) {
+        handle_library_error(err);
+        goto out;
+    }
+    ret = Py_BuildValue("OOO", gp, same, norm);
+out:
+    run_inputs_free(&inputs);
+    Py_XDECREF(gp);
+    Py_XDECREF(same);
+    Py_XDECREF(norm);
+    return ret;
+}
+
+static PyMethodDef Diploid_methods[]
+    = { { "run", (PyCFunction) Diploid_run, METH_VARARGS | METH_KEYWORDS,
+            "Return genotype probabilities, phase links and normalisation factors." },
+          { NULL } };
+
+static PyTypeObject DiploidType = {
+    // clang-format off
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_tsls.Diploid",
+    .tp_basicsize = sizeof(Diploid),
+    .tp_dealloc = (destructor) Diploid_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_doc = "Diploid objects",
+    .tp_methods = Diploid_methods,
+    .tp_init = (initproc) Diploid_init,
+    .tp_new = PyType_GenericNew,
+    // clang-format on
+};
+
+/*===================================================================
  * Module level code.
  *===================================================================
  */
@@ -1258,6 +1343,7 @@ init_tsls(void)
         { "Forward", &ForwardType },
         { "Backward", &BackwardType },
         { "AlleleProbabilities", &AlleleProbabilitiesType },
+        { "Diploid", &DiploidType },
     };
     size_t j;
     if (module == NULL) {

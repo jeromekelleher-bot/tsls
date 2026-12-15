@@ -1624,6 +1624,7 @@ class TestModule:
         names = {name for name in dir(_tsls) if not name.startswith("__")}
         assert names == {
             "Backward",
+            "Diploid",
             "Forward",
             "Index",
             "LibraryError",
@@ -1669,6 +1670,7 @@ class TestModule:
             "PathSampler",
             "Forward",
             "Backward",
+            "Diploid",
             "AlleleProbabilities",
         ],
     )
@@ -1706,3 +1708,37 @@ class TestModule:
         assert algorithm.index is index
         h = haplotype(NODE_HAPLOTYPES[1])
         assert_results_equal(run_object(algorithm, h), run_object(cls(index), h))
+
+
+class TestDiploid:
+    def test_run(self):
+        algorithm = _tsls.Diploid(_tsls.Index(tables_dict(disjoint_trees_ts())))
+        rates = np.ones(2)
+        gp, links, norm = algorithm.run(
+            genotypes=[-1, 1], recombination=rates, mismatch=rates * 0, rank=2
+        )
+        np.testing.assert_allclose(gp, [[4 / 9, 4 / 9, 1 / 9], [0, 1, 0]])
+        np.testing.assert_array_equal(links, [0, 0])
+        # At site zero each homolog must both start and redraw in the tree.
+        np.testing.assert_allclose(norm, [0.5**4, 1 / 9])
+        for a in [gp, links, norm]:
+            assert a.dtype == np.float64
+
+    def test_errors(self):
+        with pytest.raises(ValueError):
+            _tsls.Diploid(acgt_index())
+        with pytest.raises(SystemError):
+            _tsls.Diploid.__new__(_tsls.Diploid).run()
+        d = _tsls.Diploid(_tsls.Index(tables_dict(disjoint_trees_ts())))
+        with pytest.raises(TypeError):
+            d.run()
+        with pytest.raises(ValueError, match="genotypes"):
+            d.run([1], RATE, RATE)
+        with pytest.raises(ValueError):
+            d.run([0, 1], RATE, RATE)
+        with pytest.raises(ValueError):
+            d.run([0, 1], RATE[:2], RATE)
+        with pytest.raises(ValueError):
+            d.run([1, 3], RATE[:2], RATE[:2])
+        with pytest.raises(_tsls.MatchImpossible):
+            d.run([0, 1], [0, 0], [0, 0])

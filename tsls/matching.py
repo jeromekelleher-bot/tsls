@@ -890,6 +890,92 @@ class AlleleProbabilities(_tsls.AlleleProbabilities):
         )
 
 
+@dataclasses.dataclass
+class DiploidResult:
+    """
+    The result of :meth:`tsls.Diploid.run`.
+
+    - ``genotype_probabilities[j, k]`` gives the probability of k copies
+      of allele 1 at site j. Observed counts are fixed. Missing counts
+      are imputed from the two copied nodes.
+    - ``same_phase[i]`` is the probability that observed heterozygotes i
+      and i + 1 in site order carry allele 1 on the same homolog.
+    - ``haplotypes`` has two rows of phased observations. Missing calls
+      stay missing. The first heterozygote fixes the labels. Switching
+      when the probability of the same phase is below one half minimises
+      the expected number of switch errors.
+    - ``normalisation_factor`` holds the forward normalisation at each site.
+    """
+
+    genotype_probabilities: np.ndarray
+    same_phase: np.ndarray
+    haplotypes: np.ndarray
+    normalisation_factor: np.ndarray
+
+    @property
+    def dosage(self):
+        """Expected count of allele 1 at each site."""
+        p = self.genotype_probabilities
+        return p[:, 1] + 2 * p[:, 2]
+
+    @property
+    def log_likelihood(self):
+        """Sum of the logs of the forward normalisation factors."""
+        return float(np.log(self.normalisation_factor).sum())
+
+
+class Diploid(_tsls.Diploid):
+    """
+    Jointly impute and phase biallelic genotypes. Experimental.
+
+    The homologs copy independently under the specified model. Each
+    observed heterozygote couples their paths. See :ref:`sec_likelihood_model`
+    for the approximation. Reuse an object for successive runs. For
+    concurrent runs, share the index and use one object per thread.
+
+    :param tsls.Index index: An index with two allele indices at every site.
+    :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+    """
+
+    def __init__(self, index, *, model="all_nodes"):
+        _check_index(index)
+        self.index = index
+        self.model = model
+        super().__init__(index, model=_model_code(model))
+
+    def run(self, genotypes, recombination, mismatch, *, rank=4):
+        """
+        Return a :class:`tsls.DiploidResult` for one unphased individual.
+
+        :param genotypes: An integer vector of allele 1 counts (0, 1 or 2),
+            or :data:`tsls.MISSING_DATA`, with one entry per site.
+        :param recombination: The recombination probability per homolog,
+            a scalar or an array with one entry per site.
+        :param mismatch: The mismatch probability per homolog, a scalar or
+            an array with one entry per site.
+        :param int rank: Retain at most 2 or 4 phase histories per direction.
+            Merging older histories can change posteriors and likelihoods.
+        :raises tsls.MatchImpossible: If the genotype sequence has zero weight.
+        """
+        m = self.index.ts.num_sites
+        g = np.asarray(genotypes)
+        if g.shape != (m,) or (
+            m and (g.dtype.kind not in "iu" or g.min() < -1 or g.max() > 2)
+        ):
+            raise ValueError("Expected one integer genotype (-1, 0, 1 or 2) per site")
+        g = g.astype(np.int8, copy=False)
+        gp, links, norm = super().run(
+            g, _site_probability(recombination, m), _site_probability(mismatch, m), rank
+        )
+        het = np.flatnonzero(g == 1)
+        same = links[het[:-1]]
+        phased = np.tile(g // 2, (2, 1))
+        if len(het):
+            phased[0, het] = np.cumsum(np.r_[0, same < 0.5]) % 2
+            phased[1, het] = 1 - phased[0, het]
+        return DiploidResult(gp, same, phased, norm)
+
+
 # The functions below run an algorithm once. Each builds the index of the
 # tree sequence and the working memory of the algorithm for the one run.
 
@@ -1081,6 +1167,19 @@ def allele_probabilities(ts, h, recombination, mismatch, *, model="all_nodes"):
     :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
     """
     return AlleleProbabilities(Index(ts), model=model).run(h, recombination, mismatch)
+
+
+def diploid(ts, genotypes, recombination, mismatch, *, model="all_nodes", rank=4):
+    """
+    Impute and phase an unphased genotype vector against a tree sequence.
+
+    This builds a :class:`tsls.Index` and a :class:`tsls.Diploid` for
+    one run. See :meth:`tsls.Diploid.run` for the inputs and result.
+    The likelihood model defaults to ``all_nodes``.
+    """
+    return Diploid(Index(ts), model=model).run(
+        genotypes, recombination, mismatch, rank=rank
+    )
 
 
 class ViterbiManager:
