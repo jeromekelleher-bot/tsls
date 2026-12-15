@@ -269,89 +269,6 @@ static PyGetSetDef Index_getsetters[] = {
     { NULL } /* Sentinel */
 };
 
-/* C++ solver borrows the immutable index during the call. */
-extern int tsls_joint(const tsls_index_t *, const int8_t *, const double *,
-    const double *, size_t, double, double, int, int, int, size_t, double, double *,
-    double *, double *, double *);
-
-static PyObject *
-Index_joint(Index *self, PyObject *args)
-{
-    PyObject *calls, *positions, *map;
-    PyArrayObject *y = NULL, *bp = NULL, *x = NULL, *gp = NULL, *links = NULL;
-    PyObject *ret = NULL;
-    double mismatch, local, tolerance;
-    PyArrayObject *stats = NULL;
-    PyArrayObject *logp = NULL;
-    int discrete, tile, rank, err;
-    npy_intp dims[3];
-    if (Index_check_state(self) != 0
-        || !PyArg_ParseTuple(args, "OOOddiiid", &calls, &positions, &map, &mismatch,
-            &local, &discrete, &tile, &rank, &tolerance)) {
-        goto out;
-    }
-    dims[1] = (npy_intp) self->index->num_sites;
-    dims[2] = 3;
-    y = (PyArrayObject *) PyArray_FROM_OTF(calls, NPY_INT8, NPY_ARRAY_IN_ARRAY);
-    if (y == NULL)
-        goto out;
-    bp = (PyArrayObject *) PyArray_FROM_OTF(positions, NPY_DOUBLE, NPY_ARRAY_IN_ARRAY);
-    if (bp == NULL)
-        goto out;
-    x = (PyArrayObject *) PyArray_FROM_OTF(map, NPY_DOUBLE, NPY_ARRAY_IN_ARRAY);
-    if (x == NULL)
-        goto out;
-    if (PyArray_NDIM(y) != 2 || PyArray_DIM(y, 1) != dims[1] || !PyArray_DIM(y, 0)
-        || PyArray_NDIM(x) != 1 || PyArray_NDIM(bp) != 1
-        || PyArray_DIM(x, 0) != PyArray_DIM(bp, 0)) {
-        PyErr_SetString(PyExc_ValueError, "Invalid genotype or map shape");
-        goto out;
-    }
-    dims[0] = PyArray_DIM(y, 0);
-    logp = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_DOUBLE);
-    if (logp == NULL)
-        goto out;
-    gp = (PyArrayObject *) PyArray_SimpleNew(3, dims, NPY_DOUBLE);
-    if (gp == NULL)
-        goto out;
-    links = (PyArrayObject *) PyArray_ZEROS(2, dims, NPY_DOUBLE, 0);
-    if (links == NULL)
-        goto out;
-    if (tolerance >= 0) {
-        dims[2] = 6;
-        stats = (PyArrayObject *) PyArray_ZEROS(3, dims, NPY_DOUBLE, 0);
-        if (stats == NULL)
-            goto out;
-    }
-    Py_BEGIN_ALLOW_THREADS
-    err = tsls_joint(self->index, PyArray_DATA(y), PyArray_DATA(bp), PyArray_DATA(x),
-        (size_t) PyArray_DIM(x, 0), mismatch, local, discrete, tile, rank,
-        (size_t) dims[0], tolerance, stats ? PyArray_DATA(stats) : NULL,
-        PyArray_DATA(gp), PyArray_DATA(links), PyArray_DATA(logp));
-    Py_END_ALLOW_THREADS
-    if (err == TSLS_ERR_BAD_PARAM_VALUE) {
-        PyErr_SetString(PyExc_ValueError,
-            "Expected biallelic active trees and valid diploid parameters");
-    } else if (err != 0) {
-        handle_library_error(err);
-    } else {
-        ret = Py_BuildValue(
-            "OOOO", gp, links, logp, stats ? (PyObject *) stats : Py_None);
-    }
-out:
-    Py_XDECREF(stats);
-    Py_XDECREF(logp);
-    Py_XDECREF(y);
-    Py_XDECREF(bp);
-    Py_XDECREF(x);
-    Py_XDECREF(gp);
-    Py_XDECREF(links);
-    return ret;
-}
-static PyMethodDef Index_methods[] = { { "_joint", (PyCFunction) Index_joint,
-                                           METH_VARARGS, "Joint diploid inference." },
-    { NULL } };
-
 static PyTypeObject IndexType = {
     // clang-format off
     PyVarObject_HEAD_INIT(NULL, 0)
@@ -361,7 +278,6 @@ static PyTypeObject IndexType = {
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
     .tp_doc = "Index objects",
     .tp_getset = Index_getsetters,
-    .tp_methods = Index_methods,
     .tp_init = (initproc) Index_init,
     .tp_new = PyType_GenericNew,
     // clang-format on

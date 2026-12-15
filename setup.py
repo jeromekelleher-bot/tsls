@@ -31,7 +31,7 @@ tsk_source_files = [
 kas_source_files = ["kastore.c"]
 
 sources = (
-    ["_tslsmodule.c", "lib/joint.cpp"]
+    ["_tslsmodule.c"]
     + [os.path.join(libdir, f) for f in tsls_source_files]
     + [os.path.join(tskdir, f) for f in tsk_source_files]
     + [os.path.join(kasdir, f) for f in kas_source_files]
@@ -39,11 +39,12 @@ sources = (
 
 libraries = ["Advapi32"] if IS_WINDOWS else []
 
+extra_compile_args = [] if IS_WINDOWS else ["-std=c11"]
 
 _tsls_module = Extension(
     "_tsls",
     sources=sources,
-    language="c++",
+    extra_compile_args=extra_compile_args,
     libraries=libraries,
     undef_macros=["NDEBUG"],
     include_dirs=includes + [numpy.get_include()],
