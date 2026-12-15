@@ -119,3 +119,50 @@ class TestDiploid:
         for bad in (-x, x[:-1], np.full_like(x, np.inf)):
             with pytest.raises(ValueError):
                 tsls.diploid(index, y, bad, 0.02)
+
+    def test_flip(self, index):
+        # The non-ancestral subset can represent either allele.
+        flipped = tsls.Index(index.ts, alleles=["1", "0"])
+        x = index.ts.sites_position * 0.005
+        y = np.full(len(x), -1)
+        y[::6] = 1
+        y[5::12] = 2
+        a = tsls.diploid(index, y, x, 0.002)
+        b = tsls.diploid(flipped, np.where(y < 0, -1, 2 - y), x, 0.002)
+        np.testing.assert_allclose(a.same_phase, b.same_phase, atol=1e-10)
+        np.testing.assert_allclose(
+            a.genotype_probabilities, b.genotype_probabilities[:, ::-1], atol=1e-10
+        )
+
+    def test_hierarchy(self):
+        # Two cherries and one root. The root clock refreshes globally.
+        tables = tskit.TableCollection(10)
+        for t in (0, 0, 0, 0, 1, 1, 2):
+            tables.nodes.add_row(time=t, flags=int(t == 0))
+        for parent, child in [(4, 0), (4, 1), (5, 2), (5, 3), (6, 4), (6, 5)]:
+            tables.edges.add_row(0, 10, parent, child)
+        for pos, node in enumerate([4, 0, 5]):
+            tables.sites.add_row(pos, "0")
+            tables.mutations.add_row(pos, node, "1")
+        idx = tsls.Index(tables.tree_sequence())
+        # Restricting observations to homozygotes makes the posterior
+        # a product of two independent copies of one haploid posterior.
+        local = np.eye(7)
+        for group in ([0, 1, 4], [2, 3, 5]):
+            local[np.ix_(group, group)] = 1 / 3
+        clock = 0.6 * 7 / 10
+        stay = np.exp(-clock)
+        keep = np.exp(-0.4 - clock)
+        transition = (1 - keep) / 7 + keep * (stay * np.eye(7) + (1 - stay) * local)
+        f = np.full(7, 0.02)
+        f[[0, 1, 4]] = 0.98
+        b = np.full(7, 0.02)
+        b[[2, 3, 5]] = 0.98
+        post = (f @ transition) * (transition @ b)
+        x = post[0] / post.sum()
+        result = tsls.diploid(idx, [2, -1, 2], [0, 1, 2], 0.02, local_fraction=0.6)
+        np.testing.assert_allclose(
+            result.genotype_probabilities[1],
+            [(1 - x) ** 2, 2 * x * (1 - x), x * x],
+            atol=1e-12,
+        )

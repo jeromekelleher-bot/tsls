@@ -626,7 +626,7 @@ template <int Rank> struct Solver {
         return zobs;
     }
     void
-    contract(int s, const Cross &all, const Cross &alt)
+    contract(int s, const Cross &all, const Cross &subset)
     {
         double mass[3] = {}, orientation[2] = {};
         for (int i = 0; i < left.rank; i++)
@@ -635,7 +635,12 @@ template <int Rank> struct Solver {
                 for (int a = 0; a < 2; a++) {
                     int u = 2 * i, v = 2 * j + a, t = 2 * j + 1 - a;
                     double x = all.a[u][v], y = all.a[u + 1][t];
-                    double p = alt.a[u][v], q = alt.a[u + 1][t];
+                    // Residual cancellation and long tile replays can leave a
+                    // few ulps outside the probability domain.
+                    x = std::max(x, 0.);
+                    y = std::max(y, 0.);
+                    double p = std::min(x, std::max(subset.a[u][v], 0.));
+                    double q = std::min(y, std::max(subset.a[u + 1][t], 0.));
                     orientation[a] += w * x * y;
                     mass[0] += w * (x - p) * (y - q);
                     mass[1] += w * (p * (y - q) + q * (x - p));
@@ -718,26 +723,36 @@ template <int Rank> struct Solver {
             for (size_t i = 0; i < m; i++)
                 if (width[i] > 1)
                     add(core[i]);
+            // The total overlap is invariant under adjoint propagation,
+            // even across departures. Evaluate each pair once per tile.
+            // At hidden sites only the non-ancestral groups need products.
+            Cross all;
+            for (size_t i = 0; i < m; i++) {
+                all.add(forward[i], backward[i], double(width[i]));
+                for (int h = 0; h < LANES; h++)
+                    all.a[h] += corr[i].a[h];
+            }
             for (int k = hi; k > lo; k--) {
                 int s = z.site[k];
                 if (s >= 0 && call(s) < 0) {
                     std::fill(labels.begin(), labels.end(), -1);
                     for (size_t t = z.moff[s]; t < z.moff[s + 1]; t++)
                         labels[group[z.mutation[t]]] = z.state[t];
-                    Cross all, alt;
+                    Cross derived;
                     for (int i = int(m) - 1; i >= 0; i--) {
                         int p = par[core[i]];
                         if (labels[i] < 0)
                             labels[i] = p < 0 ? z.ancestral[s] : labels[group[p]];
-                        V x = hist[m * (k - lo - 1) + i], y = backward[i];
-                        for (int h = 0; h < LANES; h++) {
-                            V v = y * (x[h] * double(width[i])) + corr[i].a[h];
-                            all.a[h] += v;
-                            if (labels[i])
-                                alt.a[h] += v;
+                        if (labels[i] != z.ancestral[s]) {
+                            derived.add(hist[m * (k - lo - 1) + i], backward[i],
+                                double(width[i]));
+                            for (int h = 0; h < LANES; h++)
+                                derived.a[h] += corr[i].a[h];
                         }
                     }
-                    contract(s, all, alt);
+                    contract(s, all, derived);
+                    if (z.ancestral[s])
+                        std::swap(gp[3 * s], gp[3 * s + 2]);
                 }
                 if (site_based)
                     conserving_step(backward, k, false);
