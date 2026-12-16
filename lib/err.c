@@ -9,6 +9,9 @@ tsls_strerror(int err)
         case 0:
             ret = "Normal exit condition. This is not an error!";
             break;
+        case TSLS_ERR_NO_DONORS:
+            ret = "No active donors in an interval between observations";
+            break;
         case TSLS_ERR_GENERIC:
             ret = "Generic tsls error - please file a bug report.";
             break;

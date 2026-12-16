@@ -624,6 +624,18 @@ typedef struct {
     double weight;
 } tsls_diploid_branch_t;
 
+typedef struct {
+    size_t size;
+    const double *position, *hazard;
+    double local_fraction;
+} tsls_hazard_map_t;
+
+typedef struct {
+    uint64_t size;
+    int pending;
+    double survival;
+} tsls_subtree_t;
+
 /* The tree's likelihood_nodes list holds all active donors. slot is its
  * inverse, or TSK_NULL for an absent node. entered marks discontinuities
  * since the preceding site in the direction of traversal. */
@@ -639,6 +651,9 @@ typedef struct {
     size_t width;
     double *forward, *backward, *snapshots, *weights, *scratch;
     tsls_diploid_branch_t *branches;
+    const tsls_hazard_map_t *map;
+    tsls_subtree_t *subtree;
+    double *sums;
 } tsls_diploid_t;
 
 int tsls_compressed_matrix_alloc(
@@ -749,6 +764,9 @@ int tsls_diploid_free(tsls_diploid_t *self);
  * factor per site, and at each heterozygote the
  * probability of the same phase at the next heterozygote (zero elsewhere,
  * including at the last heterozygote). */
+int tsls_diploid_run_map(tsls_diploid_t *self, const tsls_allele_t *genotypes,
+    const tsls_hazard_map_t *map, const double *mismatch_probability, int rank,
+    double *normalisation_factor, double *probabilities, double *same_phase);
 int tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     const double *recombination_probability, const double *mismatch_probability,
     int rank, double *normalisation_factor, double *probabilities, double *same_phase);

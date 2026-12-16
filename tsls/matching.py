@@ -961,6 +961,46 @@ class Diploid(_tsls.Diploid):
             vector storage. See :ref:`sec_diploid_rank` for the approximation.
         :raises tsls.MatchImpossible: If the genotype sequence has zero weight.
         """
+        g, rank = self._inputs(genotypes, rank)
+        m = len(g)
+        return self._result(
+            g,
+            *super().run(
+                g,
+                _site_probability(recombination, m),
+                _site_probability(mismatch, m),
+                rank,
+            ),
+        )
+
+    def run_map(
+        self, genotypes, positions, hazards, mismatch, *, local_fraction, rank=4
+    ):
+        """
+        Copy along a cumulative per-homolog hazard map on a conserving index.
+        Supply strictly increasing genomic positions and nondecreasing cumulative
+        hazards covering all sites. Both vectors must be finite. Interpolate
+        linearly between knots. Start uniformly at the first site. Allocate
+        local_fraction of the hazard to subtree redraws and the remainder
+        to uniform redraws. Zero gives continuous global refresh. All other
+        arguments and results follow :meth:`run`.
+        """
+        if self.model != "conserving":
+            raise ValueError("run_map requires model='conserving'")
+        g, rank = self._inputs(genotypes, rank)
+        return self._result(
+            g,
+            *super().run_map(
+                g,
+                positions,
+                hazards,
+                _site_probability(mismatch, len(g)),
+                local_fraction,
+                rank,
+            ),
+        )
+
+    def _inputs(self, genotypes, rank):
         m = self.index.ts.num_sites
         rank = operator.index(rank)
         if rank <= 0 or rank & (rank - 1):
@@ -971,9 +1011,10 @@ class Diploid(_tsls.Diploid):
         ):
             raise ValueError("Expected one integer genotype (-1, 0, 1 or 2) per site")
         g = g.astype(np.int8, copy=False)
-        gp, links, norm = super().run(
-            g, _site_probability(recombination, m), _site_probability(mismatch, m), rank
-        )
+        return g, rank
+
+    @staticmethod
+    def _result(g, gp, links, norm):
         het = np.flatnonzero(g == 1)
         same = links[het[:-1]]
         phased = np.tile(g // 2, (2, 1))
@@ -1372,3 +1413,10 @@ class ViterbiManager:
                 future.cancel()
             for _ in pending:
                 done.get()
+
+
+def diploid_map(ts, genotypes, positions, hazards, mismatch, *, local_fraction, rank=4):
+    """Build an index and run :meth:`Diploid.run_map` once."""
+    return Diploid(Index(ts), model="conserving").run_map(
+        genotypes, positions, hazards, mismatch, local_fraction=local_fraction, rank=rank
+    )
