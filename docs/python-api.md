@@ -83,7 +83,8 @@ limits the number of pairs of donor vectors kept in each direction.
 Use a positive power of two, for example `rank=1`, `rank=4` (the default)
 or `rank=8`. Each doubling keeps one more phase choice explicit and can
 double the space for donor vectors. See {ref}`sec_diploid_rank` for
-the assumptions behind the approximation.
+the assumptions behind the approximation and {ref}`sec_diploid_checkpoints`
+for how the solver trades extra forward steps for lower memory use.
 
 ```{eval-rst}
 .. autoclass:: tsls.Diploid(index, *, model="all_nodes")

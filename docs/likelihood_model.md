@@ -366,12 +366,53 @@ heterozygotes even `rank=32` needs room for only four components.
 A {class}`tsls.Diploid` object reuses this space across runs with the same
 $C$ and resizes it when $C$ changes.
 
-For $m$ sites the solver saves forward vectors at intervals of about
-$\sqrt{m}$ sites and reconstructs one interval at a time during the
-backward pass. Each saved matrix has room for the largest donor set at
-any site. Working storage is $O(C(n + \sqrt{m}\,\max_j n_j))$, in
-addition to the index and $O(m)$ output arrays. Reconstructing the
-forward vectors adds no approximation.
+(sec_diploid_checkpoints)=
+
+### Forward checkpoints and memory use
+
+To compute a posterior at site $j$, the solver combines the forward
+distribution through site $j$ with the backward weights for observations
+strictly after $j$. The two passes visit sites in opposite orders.
+Keeping every forward distribution until the backward pass reaches it
+would require storage proportional to the number of sites.
+
+Instead, the forward pass divides the $m$ sites into blocks of $B$ sites
+and saves a **checkpoint** after processing the first site of each block.
+This snapshot records the active donor IDs, both donor vectors for each
+component, the mixture weights, the number of components and whether the
+pass has encountered a heterozygote.
+
+For example, with 15 sites and blocks of four, the solver saves
+checkpoints at sites 0, 4, 8 and 12. It then works from right to left.
+
+1. Restore the checkpoint at site 12. Repeat the forward steps at sites
+   13 and 14, temporarily saving both distributions.
+2. Visit sites 14, 13 and 12 in reverse order, combining each saved
+   distribution with the current backward weights.
+3. Keep the backward weights for site 11. Restore the checkpoint at
+   site 8 and reuse the temporary space for sites 9, 10 and 11.
+   Continue in this way to site 0.
+
+Each site outside the checkpoints gets one extra forward step. The total
+work is therefore about two forward passes and one backward pass.
+Replaying the forward steps adds no approximation.
+
+Short blocks require more checkpoints. Long blocks need more temporary
+space. There are $\lceil m/B\rceil$ checkpoints and at most $B-1$ extra
+distributions in a block. The approximate sum $m/B+B$ is smallest at
+$B=\sqrt{m}$. The solver chooses $B=\lfloor\sqrt{m}\rfloor+1$ internally
+and reserves $B$ slots for each purpose. The block size is independent of
+`rank` and requires no user tuning.
+
+Each slot has room for $2C$ vectors over the largest donor set at any
+site. For example, with 100,000 sites, at most 10,000 donors per site and
+$C=4$, the solver reserves 634 slots. Their vector entries alone take
+about 406 MB in double precision, compared with 64 GB for 100,000
+equally sized slots. These figures exclude donor IDs, mixture weights
+and the live forward and backward vectors. Including the live vectors
+over all $n$ nodes, working storage is
+$O(C(n + \sqrt{m}\,\max_j n_j))$, in addition to the index and $O(m)$
+output arrays.
 
 ### When is a merge accurate?
 
