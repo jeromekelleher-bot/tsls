@@ -6568,7 +6568,7 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
             goto out;
         }
     }
-    ret = tsls_diploid_resize(self, capacity, events);
+    ret = tsls_diploid_resize(self, capacity, (size_t) events);
     if (ret != 0) {
         goto out;
     }

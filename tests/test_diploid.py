@@ -338,3 +338,57 @@ def test_change_rank(panel, model):
         exact,
     ):
         np.testing.assert_allclose(x, y, atol=1e-11, rtol=1e-10)
+
+
+class TestMissingRunReplay:
+    @pytest.fixture
+    def forest(self):
+        # Remove most sites but retain the intervening edge differences.
+        ts = changing_forest_ts(np.random.default_rng(358), 520, 7)
+        ts = ts.delete_sites(np.flatnonzero(np.arange(ts.num_sites) % 4))
+        alleles = [["A", "C"], ["C", "A"]] * (ts.num_sites // 2)
+        return tsls.Index(ts, alleles=alleles), reference.node_states(ts, alleles)
+
+    @pytest.mark.parametrize("seed", [31, 53, 78])
+    def test_change_frame_and_rank(self, forest, seed):
+        index, states = forest
+        alg = tsls.Diploid(index, model="conserving")
+        rng = np.random.default_rng(seed)
+        m = index.ts.num_sites
+        mu = rng.uniform(0.001, 0.1, m)
+        for rank in [1, 2, 4, 8, 16, 32, 4]:
+            g = np.full(m, -1)
+            g[rng.choice(m, 12, replace=False)] = 1
+            rho = rng.choice([0, 1e-14, 0.01, 0.1], size=m)
+            rho[32:34] = [1, 0.5]
+            check_run(alg, states, g, rho, mu, rank)
+
+    def test_failure_then_reuse(self, forest):
+        index, states = forest
+        alg = tsls.Diploid(index, model="conserving")
+        m = index.ts.num_sites
+        g = np.full(m, -1)
+        rho = np.zeros(m)
+        mu = np.full(m, 0.02)
+        mu[112] = 1
+        with pytest.raises(tsls.MatchImpossible):
+            alg.run(g, rho, mu)
+        mu[112] = 0
+        check_run(alg, states, g, rho, mu, 4)
+
+    def test_nested_mutations(self):
+        tables = tskit.Tree.generate_balanced(4, span=260).tree_sequence.dump_tables()
+        for j in range(260):
+            tables.sites.add_row(j, "A")
+            root = tables.mutations.add_row(j, 6, "C")
+            back = tables.mutations.add_row(j, 4, "A", parent=root)
+            child = tables.mutations.add_row(j, 0, "C", parent=back)
+            tables.mutations.add_row(j, 0, "A", parent=child)
+            tables.mutations.add_row(j, 1, "C", parent=back)
+        ts = tables.tree_sequence()
+        alg = tsls.Diploid(tsls.Index(ts), model="conserving")
+        g = np.full(ts.num_sites, -1)
+        g[[0, 259]] = 1
+        rho = np.full(ts.num_sites, 1e-4)
+        mu = np.full(ts.num_sites, 0.04)
+        check_run(alg, reference.node_states(ts, ["A", "C"]), g, rho, mu, 2)

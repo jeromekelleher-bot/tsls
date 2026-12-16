@@ -4142,6 +4142,51 @@ test_diploid_inputs(void)
     tsk_treeseq_free(&ts);
 }
 
+/* A change of mask can change the number of replay slots at fixed rank.
+ * Reuse the workspace across a failed gap, dense observations and a
+ * long missing stretch with two frame resets. */
+static void
+test_diploid_replay(void)
+{
+    const double time[] = { 0, 0, 1 };
+    const edge_spec_t edges[] = { { 0, 59, 2, 0 }, { 0, 59, 2, 1 } };
+    mutation_spec_t mutations[59];
+    tsls_allele_t g[59];
+    double norm[59], gp[177], same[59];
+    double rho[59] = { 0 }, mu[59] = { 0 };
+    tsk_treeseq_t ts;
+    tsls_index_t index;
+    tsls_diploid_t d;
+    tsk_id_t j;
+
+    for (j = 0; j < 59; j++) {
+        mutations[j] = (mutation_spec_t) { j, 0, "C" };
+        g[j] = TSLS_MISSING_DATA;
+    }
+    build_unit_sites_ts(&ts, 59, 3, time, 2, edges, 59, mutations);
+    CU_ASSERT_EQUAL_FATAL(tsls_index_init(&index, &ts, NULL, NULL), 0);
+    CU_ASSERT_EQUAL_FATAL(tsls_diploid_alloc(&d, &index, fixture_model), 0);
+    rho[20] = rho[40] = 1;
+    mu[49] = 1;
+    CU_ASSERT_EQUAL(
+        tsls_diploid_run(&d, g, rho, mu, 4, norm, gp, same), TSLS_ERR_MATCH_IMPOSSIBLE);
+    mu[49] = 0;
+    memset(g, 0, sizeof(g));
+    CU_ASSERT_EQUAL_FATAL(tsls_diploid_run(&d, g, rho, mu, 4, norm, gp, same), 0);
+    for (j = 0; j < 59; j++) {
+        g[j] = TSLS_MISSING_DATA;
+    }
+    CU_ASSERT_EQUAL_FATAL(tsls_diploid_run(&d, g, rho, mu, 4, norm, gp, same), 0);
+    for (j = 0; j < 59; j++) {
+        CU_ASSERT_DOUBLE_EQUAL(gp[3 * j], 4.0 / 9, 1e-14);
+        CU_ASSERT_DOUBLE_EQUAL(gp[3 * j + 1], 4.0 / 9, 1e-14);
+        CU_ASSERT_DOUBLE_EQUAL(gp[3 * j + 2], 1.0 / 9, 1e-14);
+    }
+    tsls_diploid_free(&d);
+    tsls_index_free(&index);
+    tsk_treeseq_free(&ts);
+}
+
 /* With no recombination the first typed call forces both copies onto
  * node 0. The four subsequent calls each give it weight mu per homolog.
  * Every forward normalisation factor is representable, but in reverse
@@ -4266,6 +4311,7 @@ run_with_model(int model)
     test_missing_data();
     test_allele_probabilities();
     test_diploid();
+    test_diploid_replay();
     test_diploid_small_mismatch();
     test_diploid_inputs();
     test_diploid_transitions();
@@ -4319,6 +4365,7 @@ main(int argc, char **argv)
         { "test_windows", test_windows },
         { "test_missing_data", test_missing_data },
         { "test_diploid", test_diploid },
+        { "test_diploid_replay", test_diploid_replay },
         { "test_diploid_small_mismatch", test_diploid_small_mismatch },
         { "test_diploid_inputs", test_diploid_inputs },
         { "test_diploid_transitions", test_diploid_transitions },
