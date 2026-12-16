@@ -392,3 +392,18 @@ class TestMissingRunReplay:
         rho = np.full(ts.num_sites, 1e-4)
         mu = np.full(ts.num_sites, 0.04)
         check_run(alg, reference.node_states(ts, ["A", "C"]), g, rho, mu, 2)
+
+    def test_tiny_entry_after_large_shift(self):
+        tables = tskit.TableCollection(4)
+        for t in (0, 0, 0, 1):
+            tables.nodes.add_row(time=t)
+        for u in range(3):
+            tables.edges.add_row(2 if u == 2 else 0, 4, 3, u)
+        for j in range(4):
+            tables.sites.add_row(j, "A")
+            tables.mutations.add_row(j, 2, "C")
+        ts = tables.tree_sequence()
+        alg = tsls.Diploid(tsls.Index(ts, alleles=["A", "C"]), model="conserving")
+        g = np.array([-1, -1, -1, 2])
+        rho = np.array([0, 0.25, 1e-20, 0])
+        check_run(alg, reference.node_states(ts), g, rho, np.zeros(4), 1)

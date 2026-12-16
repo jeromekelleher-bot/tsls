@@ -5880,12 +5880,10 @@ typedef struct {
 
 static tsk_id_t
 tsls_diploid_events(
-    tsls_diploid_t *self, const tsls_allele_t *g, const double *rho, size_t capacity)
+    tsls_diploid_t *self, const tsls_allele_t *g, const double *rho, bool lazy)
 {
     const tsls_index_t *index = self->state.index;
     const tsk_table_collection_t *tables = index->tree_sequence->tables;
-    const bool lazy
-        = tsls_model_is_conserving(self->state.model) && 2 * capacity <= TSLS_GAP_WIDTH;
     size_t edge = 0, first = 0;
     tsk_id_t j, count = 0, start = 0;
     double scale = 1;
@@ -6528,6 +6526,7 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     tsls_diploid_mixture_t left = { .rank = 1 }, right = left;
     size_t capacity = 1;
     bool anchored = false;
+    bool lazy = tsls_model_is_conserving(state->model);
     tsk_tree_position_t tp;
     tsls_diploid_gap_t *gap = NULL;
     tsk_id_t j, u, start, end, events, e, stop;
@@ -6552,6 +6551,15 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
             ret = TSLS_ERR_BAD_PARAM_VALUE;
             goto out;
         }
+        /* A new donor can have a tiny value left after cancellation
+         * against a previous shift. With nearly deterministic observations
+         * this can be the only appreciable mass. Use the nonnegative
+         * direct recurrence throughout in that case, in both directions. */
+        if (genotypes[j] != TSLS_MISSING_DATA
+            && TSK_MIN(mismatch_probability[j], 1 - mismatch_probability[j])
+                   < sqrt(DBL_EPSILON)) {
+            lazy = false;
+        }
         /* Only heterozygotes after the first can double the rank. */
         if (genotypes[j] == 1) {
             if (anchored && capacity < (size_t) rank) {
@@ -6560,7 +6568,8 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
             anchored = true;
         }
     }
-    events = tsls_diploid_events(self, genotypes, recombination_probability, capacity);
+    events = tsls_diploid_events(self, genotypes, recombination_probability,
+        lazy && 2 * capacity <= TSLS_GAP_WIDTH);
     if (events < m) {
         gap = calloc(1, sizeof(*gap) + TSLS_GAP_ENTRIES * 2 * capacity * sizeof(double));
         if (gap == NULL) {
