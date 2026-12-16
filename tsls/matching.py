@@ -927,7 +927,7 @@ class DiploidResult:
 
 class Diploid(_tsls.Diploid):
     """
-    Jointly impute and phase biallelic genotypes. Experimental.
+    Jointly impute and phase biallelic genotypes.
 
     The homologs copy independently under the specified model. Each
     observed heterozygote couples their paths. See :ref:`sec_likelihood_model`

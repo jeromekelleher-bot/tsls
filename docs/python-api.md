@@ -63,7 +63,7 @@ the classes below.
     The value of missing data in a haplotype or genotype vector.
 ```
 
-## Diploid imputation and phasing (experimental)
+## Diploid imputation and phasing
 
 Build an index once for a biallelic reference. For a reference with
 states "0" and "1", use explicit allele indices so that counts always
