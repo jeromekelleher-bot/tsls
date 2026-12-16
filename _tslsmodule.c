@@ -405,13 +405,14 @@ allele_probabilities_alloc(tsls_allele_probabilities_t *allele_probabilities,
 }
 
 static int
-diploid_alloc(tsls_diploid_t *diploid, const tsls_index_t *index, int model, int flags)
+tsls_diploid_alloc_adapter(
+    tsls_diploid_t *diploid, const tsls_index_t *index, int model, int flags)
 {
     (void) flags;
     return tsls_diploid_alloc(diploid, index, model);
 }
 
-DEFINE_ALGORITHM(Diploid, diploid, diploid_alloc, false)
+DEFINE_ALGORITHM(Diploid, diploid, tsls_diploid_alloc_adapter, false)
 DEFINE_ALGORITHM(Viterbi, viterbi, tsls_viterbi_alloc, true)
 DEFINE_ALGORITHM(PathSampler, path_sampler, tsls_path_sampler_alloc, true)
 DEFINE_ALGORITHM(Forward, forward, tsls_forward_alloc, true)
