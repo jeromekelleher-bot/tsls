@@ -27,6 +27,8 @@ the classes below.
 .. autofunction:: tsls.allele_probabilities
 
 .. autofunction:: tsls.diploid
+
+.. autofunction:: tsls.diploid_map
 ```
 
 ## Matching
@@ -88,7 +90,7 @@ for how the solver trades extra forward steps for lower memory use.
 
 ```{eval-rst}
 .. autoclass:: tsls.Diploid(index, *, model="all_nodes")
-    :members: run
+    :members: run, run_map
 
 .. autoclass:: tsls.DiploidResult
     :members: dosage, log_likelihood

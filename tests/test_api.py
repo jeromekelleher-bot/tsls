@@ -28,6 +28,7 @@ API = [
     "allele_probabilities",
     "backward",
     "diploid",
+    "diploid_map",
     "forward",
     "mismatch_odds",
     "mismatch_probability",

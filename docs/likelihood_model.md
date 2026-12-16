@@ -458,3 +458,69 @@ genotypes and phase probabilities. There is no general error bound for
 these outputs. Comparing results at successive powers of two can reveal
 sensitivity to the cap. Agreement alone cannot establish accuracy when
 both settings discard older phase information.
+
+(sec_diploid_hierarchy)=
+
+## Continuous refresh on the donor ARG
+
+For an unphased target, {meth}`tsls.Diploid.run_map` lets the homologs
+redraw donors along every marginal tree between sites. For example, with
+a constant hazard of $10^{-6}$ per base per homolog and half the hazard
+allocated to subtree redraws, use
+
+```python
+solver = tsls.Diploid(tsls.Index(ts), model="conserving")
+result = solver.run_map(
+    genotypes,
+    positions=[0, ts.sequence_length],
+    hazards=[0, 1e-6 * ts.sequence_length],
+    mismatch=0.001,
+    local_fraction=0.5,
+    rank=4,
+)
+```
+
+The knots specify a piecewise linear cumulative hazard $H$ in genomic
+coordinates. Supply finite, strictly increasing positions covering the
+first through last site and finite, nondecreasing hazards. For a genetic
+map in cM, convert to Morgans by dividing by 100 before applying a rate
+specified per Morgan. Hazard is dimensionless after scaling. Apply the
+per-homolog rate once. Each homolog starts uniformly at the first site,
+so adding a constant to all hazards has no effect. Use {func}`tsls.diploid_map`
+for a single target. The usual {meth}`tsls.Diploid.run` continues to take
+per-site probabilities.
+
+For one fixed forest let $N$ count all nodes incident to an edge. Internal
+nodes and roots are donors. Isolated samples are excluded. Write $U$ for
+uniform averaging and $P_u$ for averaging only within the subtree rooted
+at $u$, including $u$ itself. If the subtree sizes are $m_u$ and
+$D=\sum_u(m_u-1)$, the transition over $[a,b)$ is
+
+$$
+\exp\left((H(b)-H(a))\left[
+(1-f)(U-I)+\frac{fN}{D}\sum_u(P_u-I)
+\right]\right).
+$$
+
+Here $f$ is `local_fraction` in $[0,1]$. Omit the local term if $D=0$.
+Each clock can redraw the same donor. The scaling gives unit mean local
+departure rate under uniform copying before multiplication by $f$.
+Nested or disjoint averaging projections commute, so two linear passes
+over the active forest suffice to apply the exponential to each factor.
+The solver stores a subtree sum per node and factor column when $f>0$.
+Map knots and interpolated values at sites and breakpoints are cached
+for subsequent targets on the same solver.
+
+At a breakpoint, first finish the interval on the left. Apply all edge
+changes together, keeping the mass of continuing node IDs, including
+reparented donors. Redistribute departed mass uniformly over all active
+donors on the right, then score any site at that position. This also
+applies at zero hazard. A donor returning later has lost its previous
+mass. In reverse, departed donors take the right-hand mean before the
+symmetric left-tree transition. An empty forest anywhere in the scored
+span raises {class}`tsls.LibraryError`.
+
+Setting $f=0$ gives continuous global redraws with interval probability
+$1-\exp(-(H(b)-H(a)))$. Processing every boundary can give a different
+result from applying one conserving transition per site gap. Emissions,
+phase ordering, rank reduction and checkpointing are unchanged.
