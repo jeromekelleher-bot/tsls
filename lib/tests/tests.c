@@ -3768,6 +3768,425 @@ test_allele_probabilities_precision(void)
     fixture_free(&fixture);
 }
 
+/* A small dense reference for the diploid algorithm. Keep the joint
+ * weight of every ordered pair of donors for each phase history, including
+ * its mixture weight. Only a merge needs the two marginals. */
+enum { DIPLOID_N = 6, DIPLOID_M = 17 };
+typedef struct {
+    double p[DIPLOID_N][DIPLOID_N];
+} pair_matrix_t;
+
+typedef struct {
+    int count;
+    bool anchored;
+    pair_matrix_t history[4];
+} pair_distribution_t;
+
+/* Apply the transition of each homolog independently, reversing the
+ * source and destination of both when moving towards the first site. */
+static void
+pair_move(const reference_t *ref, tsk_size_t j, double rho, bool forward,
+    pair_distribution_t *d)
+{
+    const tsk_size_t N = ref->num_nodes;
+    double n = reference_num_nodes(ref, j);
+    pair_matrix_t transition = { 0 };
+    tsk_size_t u, v, x, y;
+    double p;
+    int h;
+
+    for (u = 0; u < N; u++) {
+        for (v = 0; v < N; v++) {
+            if (ref->present[(j - 1) * N + u] && ref->present[j * N + v]) {
+                p = rho / n;
+                if (ref->continuous[j * N + u]) {
+                    p += u == v ? 1 - rho : 0;
+                } else if (reference_forced(ref)) {
+                    p = 1 / n;
+                }
+                transition.p[forward ? u : v][forward ? v : u] = p;
+            }
+        }
+    }
+    for (h = 0; h < d->count; h++) {
+        pair_matrix_t next = { 0 };
+        for (u = 0; u < N; u++) {
+            for (v = 0; v < N; v++) {
+                for (x = 0; x < N; x++) {
+                    for (y = 0; y < N; y++) {
+                        next.p[x][y] += d->history[h].p[u][v] * transition.p[u][x]
+                                        * transition.p[v][y];
+                    }
+                }
+            }
+        }
+        d->history[h] = next;
+    }
+}
+
+static void
+pair_merge(pair_matrix_t *joint, tsk_size_t N)
+{
+    double row[DIPLOID_N] = { 0 }, column[DIPLOID_N] = { 0 }, mass = 0;
+    tsk_size_t u, v;
+
+    for (u = 0; u < N; u++) {
+        for (v = 0; v < N; v++) {
+            row[u] += joint->p[u][v];
+            column[v] += joint->p[u][v];
+            mass += joint->p[u][v];
+        }
+    }
+    if (mass > 0) {
+        for (u = 0; u < N; u++) {
+            for (v = 0; v < N; v++) {
+                joint->p[u][v] = row[u] * column[v] / mass;
+            }
+        }
+    }
+}
+
+/* At a heterozygote, place the two orientations in separate histories.
+ * At the first anchor both labels contribute to the same history. Once
+ * full, pool adjacent histories before replacing each pooled matrix by
+ * the independent distribution with the same marginals. */
+static double
+pair_observe(const reference_t *ref, tsk_size_t j, tsls_allele_t g, double mu, int rank,
+    pair_distribution_t *d)
+{
+    const tsk_size_t N = ref->num_nodes;
+    const tsls_allele_t *allele = ref->allele + j * N;
+    pair_distribution_t next = { 0 };
+    int count = d->count * (g == 1 && d->anchored ? 2 : 1);
+    int h, k, swapped;
+    tsk_size_t u, v;
+    double total = 0, p, a, b;
+
+    next.anchored = d->anchored || g == 1;
+    next.count = TSK_MIN(rank, count);
+    for (h = 0; h < d->count; h++) {
+        for (swapped = 0; swapped <= (g == 1); swapped++) {
+            k = h + (d->anchored && swapped ? d->count : 0);
+            if (count > rank) {
+                k /= 2;
+            }
+            for (u = 0; u < N; u++) {
+                a = g == TSLS_MISSING_DATA || allele[u] == (g == 2) ? 1 - mu : mu;
+                for (v = 0; v < N; v++) {
+                    b = g == TSLS_MISSING_DATA || allele[v] == (g > 0) ? 1 - mu : mu;
+                    p = d->history[h].p[swapped ? v : u][swapped ? u : v] * a * b;
+                    next.history[k].p[u][v] += p;
+                    total += p;
+                }
+            }
+        }
+    }
+    CU_ASSERT(total > 0);
+    for (h = 0; h < next.count; h++) {
+        if (count > rank) {
+            pair_merge(&next.history[h], N);
+        }
+        for (u = 0; u < N; u++) {
+            for (v = 0; v < N; v++) {
+                next.history[h].p[u][v] /= total;
+            }
+        }
+    }
+    *d = next;
+    return total;
+}
+
+static pair_matrix_t
+pair_sum(const pair_distribution_t *d, tsk_size_t N)
+{
+    pair_matrix_t sum = { 0 };
+    tsk_size_t u, v;
+    int h;
+
+    for (h = 0; h < d->count; h++) {
+        for (u = 0; u < N; u++) {
+            for (v = 0; v < N; v++) {
+                sum.p[u][v] += d->history[h].p[u][v];
+            }
+        }
+    }
+    return sum;
+}
+
+/* Compare every output, storing all prefix matrices so the reference has
+ * no checkpoint schedule or dependence on the order of the edge changes. */
+static void
+check_diploid(tsls_diploid_t *d, const reference_t *ref, const params_t *params,
+    const tsls_allele_t *g, int rank)
+{
+    const tsk_size_t N = ref->num_nodes, m = ref->num_sites;
+    const double *rho = params->recombination_probability,
+                 *mu = params->mismatch_probability;
+    pair_matrix_t F[DIPLOID_M], B;
+    pair_distribution_t f = { .count = 1 }, b = { .count = 1 };
+    double norm[DIPLOID_M], gp[3 * DIPLOID_M], same[DIPLOID_M];
+    double initial = reference_start_weight(ref, params, 0), c, aligned, total, p;
+    tsk_size_t j, u, v;
+    int a, ret;
+
+    CU_ASSERT_FATAL(N <= DIPLOID_N && m > 0 && m <= DIPLOID_M);
+    ret = tsls_diploid_run(d, g, rho, mu, rank, norm, gp, same);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    for (u = 0; u < N; u++) {
+        for (v = 0; v < N; v++) {
+            if (ref->present[u] && ref->present[v]) {
+                f.history[0].p[u][v] = initial * initial;
+            }
+            b.history[0].p[u][v]
+                = ref->present[(m - 1) * N + u] && ref->present[(m - 1) * N + v];
+        }
+    }
+    for (j = 0; j < m; j++) {
+        if (j > 0) {
+            pair_move(ref, j, rho[j], true, &f);
+        }
+        c = pair_observe(ref, j, g[j], mu[j], rank, &f);
+        CU_ASSERT_DOUBLE_EQUAL(norm[j], c, 1e-10 * c);
+        F[j] = pair_sum(&f, N);
+    }
+    for (j = m; j-- > 0;) {
+        double mass[3] = { 0 };
+        B = pair_sum(&b, N);
+        aligned = total = 0;
+        for (u = 0; u < N; u++) {
+            for (v = 0; v < N; v++) {
+                aligned += F[j].p[u][v] * B.p[u][v];
+                p = F[j].p[u][v] * (B.p[u][v] + B.p[v][u]);
+                mass[ref->allele[j * N + u] + ref->allele[j * N + v]] += p;
+                total += p;
+            }
+        }
+        CU_ASSERT_FATAL(total > 0);
+        for (a = 0; a < 3; a++) {
+            p = g[j] == TSLS_MISSING_DATA ? mass[a] / total : (double) (g[j] == a);
+            CU_ASSERT_DOUBLE_EQUAL(gp[3 * j + (size_t) a], p, 1e-10);
+        }
+        p = g[j] == 1 && b.anchored ? aligned / total : 0;
+        CU_ASSERT_DOUBLE_EQUAL(same[j], p, 1e-10);
+        if (j > 0) {
+            pair_observe(ref, j, g[j], mu[j], rank, &b);
+            pair_move(ref, j, rho[j], false, &b);
+        }
+    }
+}
+
+/* Each of four leaves can switch between two roots or leave the tree.
+ * At least one edge remains. The root mutation and its reversal also
+ * check the inheritance of alleles when the parent links change. */
+static void
+test_diploid_against_reference(void)
+{
+    const double time[] = { 0, 0, 0, 0, 1, 1 };
+    edge_spec_t edges[4 * DIPLOID_M];
+    mutation_spec_t mutations[3 * DIPLOID_M];
+    tsls_allele_t g[DIPLOID_M];
+    double rho[DIPLOID_M], mu[DIPLOID_M];
+    params_t params = { rho, mu, 0, 0, false };
+    tsk_treeseq_t ts;
+    tsls_index_t index;
+    reference_t ref;
+    tsls_diploid_t d;
+    uint64_t seed, rng;
+    tsk_id_t j, u, p;
+    tsk_size_t ne, nm;
+    int rank;
+
+    for (seed = 1; seed <= fixture_repetitions(5, 3); seed++) {
+        rng = seed;
+        ne = nm = 0;
+        for (j = 0; j < DIPLOID_M; j++) {
+            for (u = 0; u < 4; u++) {
+                p = 4 + (tsk_id_t) rng_below(&rng, u == 0 ? 2 : 3);
+                if (p < 6) {
+                    edges[ne++] = (edge_spec_t) { j, j + 1, p, u };
+                }
+            }
+            mutations[nm++] = (mutation_spec_t) { j, 4, "C" };
+            mutations[nm++] = (mutation_spec_t) { j, 0, "A" };
+            mutations[nm++] = (mutation_spec_t) { j, 2, "C" };
+        }
+        build_unit_sites_ts(&ts, DIPLOID_M, DIPLOID_N, time, ne, edges, nm, mutations);
+        reference_init(&ref, &ts, fixture_model);
+        CU_ASSERT_EQUAL_FATAL(tsls_index_init(&index, &ts, NULL, NULL), 0);
+        CU_ASSERT_EQUAL_FATAL(tsls_diploid_alloc(&d, &index, fixture_model), 0);
+        random_rates(&rng, DIPLOID_M, rho, mu);
+        for (j = 0; j < DIPLOID_M; j++) {
+            /* Nine anchors force repeated merges in both directions. */
+            g[j] = j % 2 == 0 ? 1 : (tsls_allele_t) ((int) rng_below(&rng, 4) - 1);
+        }
+        for (rank = 2; rank <= 4; rank += 2) {
+            check_diploid(&d, &ref, &params, g, rank);
+        }
+        constant_rates(DIPLOID_M, 1, 0.5, rho, mu);
+        check_diploid(&d, &ref, &params, g, 4);
+        memset(g, TSLS_MISSING_DATA, sizeof(g));
+        check_diploid(&d, &ref, &params, g, 2);
+        tsls_diploid_free(&d);
+        tsls_index_free(&index);
+        reference_free(&ref);
+        tsk_treeseq_free(&ts);
+    }
+}
+
+/* Between sites 0 and 1 the entire tree disappears, a different tree
+ * enters and leaves, and the original donors return. In the conserving
+ * model only the original donors have mass to redistribute. */
+static void
+test_diploid_transitions(void)
+{
+    const double time[] = { 0, 0, 1, 0, 0, 1 };
+    const edge_spec_t edges[] = { { 0, 1, 2, 0 }, { 0, 1, 2, 1 }, { 1, 2, 5, 3 },
+        { 1, 2, 5, 4 }, { 2, 4, 2, 0 }, { 2, 4, 2, 1 }, { 4, 6, 5, 3 }, { 4, 6, 5, 4 } };
+    const double position[] = { 0, 2, 3, 4, 5 };
+    const mutation_spec_t mutations[]
+        = { { 0, 0, "C" }, { 1, 0, "C" }, { 2, 0, "C" }, { 3, 3, "C" }, { 4, 3, "C" } };
+    tsls_allele_t g[] = { 2, -1, 1, -1, 1 };
+    double rho[] = { 0.3, 0.2, 0.1, 0.4, 0 }, mu[] = { 1, 0, 0, 0.1, 0 };
+    params_t params = { rho, mu, 0, 0, false };
+    double norm[5], gp[15], same[5];
+    tsk_treeseq_t ts;
+    tsls_index_t index;
+    tsls_diploid_t d;
+    reference_t ref;
+
+    build_ts(&ts, 6, 6, time, 8, edges, 5, position, 5, mutations);
+    reference_init(&ref, &ts, fixture_model);
+    CU_ASSERT_EQUAL_FATAL(tsls_index_init(&index, &ts, NULL, NULL), 0);
+    CU_ASSERT_EQUAL_FATAL(tsls_diploid_alloc(&d, &index, fixture_model), 0);
+    check_diploid(&d, &ref, &params, g, 4);
+    rho[1] = 0;
+    if (reference_forced(&ref)) {
+        check_diploid(&d, &ref, &params, g, 2);
+    } else {
+        CU_ASSERT_EQUAL(tsls_diploid_run(&d, g, rho, mu, 2, norm, gp, same),
+            TSLS_ERR_MATCH_IMPOSSIBLE);
+    }
+    rho[1] = 1e-12;
+    check_diploid(&d, &ref, &params, g, 2);
+    tsls_diploid_free(&d);
+    tsls_index_free(&index);
+    reference_free(&ref);
+    tsk_treeseq_free(&ts);
+}
+
+static void
+test_diploid_inputs(void)
+{
+    const double time[] = { 0, 0, 1 };
+    const edge_spec_t edges[] = { { 0, 1, 2, 0 }, { 0, 1, 2, 1 } };
+    const double bad[] = { -0.01, 1.01, NAN, INFINITY };
+    tsls_allele_t g[] = { TSLS_MISSING_DATA, TSLS_MISSING_DATA };
+    double norm[2], gp[6], same[2], rho[] = { 0, 0 }, mu[] = { 0, 0 };
+    tsk_treeseq_t ts;
+    tsls_index_t index;
+    tsls_diploid_t d;
+    size_t i;
+
+    build_plain_forest_ts(&ts, 0, true);
+    CU_ASSERT_EQUAL_FATAL(tsls_index_init(&index, &ts, NULL, NULL), 0);
+    CU_ASSERT_EQUAL(
+        tsls_diploid_alloc(&d, &index, fixture_model), TSLS_ERR_BAD_PARAM_VALUE);
+    tsls_diploid_free(&d);
+    tsls_index_free(&index);
+    tsk_treeseq_free(&ts);
+
+    build_plain_forest_ts(&ts, 0, false);
+    CU_ASSERT_EQUAL_FATAL(tsls_index_init(&index, &ts, NULL, NULL), 0);
+    CU_ASSERT_EQUAL_FATAL(tsls_diploid_alloc(&d, &index, fixture_model), 0);
+    CU_ASSERT_EQUAL(tsls_diploid_run(&d, NULL, NULL, NULL, 4, NULL, NULL, NULL), 0);
+    tsls_diploid_free(&d);
+    tsls_index_free(&index);
+    tsk_treeseq_free(&ts);
+
+    build_unit_sites_ts(&ts, 1, 3, time, 2, edges, 0, NULL);
+    CU_ASSERT_EQUAL_FATAL(tsls_index_init(&index, &ts, NULL, NULL), 0);
+    CU_ASSERT_EQUAL_FATAL(tsls_diploid_alloc(&d, &index, fixture_model), 0);
+    for (i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        CU_ASSERT_EQUAL(tsls_diploid_run(&d, g, &bad[i], mu, 4, norm, gp, same),
+            TSLS_ERR_BAD_PARAM_VALUE);
+        CU_ASSERT_EQUAL(tsls_diploid_run(&d, g, rho, &bad[i], 4, norm, gp, same),
+            TSLS_ERR_BAD_PARAM_VALUE);
+    }
+    g[0] = -2;
+    CU_ASSERT_EQUAL(
+        tsls_diploid_run(&d, g, rho, mu, 4, norm, gp, same), TSLS_ERR_BAD_PARAM_VALUE);
+    g[0] = TSLS_MISSING_DATA;
+    mu[0] = 1;
+    CU_ASSERT_EQUAL(
+        tsls_diploid_run(&d, g, rho, mu, 4, norm, gp, same), TSLS_ERR_MATCH_IMPOSSIBLE);
+    mu[0] = 0.25;
+    CU_ASSERT_EQUAL_FATAL(tsls_diploid_run(&d, g, rho, mu, 4, norm, gp, same), 0);
+    CU_ASSERT_DOUBLE_EQUAL(norm[0], 0.75 * 0.75, 1e-14);
+    CU_ASSERT_DOUBLE_EQUAL(gp[0], 1, 1e-14);
+    CU_ASSERT_DOUBLE_EQUAL(same[0], 0, 1e-14);
+    tsls_diploid_free(&d);
+    tsls_index_free(&index);
+    tsk_treeseq_free(&ts);
+
+    /* With a second site in an empty tree, even a missing call fails. */
+    build_unit_sites_ts(&ts, 2, 3, time, 2, edges, 0, NULL);
+    CU_ASSERT_EQUAL_FATAL(tsls_index_init(&index, &ts, NULL, NULL), 0);
+    CU_ASSERT_EQUAL_FATAL(tsls_diploid_alloc(&d, &index, fixture_model), 0);
+    CU_ASSERT_EQUAL(
+        tsls_diploid_run(&d, g, rho, mu, 4, norm, gp, same), TSLS_ERR_MATCH_IMPOSSIBLE);
+    tsls_diploid_free(&d);
+    tsls_index_free(&index);
+    tsk_treeseq_free(&ts);
+}
+
+/* With no recombination the first typed call forces both copies onto
+ * node 0. The four subsequent calls each give it weight mu per homolog.
+ * Every forward normalisation factor is representable, but in reverse
+ * the joint weight of (0,0) underflows. Check both the posterior at a
+ * missing site and the reverse observation, then reuse the same object. */
+static void
+test_diploid_small_mismatch(void)
+{
+    const double time[] = { 0, 0, 1 };
+    const edge_spec_t edges[] = { { 0, 7, 2, 0 }, { 0, 7, 2, 1 } };
+    mutation_spec_t mutations[7];
+    tsls_allele_t g[] = { -1, 2, -1, 0, 0, 0, 0 };
+    double rho[7] = { 0 }, mu[7] = { 0 };
+    double norm[7], gp[21], same[7];
+    tsk_treeseq_t ts;
+    tsls_index_t index;
+    tsls_diploid_t d;
+    tsk_id_t j;
+
+    for (j = 0; j < 7; j++) {
+        mutations[j] = (mutation_spec_t) { j, 0, "C" };
+    }
+    build_unit_sites_ts(&ts, 7, 3, time, 2, edges, 7, mutations);
+    CU_ASSERT_EQUAL_FATAL(tsls_index_init(&index, &ts, NULL, NULL), 0);
+    CU_ASSERT_EQUAL_FATAL(tsls_diploid_alloc(&d, &index, fixture_model), 0);
+    for (j = 3; j < 7; j++) {
+        mu[j] = 1e-50;
+    }
+    CU_ASSERT_EQUAL(
+        tsls_diploid_run(&d, g, rho, mu, 2, norm, gp, same), TSLS_ERR_MATCH_IMPOSSIBLE);
+    CU_ASSERT_PTR_NULL(d.state.mismatch_probability);
+    g[2] = 2;
+    CU_ASSERT_EQUAL(
+        tsls_diploid_run(&d, g, rho, mu, 2, norm, gp, same), TSLS_ERR_MATCH_IMPOSSIBLE);
+    CU_ASSERT_PTR_NULL(d.state.recombination_probability);
+    for (j = 3; j < 7; j++) {
+        mu[j] = 1e-30;
+    }
+    CU_ASSERT_EQUAL_FATAL(tsls_diploid_run(&d, g, rho, mu, 2, norm, gp, same), 0);
+    CU_ASSERT_DOUBLE_EQUAL(gp[2], 1, 1e-14);
+    for (j = 3; j < 7; j++) {
+        CU_ASSERT_DOUBLE_EQUAL(norm[j], 1e-60, 1e-72);
+    }
+    tsls_diploid_free(&d);
+    tsls_index_free(&index);
+    tsk_treeseq_free(&ts);
+}
+
 static void
 test_diploid(void)
 {
@@ -3840,6 +4259,10 @@ run_with_model(int model)
     test_missing_data();
     test_allele_probabilities();
     test_diploid();
+    test_diploid_small_mismatch();
+    test_diploid_inputs();
+    test_diploid_transitions();
+    test_diploid_against_reference();
     test_pruning();
     test_certain_recombination();
     test_small_recombination();
@@ -3889,6 +4312,10 @@ main(int argc, char **argv)
         { "test_windows", test_windows },
         { "test_missing_data", test_missing_data },
         { "test_diploid", test_diploid },
+        { "test_diploid_small_mismatch", test_diploid_small_mismatch },
+        { "test_diploid_inputs", test_diploid_inputs },
+        { "test_diploid_transitions", test_diploid_transitions },
+        { "test_diploid_against_reference", test_diploid_against_reference },
         { "test_allele_probabilities", test_allele_probabilities },
         { "test_pruning", test_pruning },
         { "test_statistics", test_statistics },
