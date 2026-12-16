@@ -632,7 +632,7 @@ typedef struct {
     tsk_id_t *slot;
     bool *entered;
     tsls_allele_t *allele;
-    size_t block_size, max_donors;
+    size_t num_snapshots, max_donors;
     tsls_diploid_mixture_t *mixtures;
     tsk_id_t *snapshot_nodes;
     /* Rank-dependent storage. Each row has width = twice the capacity. */

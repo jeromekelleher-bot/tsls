@@ -5761,7 +5761,7 @@ tsls_diploid_resize(tsls_diploid_t *self, size_t capacity)
 {
     int ret = 0;
     const size_t width = 2 * capacity;
-    const size_t slots = 2 * self->block_size;
+    const size_t slots = self->num_snapshots;
     const size_t n = self->state.num_nodes + 1;
     const size_t row_size = width * sizeof(double);
 
@@ -5807,9 +5807,10 @@ tsls_diploid_alloc(tsls_diploid_t *self, const tsls_index_t *index, int model)
         }
         self->max_donors = TSK_MAX(self->max_donors, index->num_tree_nodes[j]);
     }
-    /* One snapshot per block and one per site of the block being replayed. */
-    self->block_size = (size_t) sqrt((double) index->num_sites) + 1;
-    slots = 2 * self->block_size;
+    /* Block i uses slot i for its checkpoint and can borrow all later
+     * slots during replay. Thus s slots cover s + (s - 1) + ... + 1 sites. */
+    slots = (size_t) sqrt(2.0 * (double) index->num_sites) + 1;
+    self->num_snapshots = slots;
     self->slot = malloc(n * sizeof(*self->slot));
     self->entered = malloc(n * sizeof(*self->entered));
     self->allele = malloc(n * sizeof(*self->allele));
@@ -6179,7 +6180,8 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
 {
     tsls_state_t *state = &self->state;
     const tsls_index_t *index = state->index;
-    const tsk_id_t m = (tsk_id_t) index->num_sites, block = (tsk_id_t) self->block_size;
+    const tsk_id_t m = (tsk_id_t) index->num_sites;
+    size_t checkpoint = 0, next = 0;
     tsls_diploid_mixture_t left = { .rank = 1 }, right = left;
     size_t capacity = 1;
     bool anchored = false;
@@ -6243,8 +6245,10 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
         if (ret != 0) {
             goto out;
         }
-        if (j % block == 0) {
-            tsls_diploid_snapshot(self, (size_t) (j / block), &left, true);
+        if ((size_t) j == next) {
+            tsls_diploid_snapshot(self, checkpoint, &left, true);
+            next += self->num_snapshots - checkpoint;
+            checkpoint++;
         }
     }
     for (k = 0; k < state->num_likelihood_nodes; k++) {
@@ -6255,20 +6259,20 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     /* The suffix remains at the last site of the block while the prefix
      * is reconstructed. It excludes the current observation at each cut. */
     for (end = m; end > 0; end = start) {
-        start = ((end - 1) / block) * block;
+        checkpoint--;
+        next -= self->num_snapshots - checkpoint;
+        start = (tsk_id_t) next;
         tsls_diploid_move(self, &tp, start, NULL, 0);
-        tsls_diploid_snapshot(self, (size_t) (start / block), &left, false);
+        tsls_diploid_snapshot(self, checkpoint, &left, false);
         for (j = start + 1; j < end; j++) {
             ret = tsls_diploid_forward_site(self, &tp, &left, j, genotypes[j], &unused);
             if (ret != 0) {
                 goto out;
             }
-            tsls_diploid_snapshot(
-                self, self->block_size + (size_t) (j - start), &left, true);
+            tsls_diploid_snapshot(self, checkpoint + (size_t) (j - start), &left, true);
         }
         for (j = end - 1; j >= start; j--) {
-            size_t slot = j == start ? (size_t) (start / block)
-                                     : self->block_size + (size_t) (j - start);
+            size_t slot = checkpoint + (size_t) (j - start);
             tsls_diploid_snapshot(self, slot, &left, false);
             tsls_diploid_decode(self, j);
             ret = tsls_diploid_posterior(self, &left, &right, genotypes[j],
