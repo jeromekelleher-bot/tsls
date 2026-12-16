@@ -7,6 +7,7 @@ import concurrent.futures
 import dataclasses
 import itertools
 import logging
+import operator
 import queue
 import threading
 
@@ -954,13 +955,16 @@ class Diploid(_tsls.Diploid):
         :param mismatch: The mismatch probability per homolog, a scalar or
             an array with one entry per site.
         :param int rank: Maximum number of pairs of haploid donor vectors
-            per direction. Four (default) keeps the last two phase choices
-            explicit. Two keeps only the last choice and can save computation.
-            Both allocate the same workspace. See :ref:`sec_diploid_rank`
-            for when merging older histories is accurate.
+            per direction. Use a positive power of two (default 4). Rank
+            one merges after every heterozygote except the first. Each
+            doubling keeps one more phase choice explicit and can double
+            vector storage. See :ref:`sec_diploid_rank` for the approximation.
         :raises tsls.MatchImpossible: If the genotype sequence has zero weight.
         """
         m = self.index.ts.num_sites
+        rank = operator.index(rank)
+        if rank <= 0 or rank & (rank - 1):
+            raise ValueError("rank must be a positive power of two")
         g = np.asarray(genotypes)
         if g.shape != (m,) or (
             m and (g.dtype.kind not in "iu" or g.min() < -1 or g.max() > 2)
@@ -1178,9 +1182,9 @@ def diploid(ts, genotypes, recombination, mismatch, *, model="all_nodes", rank=4
 
     This builds a :class:`tsls.Index` and a :class:`tsls.Diploid` for
     one run. See :meth:`tsls.Diploid.run` for the inputs and result.
-    The likelihood model defaults to ``all_nodes``. The ``rank`` cap of
-    four (default) or two controls how many pairs of donor vectors are
-    retained per direction. See :ref:`sec_diploid_rank`.
+    The likelihood model defaults to ``all_nodes``. The ``rank`` cap
+    is a positive power of two (default 4) giving the maximum number of
+    donor vector pairs per direction. See :ref:`sec_diploid_rank`.
     """
     return Diploid(Index(ts), model=model).run(
         genotypes, recombination, mismatch, rank=rank

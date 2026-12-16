@@ -322,50 +322,56 @@ $$
 \qquad \sum_{k=1}^{K} w_k = 1.
 $$
 
-The matrix has rank at most $K$. The argument `rank` caps $K$ at two or
-four. The actual matrix rank can be smaller if the vectors are linearly
-dependent.
+The matrix has rank at most $K$. Its actual rank can be smaller if the
+vectors are linearly dependent. The argument `rank` sets an upper bound
+$R$ on $K$. It accepts positive powers of two (1, 2, 4, 8, 16, ...),
+with four as the default.
 
 The first observed heterozygote fixes the homolog labels. Each subsequent
 one introduces two possibilities for each history. Allele 1 can be on
 the same homolog as at the preceding heterozygote or on the other one.
 Homozygous and missing calls introduce no new phase choices.
 
-| Observed heterozygotes passed | Histories before any merging | `rank=2` | `rank=4` (default) |
-|---:|---:|---:|---:|
-| 0 or 1 | 1 | 1 | 1 |
-| 2 | 2 | 2 | 2 |
-| 3 | 4 | 2 | 4 |
-| 4 | 8 | 2 | 4 |
-| 10 | 512 | 2 | 4 |
+| Observed heterozygotes passed | Unmerged histories | `rank=1` | `rank=2` | `rank=4` | `rank=8` |
+|---:|---:|---:|---:|---:|---:|
+| 0 or 1 | 1 | 1 | 1 | 1 | 1 |
+| 2 | 2 | 1 | 2 | 2 | 2 |
+| 3 | 4 | 1 | 2 | 4 | 4 |
+| 4 | 8 | 1 | 2 | 4 | 8 |
+| 10 | 512 | 1 | 2 | 4 | 8 |
 
 When doubling would exceed the cap, the algorithm merges histories that
-differ only in the oldest retained phase choice. Rank two keeps the most
-recent choice explicit, and rank four keeps the two most recent choices.
-Older observations still affect the weights and donor vectors. Each pass
-counts heterozygotes from its own end of the sequence. With at most two
-heterozygotes in the entire query, both settings are exact up to rounding.
-With three, rank four is still exact.
+differ only in the oldest retained phase choice. A cap of $R=2^b$ keeps
+the last $b$ choices explicit in each direction. Rank one therefore
+merges at every heterozygote after the first. Each doubling of the cap
+retains one more choice. Older observations still affect the weights and
+donor vectors. If the entire query contains at most $b+1$ heterozygotes,
+neither pass merges any histories and the calculation is exact up to
+rounding.
 
 ### Storage and computation
 
 A dense matrix needs $n_j^2$ values at site $j$. The factorisation needs
 $2K n_j$ vector entries and $K$ weights per direction. For example, with
 10,000 donors a dense matrix has 100 million entries. At the cap, rank
-two uses 40,000 vector entries and rank four uses 80,000. Combining the
-two passes for a posterior requires comparing every forward component
-with every backward component, up to 4 pairs at rank two or 16 at rank
-four.
+four uses 80,000 vector entries and rank eight uses 160,000. Combining
+the two passes for a posterior requires comparing every forward component
+with every backward component. Doubling the cap can quadruple this work,
+from 16 pairs at rank four to 64 at rank eight. The solver processes one
+forward component at a time to keep temporary storage linear in the cap.
 
-The current C implementation **allocates space for rank four at both
-settings** so that the same object can run either rank. Selecting rank
-two can reduce computation but does not reduce the allocated workspace.
+For a query with $h$ observed heterozygotes, the solver allocates space
+for $C=\min(R,2^{\max(0,h-1)})$ components. For example, with three
+heterozygotes even `rank=32` needs room for only four components.
+A {class}`tsls.Diploid` object reuses this space across runs with the same
+$C$ and resizes it when $C$ changes.
+
 For $m$ sites the solver saves forward vectors at intervals of about
 $\sqrt{m}$ sites and reconstructs one interval at a time during the
 backward pass. Each saved matrix has room for the largest donor set at
-any site. With the fixed capacity of four, working storage is therefore
-$O(n + \sqrt{m}\,\max_j n_j)$, in addition to the index and $O(m)$
-output arrays. Reconstructing the forward vectors adds no approximation.
+any site. Working storage is $O(C(n + \sqrt{m}\,\max_j n_j))$, in
+addition to the index and $O(m)$ output arrays. Reconstructing the
+forward vectors adds no approximation.
 
 ### When is a merge accurate?
 
@@ -408,6 +414,6 @@ The algorithm merges by age without checking these conditions. The
 formula measures one merge. Later observations can favour a pair whose
 weight changed, and repeated merges can affect the likelihood, imputed
 genotypes and phase probabilities. There is no general error bound for
-these outputs. Start with `rank=4` and compare with `rank=2` on the same
-data to assess sensitivity. Agreement alone cannot establish accuracy
-because both settings can discard the same older phase information.
+these outputs. Comparing results at successive powers of two can reveal
+sensitivity to the cap. Agreement alone cannot establish accuracy when
+both settings discard older phase information.

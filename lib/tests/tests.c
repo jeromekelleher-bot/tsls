@@ -3771,7 +3771,7 @@ test_allele_probabilities_precision(void)
 /* A small dense reference for the diploid algorithm. Keep the joint
  * weight of every ordered pair of donors for each phase history, including
  * its mixture weight. Only a merge needs the two marginals. */
-enum { DIPLOID_N = 6, DIPLOID_M = 17 };
+enum { DIPLOID_N = 6, DIPLOID_M = 17, DIPLOID_TEST_RANK = 32 };
 typedef struct {
     double p[DIPLOID_N][DIPLOID_N];
 } pair_matrix_t;
@@ -3779,7 +3779,7 @@ typedef struct {
 typedef struct {
     int count;
     bool anchored;
-    pair_matrix_t history[4];
+    pair_matrix_t history[DIPLOID_TEST_RANK];
 } pair_distribution_t;
 
 /* Apply the transition of each homolog independently, reversing the
@@ -3930,6 +3930,7 @@ check_diploid(tsls_diploid_t *d, const reference_t *ref, const params_t *params,
     int a, ret;
 
     CU_ASSERT_FATAL(N <= DIPLOID_N && m > 0 && m <= DIPLOID_M);
+    CU_ASSERT_FATAL(rank <= DIPLOID_TEST_RANK);
     ret = tsls_diploid_run(d, g, rho, mu, rank, norm, gp, same);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     for (u = 0; u < N; u++) {
@@ -4019,13 +4020,15 @@ test_diploid_against_reference(void)
             /* Nine anchors force repeated merges in both directions. */
             g[j] = j % 2 == 0 ? 1 : (tsls_allele_t) ((int) rng_below(&rng, 4) - 1);
         }
-        for (rank = 2; rank <= 4; rank += 2) {
+        for (rank = 1; rank <= DIPLOID_TEST_RANK; rank *= 2) {
             check_diploid(&d, &ref, &params, g, rank);
+            CU_ASSERT_EQUAL(d.width, 2 * rank);
         }
         constant_rates(DIPLOID_M, 1, 0.5, rho, mu);
         check_diploid(&d, &ref, &params, g, 4);
         memset(g, TSLS_MISSING_DATA, sizeof(g));
-        check_diploid(&d, &ref, &params, g, 2);
+        check_diploid(&d, &ref, &params, g, DIPLOID_TEST_RANK);
+        CU_ASSERT_EQUAL(d.width, 2);
         tsls_diploid_free(&d);
         tsls_index_free(&index);
         reference_free(&ref);
@@ -4209,6 +4212,10 @@ test_diploid(void)
     CU_ASSERT_EQUAL_FATAL(tsls_diploid_alloc(&d, &index, fixture_model), 0);
     CU_ASSERT_EQUAL(
         tsls_diploid_run(&d, g, rho, mu, 3, norm, gp, same), TSLS_ERR_BAD_PARAM_VALUE);
+    for (rank = -1; rank <= 0; rank++) {
+        CU_ASSERT_EQUAL(tsls_diploid_run(&d, g, rho, mu, rank, norm, gp, same),
+            TSLS_ERR_BAD_PARAM_VALUE);
+    }
     g[2] = 3;
     CU_ASSERT_EQUAL(
         tsls_diploid_run(&d, g, rho, mu, 2, norm, gp, same), TSLS_ERR_BAD_PARAM_VALUE);
@@ -4217,7 +4224,7 @@ test_diploid(void)
         tsls_diploid_run(&d, g, rho, mu, 2, norm, gp, same), TSLS_ERR_MATCH_IMPOSSIBLE);
     CU_ASSERT_PTR_NULL(d.state.mismatch_probability);
     g[2] = 1;
-    for (rank = 2; rank <= 4; rank += 2) {
+    for (rank = 1; rank <= 8; rank *= 2) {
         CU_ASSERT_EQUAL_FATAL(tsls_diploid_run(&d, g, rho, mu, rank, norm, gp, same), 0);
         CU_ASSERT_PTR_NULL(d.state.recombination_probability);
         CU_ASSERT_DOUBLE_EQUAL(norm[0], 4.0 / 9, 1e-14);

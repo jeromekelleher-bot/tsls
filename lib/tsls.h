@@ -610,22 +610,19 @@ typedef struct {
     size_t leave_capacity;
 } tsls_allele_probabilities_t;
 
-/* A mixture of up to four pairs of donor vectors. Columns 2i and
- * 2i+1 are the homologs of history i. */
+/* Each history has a weight and two columns of donor values. */
 typedef struct {
-    double value[8];
-} tsls_diploid_row_t;
-
-typedef struct {
-    int rank;
+    size_t rank;
     bool anchored;
-    double weight[4];
+    double *weight;
 } tsls_diploid_mixture_t;
 
+/* A possible orientation before reduction at a site. */
 typedef struct {
-    tsk_id_t node;
-    tsls_diploid_row_t row;
-} tsls_diploid_entry_t;
+    size_t source[2];
+    double scale[2][2];
+    double weight;
+} tsls_diploid_branch_t;
 
 /* The tree's likelihood_nodes list holds all active donors. slot is its
  * inverse, or TSK_NULL for an absent node. entered marks discontinuities
@@ -635,10 +632,13 @@ typedef struct {
     tsk_id_t *slot;
     bool *entered;
     tsls_allele_t *allele;
-    tsls_diploid_row_t *forward, *backward;
     size_t block_size, max_donors;
     tsls_diploid_mixture_t *mixtures;
-    tsls_diploid_entry_t *snapshots;
+    tsk_id_t *snapshot_nodes;
+    /* Rank-dependent storage. Each row has width = twice the capacity. */
+    size_t width;
+    double *forward, *backward, *snapshots, *weights, *scratch;
+    tsls_diploid_branch_t *branches;
 } tsls_diploid_t;
 
 int tsls_compressed_matrix_alloc(
@@ -743,8 +743,10 @@ int tsls_allele_probabilities_run(tsls_allele_probabilities_t *self,
 int tsls_diploid_alloc(tsls_diploid_t *self, const tsls_index_t *index, int model);
 int tsls_diploid_free(tsls_diploid_t *self);
 /* Biallelic genotypes are counts of allele 1 or TSLS_MISSING_DATA.
- * rank is 2 or 4. Write three genotype probabilities in count order per
- * site, one normalisation factor per site, and at each heterozygote the
+ * rank is a positive power of two. The workspace is resized for the
+ * number of histories reachable in this run, up to rank. Write three
+ * genotype probabilities in count order per site, one normalisation
+ * factor per site, and at each heterozygote the
  * probability of the same phase at the next heterozygote (zero elsewhere,
  * including at the last heterozygote). */
 int tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,

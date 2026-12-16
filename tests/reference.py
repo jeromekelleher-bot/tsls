@@ -430,6 +430,8 @@ def diploid_factors(A, present, continuous, g, rho, mu, model, rank):
     A history is a weight and two donor vectors. Order histories by the
     phase links from newest to oldest, so adjacent pairs can be merged.
     """
+    if rank <= 0 or rank & (rank - 1):
+        raise ValueError("rank must be a positive power of two")
     m = len(g)
     n, _ = model_arguments(present, model)
     T = [transition_matrix(present, continuous, rho, model, j) for j in range(m)]

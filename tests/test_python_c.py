@@ -1738,6 +1738,9 @@ class TestDiploid:
             d.run([0, 1], RATE, RATE)
         with pytest.raises(ValueError):
             d.run([0, 1], RATE[:2], RATE)
+        for rank in [-1, 0, 3, 6]:
+            with pytest.raises(ValueError):
+                d.run([1, 1], RATE[:2], RATE[:2], rank=rank)
         with pytest.raises(ValueError):
             d.run([1, 3], RATE[:2], RATE[:2])
         with pytest.raises(_tsls.MatchImpossible):

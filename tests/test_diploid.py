@@ -80,7 +80,7 @@ def test_likelihoods_sum_to_one(panel):
 
 
 @pytest.mark.parametrize("model", reference.MODELS)
-@pytest.mark.parametrize("rank", [2, 4])
+@pytest.mark.parametrize("rank", [1, 2, 4, 8, 16, 32])
 def test_factors(panel, model, rank):
     ts, states = panel
     m = ts.num_sites
@@ -134,7 +134,7 @@ def test_against_reference(panel, model, alleles):
     algorithm = tsls.Diploid(tsls.Index(ts, alleles=alleles), model=model)
     rng = np.random.default_rng(42)
     m = ts.num_sites
-    for rank in [2, 4]:
+    for rank in [1, 2, 4, 8, 16, 32]:
         for g in [
             np.full(m, -1),
             np.ones(m, int),
@@ -238,11 +238,14 @@ def test_inputs(panel):
             algorithm.run(g, rate, 0)
         with pytest.raises(ValueError):
             algorithm.run(g, 0, rate)
-    with pytest.raises(ValueError):
-        algorithm.run(g, 0, 0, rank=3)
+    for rank in [-4, -1, 0, 3, 6, 12, 31]:
+        with pytest.raises(ValueError, match="rank"):
+            algorithm.run(g, 0, 0, rank=rank)
+    with pytest.raises(TypeError):
+        algorithm.run(g, 0, 0, rank=2.5)
 
 
-@pytest.mark.parametrize("rank", [2, 4])
+@pytest.mark.parametrize("rank", [1, 2, 4, 8, 16, 32])
 def test_conserving_haploid_products(panel, rank):
     ts, states = panel
     index = tsls.Index(ts, alleles=["0", "1"])
@@ -307,3 +310,31 @@ def test_back_mutation():
         np.full(3, 0.01),
         4,
     )
+
+
+@pytest.mark.parametrize("model", reference.MODELS)
+def test_change_rank(panel, model):
+    ts, states = panel
+    algorithm = tsls.Diploid(tsls.Index(ts, alleles=["0", "1"]), model=model)
+    m = ts.num_sites
+    rho = np.linspace(0.01, 0.1, m)
+    mu = np.full(m, 0.02)
+    g = np.full(m, -1)
+    g[::3] = 1
+    original = algorithm.run(g, rho, mu)
+    for rank in [32, 1, 8, 2, 64, 4]:
+        check_run(algorithm, states, g, rho, mu, rank)
+    repeated = algorithm.run(g, rho, mu, rank=4)
+    for name in vars(original):
+        np.testing.assert_array_equal(getattr(original, name), getattr(repeated, name))
+
+    # Seven anchors produce at most 64 histories. A very large cap
+    # should use just that space and reproduce the exact pair matrix.
+    g[19:] = -1
+    exact = reference.diploid(*states, g, rho, mu, model)
+    result = algorithm.run(g, rho, mu, rank=1 << 30)
+    for x, y in zip(
+        (result.genotype_probabilities, result.same_phase, result.normalisation_factor),
+        exact,
+    ):
+        np.testing.assert_allclose(x, y, atol=1e-11, rtol=1e-10)
