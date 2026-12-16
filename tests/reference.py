@@ -367,7 +367,7 @@ def transition_matrix(present, continuous, rho, model, j):
     return T
 
 
-def diploid(A, present, continuous, g, rho, mu, model):
+def diploid(A, present, continuous, g, rho, mu, model, T=None):
     """Dense donor-pair smoother. F includes the current emission, B excludes it.
 
     Orient each matrix at the nearest heterozygote on its side of the cut.
@@ -375,7 +375,8 @@ def diploid(A, present, continuous, g, rho, mu, model):
     """
     m, N = A.shape
     n, _ = model_arguments(present, model)
-    T = [transition_matrix(present, continuous, rho, model, j) for j in range(m)]
+    if T is None:
+        T = [transition_matrix(present, continuous, rho, model, j) for j in range(m)]
 
     def observe(matrix, j):
         if g[j] == 1:
@@ -424,7 +425,7 @@ def merge_histories(first, second):
     return w + v, a * p + b * x, a * q + b * y
 
 
-def diploid_factors(A, present, continuous, g, rho, mu, model, rank):
+def diploid_factors(A, present, continuous, g, rho, mu, model, rank, T=None):
     """The rank-limited algorithm, storing explicit vectors for every site.
 
     A history is a weight and two donor vectors. Order histories by the
@@ -434,7 +435,8 @@ def diploid_factors(A, present, continuous, g, rho, mu, model, rank):
         raise ValueError("rank must be a positive power of two")
     m = len(g)
     n, _ = model_arguments(present, model)
-    T = [transition_matrix(present, continuous, rho, model, j) for j in range(m)]
+    if T is None:
+        T = [transition_matrix(present, continuous, rho, model, j) for j in range(m)]
 
     def observe(histories, j, anchored):
         if g[j] == 1:
