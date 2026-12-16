@@ -11,7 +11,9 @@ arm, beating an earlier timing or beating Beagle does not end the search.
 Benchmark the current models on simulations and full-reference rice
 windows. Choose one validated model and rank for all 50 individuals on
 four complete arms. First exploit the ARG structure, then tune the
-implementation. Deliver the measured cost and accuracy of all 200 runs.
+implementation. **Reserve the 200 runs for final validation.** Do not
+launch a full cohort for baseline measurements or during optimisation.
+First pass the [feasibility check](#cohort-feasibility-check) below.
 
 Start from freshly fetched upstream main in both repositories. Use separate
 worktrees for the unchanged tsls baseline and candidate. The starting points
@@ -256,19 +258,48 @@ a previous hierarchy timing is a baseline for conserving.
    and flanking data. Track the highly heterozygous target 3 separately.
    Use these cases for paired timings. Score cropped Beagle comparisons
    only with equivalent context or mark the extra flanking data explicitly.
-4. Scale to whole chromosome 3 right on contrasting targets, then to the
-   largest arm, chromosome 2 right. Check top candidates on all arms.
+4. Use window timings and memory estimates to decide when a single arm
+   is affordable. Then test chromosome 3 right on contrasting targets,
+   followed by the largest arm, chromosome 2 right. Limit these trials
+   to a few targets per arm while optimising.
    Choose the best model and rank using development accuracy, CPU and peak
    memory. Start with conserving at rank four and check what rank two saves
    and loses. Document the choice before the cohort run. Keep predictions
    independent across chromosome arms and continuous within each arm.
-5. **Run that setting on all 50 individuals on all four arms** (chromosomes
-   2 and 3, left and right). Expect 200 results, 252,855,800 hidden calls
-   and 40,848 phase links. Validate counts and resume interrupted work by
-   input and build hash. Expand to additional full-cohort settings when
-   they resolve a material tradeoff. If a case fails, locate the bottleneck,
-   improve the implementation and retry. Never replace a measured arm with
-   a slice extrapolation.
+5. Complete the feasibility check below for the selected build and setting.
+
+### Cohort feasibility check
+
+**Before launching any full cohort**, record the following in the run log.
+
+* Measure whole-arm throughput on a small sample spanning typical and
+  high heterozygosity. Include target 3 as a stress case. Check each arm
+  and test the intended worker count on the largest arm. Measure combined
+  peak memory with the shared index and all worker workspaces resident.
+* Estimate total CPU hours and elapsed time for all 200 solves. For each
+  arm, add setup time once to the time for 50 targets at the measured
+  concurrent throughput. Include output and account for the actual mix
+  of heterozygosity. Report expected and conservative estimates, the
+  planned worker count and memory headroom. Do not assume linear scaling
+  with CPU count.
+* State whether the estimated runtime is practical on this VM and why.
+  If the run would take days, memory is tight or the estimate is unreliable,
+  defer the cohort. Profile and optimise further or refine the estimate
+  with a small trial, then repeat this check. If no practical configuration
+  remains after exhausting the optimisation options, report the measured
+  limitation and leave the cohort pending.
+
+### Final cohort validation
+
+Once the check passes, **run the selected setting on all 50 individuals
+on all four arms** (chromosomes 2 and 3, left and right). Compare actual
+throughput and memory with the forecast after the first batch. Pause and
+reassess if the forecast no longer holds. Expect 200 results, 252,855,800
+hidden calls and 40,848 phase links. Validate counts and resume interrupted
+work by input and build hash. Expand to additional full-cohort settings
+only when they resolve a material tradeoff. If a case fails, locate the
+bottleneck, improve the implementation and retry. Never replace a measured
+arm with a slice extrapolation.
 
 ### Reporting and iteration
 
