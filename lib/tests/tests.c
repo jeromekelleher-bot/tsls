@@ -3916,8 +3916,8 @@ pair_sum(const pair_distribution_t *d, tsk_size_t N)
 /* Compare every output, storing all prefix matrices so the reference has
  * no checkpoint schedule or dependence on the order of the edge changes. */
 static void
-check_diploid(tsls_diploid_t *d, const reference_t *ref, const params_t *params,
-    const tsls_allele_t *g, int rank)
+check_diploid_map(tsls_diploid_t *d, const reference_t *ref, const params_t *params,
+    const tsls_allele_t *g, int rank, const tsls_hazard_map_t *map)
 {
     const tsk_size_t N = ref->num_nodes, m = ref->num_sites;
     const double *rho = params->recombination_probability,
@@ -3931,7 +3931,11 @@ check_diploid(tsls_diploid_t *d, const reference_t *ref, const params_t *params,
 
     CU_ASSERT_FATAL(N <= DIPLOID_N && m > 0 && m <= DIPLOID_M);
     CU_ASSERT_FATAL(rank <= DIPLOID_TEST_RANK);
-    ret = tsls_diploid_run(d, g, rho, mu, rank, norm, gp, same);
+    if (map == NULL) {
+        ret = tsls_diploid_run(d, g, rho, mu, rank, norm, gp, same);
+    } else {
+        ret = tsls_diploid_run_map(d, g, map, mu, rank, norm, gp, same);
+    }
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     for (u = 0; u < N; u++) {
         for (v = 0; v < N; v++) {
@@ -3974,6 +3978,55 @@ check_diploid(tsls_diploid_t *d, const reference_t *ref, const params_t *params,
             pair_move(ref, j, rho[j], false, &b);
         }
     }
+}
+
+static void
+check_diploid(tsls_diploid_t *d, const reference_t *ref, const params_t *params,
+    const tsls_allele_t *g, int rank)
+{
+    check_diploid_map(d, ref, params, g, rank, NULL);
+}
+
+/* On a three-node star only the root redraws locally. Its projection
+ * equals the global one but the rate has a factor N/D = 3/2. */
+static void
+test_diploid_map(void)
+{
+    const double time[] = { 0, 0, 1 };
+    const edge_spec_t edges[] = { { 0, 7, 2, 0 }, { 0, 7, 2, 1 } };
+    const double x[] = { 0, 2, 6 }, h[] = { 0, 0, 1 };
+    tsls_hazard_map_t map = { 3, x, h, .5 };
+    tsls_allele_t g[] = { 1, -1, 1, 1, 0, -1, 1 };
+    mutation_spec_t mutations[7];
+    double rho[7], mu[7], norm[7], gp[21], same[7];
+    params_t params = { rho, mu, 0, 0, false };
+    tsk_treeseq_t ts;
+    tsls_index_t index;
+    tsls_diploid_t d;
+    reference_t ref;
+    tsk_id_t j;
+    for (j = 0; j < 7; j++) {
+        mutations[j] = (mutation_spec_t) { j, j % 2, "C" };
+        rho[j] = j <= 2 ? 0 : -expm1(-.25 * 1.25);
+        mu[j] = .02;
+    }
+    build_unit_sites_ts(&ts, 7, 3, time, 2, edges, 7, mutations);
+    reference_init(&ref, &ts, TSLS_MODEL_CONSERVING);
+    CU_ASSERT_EQUAL_FATAL(tsls_index_init(&index, &ts, NULL, NULL), 0);
+    CU_ASSERT_EQUAL_FATAL(tsls_diploid_alloc(&d, &index, TSLS_MODEL_CONSERVING), 0);
+    check_diploid_map(&d, &ref, &params, g, 2, &map);
+    map.local_fraction = NAN;
+    CU_ASSERT_EQUAL(tsls_diploid_run_map(&d, g, &map, mu, 2, norm, gp, same),
+        TSLS_ERR_BAD_PARAM_VALUE);
+    map.local_fraction = 0;
+    for (j = 3; j < 7; j++)
+        rho[j] = -expm1(-.25);
+    check_diploid_map(&d, &ref, &params, g, 4, &map);
+    check_diploid(&d, &ref, &params, g, 4);
+    tsls_diploid_free(&d);
+    tsls_index_free(&index);
+    reference_free(&ref);
+    tsk_treeseq_free(&ts);
 }
 
 /* Each of four leaves can switch between two roots or leave the tree.
@@ -4268,6 +4321,7 @@ run_with_model(int model)
     test_diploid();
     test_diploid_small_mismatch();
     test_diploid_inputs();
+    test_diploid_map();
     test_diploid_transitions();
     test_diploid_against_reference();
     test_pruning();
@@ -4320,6 +4374,7 @@ main(int argc, char **argv)
         { "test_missing_data", test_missing_data },
         { "test_diploid", test_diploid },
         { "test_diploid_small_mismatch", test_diploid_small_mismatch },
+        { "test_diploid_map", test_diploid_map },
         { "test_diploid_inputs", test_diploid_inputs },
         { "test_diploid_transitions", test_diploid_transitions },
         { "test_diploid_against_reference", test_diploid_against_reference },
