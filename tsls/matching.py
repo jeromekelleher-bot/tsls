@@ -958,7 +958,8 @@ class Diploid(_tsls.Diploid):
             per direction. Use a positive power of two (default 4). Rank
             one merges after every heterozygote except the first. Each
             doubling keeps one more phase choice explicit and can double
-            vector storage. See :ref:`sec_diploid_rank` for the approximation.
+            vector storage. See :ref:`sec_diploid_rank` for the approximation
+            and :ref:`sec_diploid_checkpoints` for memory use and replay.
         :raises tsls.MatchImpossible: If the genotype sequence has zero weight.
         """
         m = self.index.ts.num_sites

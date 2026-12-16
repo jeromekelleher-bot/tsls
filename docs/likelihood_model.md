@@ -357,62 +357,84 @@ $2K n_j$ vector entries and $K$ weights per direction. For example, with
 four uses 80,000 vector entries and rank eight uses 160,000. Combining
 the two passes for a posterior requires comparing every forward component
 with every backward component. Doubling the cap can quadruple this work,
-from 16 pairs at rank four to 64 at rank eight. The solver processes one
+from 16 pairs at rank four to 64 at rank eight. The direct path processes one
 forward component at a time to keep temporary storage linear in the cap.
 
 For a query with $h$ observed heterozygotes, the solver allocates space
 for $C=\min(R,2^{\max(0,h-1)})$ components. For example, with three
 heterozygotes even `rank=32` needs room for only four components.
-A {class}`tsls.Diploid` object reuses this space across runs with the same
-$C$ and resizes it when $C$ changes.
+A {class}`tsls.Diploid` object reuses the workspace while the effective
+capacity and number of checkpoint slots stay the same. For concurrent
+queries, share the index and give each worker its own solver.
 
 (sec_diploid_checkpoints)=
 
 ### Forward checkpoints and memory use
 
-To compute a posterior at site $j$, the solver combines the forward
-distribution through site $j$ with the backward weights for observations
-strictly after $j$. The two passes visit sites in opposite orders.
-Keeping every forward distribution until the backward pass reaches it
-would require storage proportional to the number of sites.
+At site $j$ the posterior combines a prefix through $j$ and a suffix
+strictly after $j$. Keeping all the prefixes would need $m$ snapshots
+for $m$ sites. Instead the solver saves checkpoints, then replays blocks
+of the prefix as it works backwards. Each snapshot includes donor IDs,
+the two columns per component, component weights and orientation state.
+Donor IDs matter because the active list may have a different order when
+the same tree is reached from the other direction.
 
-Instead, the forward pass divides the $m$ sites into blocks of $B$ sites
-and saves a **checkpoint** after processing the first site of each block.
-This snapshot records the active donor IDs, both donor vectors for each
-component, the mixture weights, the number of components and whether the
-pass has encountered a heterozygote.
+The direct algorithm treats every site as an event. With $E$ events the
+solver reserves $S=\lfloor\sqrt{2E}\rfloor+1$ slots. Block $i$, numbered
+from zero, contains at most $S-i$ events. During replay, checkpoint $i$
+occupies slot $i$. The later checkpoints have already been consumed and
+their slots can hold the remaining prefixes of this block. For example,
+15 events occupy three blocks. The checkpoints are at events 0, 6
+and 11. After processing events 11 through 14 the solver reuses those slots for
+events 7 through 10 from checkpoint 6.
 
-For example, with 15 sites and blocks of four, the solver saves
-checkpoints at sites 0, 4, 8 and 12. It then works from right to left.
+With 100,000 events, at most 10,000 donors per site and $C=4$, the
+448 slots reserve about 287 MB for double-precision vectors, compared
+with 64 GB for all 100,000 prefixes. Including live rows over $n$ nodes,
+donor IDs and the event schedule, the workspace takes
+$O(C(n + \sqrt{E}\max_j n_j) + m)$ in addition to the index and outputs.
 
-1. Restore the checkpoint at site 12. Repeat the forward steps at sites
-   13 and 14, temporarily saving both distributions.
-2. Visit sites 14, 13 and 12 in reverse order, combining each saved
-   distribution with the current backward weights.
-3. Keep the backward weights for site 11. Restore the checkpoint at
-   site 8 and reuse the temporary space for sites 9, 10 and 11.
-   Continue in this way to site 0.
+### Missing stretches in the conserving model
 
-Each site outside the checkpoints gets one extra forward step. The total
-work is therefore about two forward passes and one backward pass.
-Replaying the forward steps adds no approximation.
+With `model="conserving"`, missing observations leave the normalised
+prefix unchanged after transition. The reverse pass can defer the
+corresponding common multiplier. Between two observations a surviving
+column value has the form $P(x+S)$, where only the common scale $P$ and
+column shift $S$ change. In the prefix the increment before rescaling is
+$(\rho+(1-\rho)L)/n_j$, where $L$ is the mass of donors that lost
+continuity. In the suffix the increment is $\rho$ times the previous mean,
+and a discontinuous donor receives the entire mean. Each tree boundary
+is processed even when it contains no site. Changing parents alone
+preserves continuity.
 
-Short blocks require more checkpoints. Long blocks need more temporary
-space. There are $\lceil m/B\rceil$ checkpoints and at most $B-1$ extra
-distributions in a block. The approximate sum $m/B+B$ is smallest at
-$B=\sqrt{m}$. The solver chooses $B=\lfloor\sqrt{m}\rfloor+1$ internally
-and reserves $B$ slots for each purpose. The block size is independent of
-`rank` and requires no user tuning.
+The first site, observed sites and frame restarts are events. A frame
+covers at most 128 sites, including its initial event. The solver starts
+another event before the common scale would fall below one half or the
+interval would exceed 2,048 edge insertions. During reverse replay it
+reconstructs the frame and temporarily logs overwritten prefix rows for
+new donors. Undoing these writes recovers earlier rows without dividing
+by a transition probability. Runs with more than 16 reachable components,
+or with an observed emission probability within the square root of
+machine epsilon of zero, use direct updates. This avoids an unbounded
+matrix cache and protects tiny probabilities against cancellation.
 
-Each slot has room for $2C$ vectors over the largest donor set at any
-site. For example, with 100,000 sites, at most 10,000 donors per site and
-$C=4$, the solver reserves 634 slots. Their vector entries alone take
-about 406 MB in double precision, compared with 64 GB for 100,000
-equally sized slots. These figures exclude donor IDs, mixture weights
-and the live forward and backward vectors. Including the live vectors
-over all $n$ nodes, working storage is
-$O(C(n + \sqrt{m}\,\max_j n_j))$, in addition to the index and $O(m)$
-output arrays.
+For a missing site, the whole-tree dot product of a forward and a
+backward column is the same on either side of the transition because
+$(Tf)^Tg=f^T(T^Tg)$. Each frame computes these totals once at the last
+missing site. Earlier missing sites visit subtrees carrying the
+non-ancestral allele, stopping at nested mutations. Subtraction gives
+the ancestral contribution. Internal donors count once each. This
+retains individual donor products, including variation within subtrees.
+
+For a frame with $N$ active donors at most, $D$ edge changes, $M$
+mutations and $A$ visits to non-ancestral donors, the gap work is
+$O((N+A+1)C^2 + DC + M)$ plus $O(C^2)$ per site for combining the
+mixtures. Frequent observations, extensive tree changes or mutations
+covering much of the tree reduce the saving. In the worst case the
+direct and compressed paths both take work proportional to the number
+of donors times the squared rank per site. The grouping changes the
+order of floating-point operations. Link calls very close to one half
+can therefore differ at roundoff precision.
 
 ### When is a merge accurate?
 
