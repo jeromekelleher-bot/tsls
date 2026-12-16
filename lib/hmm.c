@@ -5784,7 +5784,7 @@ tsls_diploid_resize(tsls_diploid_t *self, size_t capacity, size_t events)
         tsls_diploid_free_vectors(self);
         /* Bound the pair cache independently of the requested rank. */
         if (self->children.first != NULL && width <= 32) {
-            self->overlap = calloc(width, row_size);
+            self->overlap = calloc(3 * width, row_size);
             if (self->overlap == NULL) {
                 ret = TSLS_ERR_NO_MEMORY;
                 goto out;
@@ -6111,18 +6111,31 @@ tsls_diploid_observe(tsls_diploid_t *self, double *rows, tsls_diploid_mixture_t 
             }
         }
     }
-    for (k = 0; k < state->num_likelihood_nodes; k++) {
-        u = state->likelihood_nodes[k];
-        row = rows + (size_t) u * self->width;
-        a = self->allele[u];
-        memset(out, 0, 2 * next * sizeof(double));
-        for (i = 0; i < count; i++) {
-            for (h = 0; h < 2; h++) {
-                out[2 * (i / group) + h]
-                    += row[branch[i].source[h]] * branch[i].scale[a][h];
+    if (count == r) {
+        /* No new orientation. Scale in place without gathering or merging. */
+        for (k = 0; k < state->num_likelihood_nodes; k++) {
+            u = state->likelihood_nodes[k];
+            row = rows + (size_t) u * self->width;
+            a = self->allele[u];
+            for (i = 0; i < r; i++) {
+                row[2 * i] *= branch[i].scale[a][0];
+                row[2 * i + 1] *= branch[i].scale[a][1];
             }
         }
-        memcpy(row, out, 2 * next * sizeof(double));
+    } else {
+        for (k = 0; k < state->num_likelihood_nodes; k++) {
+            u = state->likelihood_nodes[k];
+            row = rows + (size_t) u * self->width;
+            a = self->allele[u];
+            memset(out, 0, 2 * next * sizeof(double));
+            for (i = 0; i < count; i++) {
+                for (h = 0; h < 2; h++) {
+                    out[2 * (i / group) + h]
+                        += row[branch[i].source[h]] * branch[i].scale[a][h];
+                }
+            }
+            memcpy(row, out, 2 * next * sizeof(double));
+        }
     }
     for (i = 0; i < next; i++) {
         mix->weight[i] /= total;
@@ -6285,6 +6298,42 @@ tsls_diploid_derived(tsls_diploid_t *self, tsk_id_t site)
     return count;
 }
 
+/* Accumulate all short columns together while each donor is in cache.
+ * Both frames are constant across donors, so their scales can be applied
+ * after the sum. The innermost loop is a contiguous scaled vector add. */
+static inline void
+tsls_diploid_cross(const tsls_diploid_t *self, const tsk_id_t *nodes, int count,
+    int fixed_allele, const tsls_diploid_frame_t *prefix,
+    const tsls_diploid_frame_t *suffix, size_t height, size_t width,
+    double *restrict products)
+{
+    size_t i, j;
+    int k, a;
+    tsk_id_t u;
+    double values[TSLS_GAP_WIDTH];
+
+    memset(products, 0, 2 * height * width * sizeof(double));
+    for (k = 0; k < count; k++) {
+        u = nodes[k];
+        const double *f = self->forward + (size_t) u * self->width;
+        const double *r = self->backward + (size_t) u * self->width;
+        a = fixed_allele < 0 ? self->allele[u] : fixed_allele;
+        for (j = 0; j < width; j++) {
+            values[j] = r[j] + suffix->shift[j];
+        }
+        for (i = 0; i < height; i++) {
+            double *row = products + ((size_t) a * height + i) * width;
+            double v = f[i] + prefix->shift[i];
+            for (j = 0; j < width; j++) {
+                row[j] += v * values[j];
+            }
+        }
+    }
+    for (i = 0; i < 2 * height * width; i++) {
+        products[i] *= prefix->scale * suffix->scale;
+    }
+}
+
 /* Sum products for both alignments of the homologs. The two allele
  * classes partition each overlap, so no donor-pair matrix is needed. */
 static int WARN_UNUSED
@@ -6317,27 +6366,39 @@ tsls_diploid_posterior(tsls_diploid_t *self, tsk_id_t site, bool reuse,
         count = tsls_diploid_derived(self, site);
         nodes = state->likelihood_nodes_tmp;
     }
-    /* Contract one forward component at a time. This takes linear
-     * scratch space even though all pairs of components contribute. */
+    if (prefix != NULL) {
+        double *products = self->overlap + self->width * self->width;
+        int fixed = reuse ? 1 - ancestral : -1;
+        if (width == 4 && left->rank == 2) {
+            tsls_diploid_cross(
+                self, nodes, count, fixed, prefix, suffix, 4, 4, products);
+        } else if (width == 8 && left->rank == 4) {
+            tsls_diploid_cross(
+                self, nodes, count, fixed, prefix, suffix, 8, 8, products);
+        } else {
+            tsls_diploid_cross(self, nodes, count, fixed, prefix, suffix, 2 * left->rank,
+                width, products);
+        }
+    }
     for (i = 0; i < left->rank; i++) {
-        memset(self->scratch, 0, 4 * width * sizeof(double));
-        for (k = 0; k < count; k++) {
-            u = nodes[k];
-            const double *f = self->forward + (size_t) u * self->width + 2 * i;
-            const double *r = self->backward + (size_t) u * self->width;
-            a = reuse ? 1 - ancestral : (g == 1 ? 0 : self->allele[u]);
-            if (prefix == NULL) {
+        if (prefix == NULL) {
+            /* The direct path keeps scratch linear even at high ranks. */
+            memset(self->scratch, 0, 4 * width * sizeof(double));
+            for (k = 0; k < count; k++) {
+                u = nodes[k];
+                const double *f = self->forward + (size_t) u * self->width + 2 * i;
+                const double *r = self->backward + (size_t) u * self->width;
+                a = g == 1 ? 0 : self->allele[u];
                 for (j = 0; j < width; j++) {
                     overlap[a][0][j] += f[0] * r[j];
                     overlap[a][1][j] += f[1] * r[j];
                 }
-            } else {
-                double f0 = prefix->scale * (f[0] + prefix->shift[2 * i]);
-                double f1 = prefix->scale * (f[1] + prefix->shift[2 * i + 1]);
-                for (j = 0; j < width; j++) {
-                    double value = suffix->scale * (r[j] + suffix->shift[j]);
-                    overlap[a][0][j] += f0 * value;
-                    overlap[a][1][j] += f1 * value;
+            }
+        } else {
+            for (a = 0; a < 2; a++) {
+                for (d = 0; d < 2; d++) {
+                    overlap[a][d] = self->overlap + self->width * self->width
+                                    + ((size_t) a * 2 * left->rank + 2 * i + d) * width;
                 }
             }
         }
