@@ -651,7 +651,12 @@ typedef struct {
     size_t width;
     double *forward, *backward, *snapshots, *weights, *scratch;
     tsls_diploid_branch_t *branches;
-    const tsls_hazard_map_t *map;
+    /* Map runs retain a copy of the knots and interpolated values, never
+     * pointers into caller-owned arrays. */
+    size_t num_knots;
+    double *knots, *site_hazard, *tree_hazard;
+    double local_fraction;
+    bool mapped;
     tsls_subtree_t *subtree;
     double *sums;
 } tsls_diploid_t;
@@ -764,6 +769,9 @@ int tsls_diploid_free(tsls_diploid_t *self);
  * factor per site, and at each heterozygote the
  * probability of the same phase at the next heterozygote (zero elsewhere,
  * including at the last heterozygote). */
+/* Map runs require TSLS_MODEL_CONSERVING. Supply strictly increasing
+ * positions and nondecreasing cumulative per-homolog hazards spanning
+ * the sites. local_fraction is the share assigned to subtree redraws. */
 int tsls_diploid_run_map(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     const tsls_hazard_map_t *map, const double *mismatch_probability, int rank,
     double *normalisation_factor, double *probabilities, double *same_phase);

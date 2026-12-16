@@ -3,6 +3,7 @@
 import msprime
 import numpy as np
 import pytest
+import tskit
 from scipy.linalg import expm
 from test_models import changing_forest_ts, empty_tree_ts
 
@@ -125,3 +126,71 @@ class TestHierarchy:
                 engine.run_map([1, -1, 1], x, h, 0.1, local_fraction=f)
         p = engine.run_map([1, -1, 1], [0, 2], [0, 1e6], 0.1, local_fraction=0.5)
         np.testing.assert_allclose(p.same_phase, [0.5])
+
+
+def indicator_panel(left, right, split=False):
+    """Make each endpoint allele unique to one donor, including ancestors."""
+    tables = tskit.TableCollection(5)
+    for t in [0, 0, 1, 2, 0, 1, 3]:
+        tables.nodes.add_row(time=t, flags=1 if t <= 1 else 0)
+    # Node 2 is an internal sample. Node 1 disappears then returns.
+    for j, edges in enumerate(
+        [
+            [(2, 0), (3, 2), (3, 1)],
+            [(2, 0), (5, 4), (6, 2), (6, 5)],
+            [(5, 0), (5, 4), (6, 5)],
+            [(2, 0), (2, 1), (3, 2), (3, 4)],
+        ]
+    ):
+        for p, c in edges:
+            tables.edges.add_row(j, j + 1 if j < 3 else 5, p, c)
+    for pos, u in [(0, left), (3, right)]:
+        site = tables.sites.add_row(pos, "A")
+        parent = tables.mutations.add_row(site, u, "C")
+        for p, c in (
+            [(2, 0), (3, 2), (3, 1)] if pos == 0 else [(2, 0), (2, 1), (3, 2), (3, 4)]
+        ):
+            if p == u:
+                tables.mutations.add_row(site, c, "A", parent=parent)
+    if split:
+        tables.sites.add_row(0.5, "A")
+    tables.sort()
+    return tables.tree_sequence()
+
+
+class TestBoundaryAdjoint:
+    def test_operator(self):
+        x = [0, 0.75, 1, 2, 3]
+        h = [0, 0.2, 0.3, 0.3, 0.7]
+        forward = np.zeros((4, 5))
+        backward = np.zeros((5, 4))
+        for i, j in np.ndindex(forward.shape):
+            ts = indicator_panel(i, j)
+            alg = tsls.Diploid(tsls.Index(ts, alleles=["A", "C"]), model="conserving")
+            p = alg.run_map([2, -1], x, h, 0, local_fraction=0.6)
+            forward[i, j] = p.dosage[1] / 2
+            q = alg.run_map([-1, 2], x, h, 0, local_fraction=0.6)
+            backward[j, i] = q.dosage[0] / 2 * 4 * np.sqrt(q.normalisation_factor[1])
+        np.testing.assert_allclose(
+            forward, matrices(ts, x, h, 0.6)[1][:4, :5], atol=1e-12
+        )
+        np.testing.assert_allclose(forward, backward.T, atol=1e-12)
+        a, b = np.arange(4), np.arange(5)
+        assert (a @ forward) @ b == pytest.approx(a @ (backward.T @ b))
+        np.testing.assert_allclose(backward.T @ np.ones(5), 1)
+        assert forward.min() >= 0
+
+    def test_split_and_map_reuse(self):
+        ts = indicator_panel(0, 0, True)
+        alg = tsls.Diploid(tsls.Index(ts, alleles=["A", "C"]), model="conserving")
+        h = np.array([0.0, 0.5])
+        for end in [0.5, 0.0, 1.0, 0.5]:
+            h[1] = end
+            p = alg.run_map([2, -1, -1], [0, 3], h, 0, local_fraction=0.4)
+            q = tsls.diploid_map(
+                indicator_panel(0, 0), [2, -1], [0, 3], h, 0, local_fraction=0.4
+            )
+            np.testing.assert_allclose(p.dosage[-1], q.dosage[-1], atol=1e-12)
+        single = ts.delete_sites([1, 2])
+        r = tsls.diploid_map(single, [-1], [0], [0], 0.1, local_fraction=1)
+        np.testing.assert_allclose(r.dosage, [0.5])

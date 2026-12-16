@@ -1242,21 +1242,25 @@ Diploid_solve(Diploid *self, PyObject *args, PyObject *kwds, bool mapped)
     run_inputs_t inputs = { NULL, NULL, NULL };
     npy_intp dims[2];
     int err, rank = 4;
-    if (Diploid_check_state(self) != 0)
+    if (Diploid_check_state(self) != 0) {
         goto out;
+    }
     index = self->index->index;
     if (mapped) {
         if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOOd|i", maplist, &genotypes, &x,
-                &h, &mismatch, &map.local_fraction, &rank))
+                &h, &mismatch, &map.local_fraction, &rank)) {
             goto out;
+        }
         positions = (PyArrayObject *) PyArray_FROMANY(
             x, NPY_FLOAT64, 1, 1, NPY_ARRAY_IN_ARRAY);
-        if (positions == NULL)
+        if (positions == NULL) {
             goto out;
+        }
         hazards = (PyArrayObject *) PyArray_FROMANY(
             h, NPY_FLOAT64, 1, 1, NPY_ARRAY_IN_ARRAY);
-        if (hazards == NULL)
+        if (hazards == NULL) {
             goto out;
+        }
         if (PyArray_SIZE(positions) != PyArray_SIZE(hazards)) {
             PyErr_SetString(
                 PyExc_ValueError, "Map positions and hazards must have equal length");
@@ -1266,19 +1270,23 @@ Diploid_solve(Diploid *self, PyObject *args, PyObject *kwds, bool mapped)
         map.position = PyArray_DATA(positions);
         map.hazard = PyArray_DATA(hazards);
         inputs.haplotype = parse_query(genotypes, index->num_sites, "genotypes");
-        if (inputs.haplotype == NULL)
+        if (inputs.haplotype == NULL) {
             goto out;
+        }
         inputs.mismatch = parse_probability(mismatch, "mismatch", index->num_sites);
-        if (inputs.mismatch == NULL)
+        if (inputs.mismatch == NULL) {
             goto out;
+        }
     } else {
         if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOO|i", kwlist, &genotypes,
-                &recombination, &mismatch, &rank))
+                &recombination, &mismatch, &rank)) {
             goto out;
+        }
         if (run_inputs_parse(
                 &inputs, index, genotypes, recombination, mismatch, "genotypes")
-            != 0)
+            != 0) {
             goto out;
+        }
     }
     dims[0] = (npy_intp) index->num_sites;
     dims[1] = 3;
