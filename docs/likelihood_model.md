@@ -276,6 +276,9 @@ substantially more expensive than computing the forward matrix.
 For a biallelic site let $g_j$ count copies of allele 1 in an unphased
 genotype. The hidden state is an ordered pair of nodes. Each homolog
 starts and moves independently according to the same model above.
+Both homologs can copy the same node. Given the copied nodes, the
+two allele emissions are independent. Observing only their sum can
+make the two copying paths dependent.
 Thus a matrix $F$ of pair weights becomes $T_j^T F T_j$ on entering
 site $j$, including the first site. The reverse operation on a matrix
 $B$ of suffix weights is $T_j B T_j^T$.
@@ -297,14 +300,114 @@ Divide the first by their sum. At a missing site combine both alignments
 and sum by the count of copied alleles, without another emission.
 Observed genotypes keep their given counts.
 
-### Limiting the number of phase histories
+(sec_diploid_rank)=
 
-Each oriented history contributes a product $w p q^T$ of two normalised
-haploid vectors. The first heterozygote fixes the labels and each later
-one doubles the number of products. At a cap of two or four products,
-merge histories differing only at the oldest retained phase distinction.
-Replace the two products by one with their combined weight and the
-weighted mean of each homolog's vector. This preserves both donor
-marginals but can change their dependence. Both passes use this rule.
-The likelihood and posteriors can therefore be approximate. With rank
-four the calculation is exact through three heterozygotes in a pass.
+### What rank controls
+
+The `rank` argument to {meth}`tsls.Diploid.run` and {func}`tsls.diploid`
+limits how many **pairs of haploid vectors** each of the forward and
+backward passes keeps. Each vector can still give weight to every donor
+in the tree.
+
+If we knew the phase of every observed heterozygote, we could run the
+haploid model separately on the two homologs. For one such phase history
+$k$, let $p_k(u)$ and $q_k(v)$ be the normalised weights of copying nodes
+$u$ and $v$ on the two homologs. The joint weight matrix for that history
+is the outer product $p_k q_k^T$, which has matrix rank one. With unknown
+phase we add these products, weighted by the relative support $w_k$ for
+each history. For example, the forward matrix at a site is represented as
+
+$$
+\widehat F(u,v) = \sum_{k=1}^{K} w_k\,p_k(u)\,q_k(v),
+\qquad \sum_{k=1}^{K} w_k = 1.
+$$
+
+The matrix has rank at most $K$. The argument `rank` caps $K$ at two or
+four. The actual matrix rank can be smaller if the vectors are linearly
+dependent.
+
+The first observed heterozygote fixes the homolog labels. Each subsequent
+one introduces two possibilities for each history. Allele 1 can be on
+the same homolog as at the preceding heterozygote or on the other one.
+Homozygous and missing calls introduce no new phase choices.
+
+| Observed heterozygotes passed | Histories before any merging | `rank=2` | `rank=4` (default) |
+|---:|---:|---:|---:|
+| 0 or 1 | 1 | 1 | 1 |
+| 2 | 2 | 2 | 2 |
+| 3 | 4 | 2 | 4 |
+| 4 | 8 | 2 | 4 |
+| 10 | 512 | 2 | 4 |
+
+When doubling would exceed the cap, the algorithm merges histories that
+differ only in the oldest retained phase choice. Rank two keeps the most
+recent choice explicit, and rank four keeps the two most recent choices.
+Older observations still affect the weights and donor vectors. Each pass
+counts heterozygotes from its own end of the sequence. With at most two
+heterozygotes in the entire query, both settings are exact up to rounding.
+With three, rank four is still exact.
+
+### Storage and computation
+
+A dense matrix needs $n_j^2$ values at site $j$. The factorisation needs
+$2K n_j$ vector entries and $K$ weights per direction. For example, with
+10,000 donors a dense matrix has 100 million entries. At the cap, rank
+two uses 40,000 vector entries and rank four uses 80,000. Combining the
+two passes for a posterior requires comparing every forward component
+with every backward component, up to 4 pairs at rank two or 16 at rank
+four.
+
+The current C implementation **allocates space for rank four at both
+settings** so that the same object can run either rank. Selecting rank
+two can reduce computation but does not reduce the allocated workspace.
+For $m$ sites the solver saves forward vectors at intervals of about
+$\sqrt{m}$ sites and reconstructs one interval at a time during the
+backward pass. Each saved matrix has room for the largest donor set at
+any site. With the fixed capacity of four, working storage is therefore
+$O(n + \sqrt{m}\,\max_j n_j)$, in addition to the index and $O(m)$
+output arrays. Reconstructing the forward vectors adds no approximation.
+
+### When is a merge accurate?
+
+The approximation assumes that, **given the retained phase choices**,
+forgetting an older choice leaves little dependence between the two
+current donors. Independence of the two haploid copying processes before
+observing the genotypes does not ensure this. An unphased observation can
+support two particular donor pairs while ruling out other combinations
+of those same donors.
+
+For example, suppose two equally likely histories put all their weight
+on pairs $(A,B)$ and $(C,D)$ respectively. After merging, each homolog
+still has the same two possible donors with equal probability. But the
+merged product gives probability $1/4$ to each of $(A,B)$, $(A,D)$,
+$(C,B)$ and $(C,D)$. Half the weight now goes to pairs that neither
+history supported.
+
+More generally, let $w_1,w_2$ be the weights of the histories being
+merged, with $w=w_1+w_2>0$. The replacement is $w\bar p\bar q^T$, where
+$\bar p=(w_1p_1+w_2p_2)/w$ and likewise for $\bar q$. It preserves both
+donor marginals exactly at this step. The sum of the absolute changes
+over all donor pairs is
+
+$$
+\sum_{u,v} \left|
+w_1 p_1(u)q_1(v) + w_2 p_2(u)q_2(v) - w\bar p(u)\bar q(v)
+\right|
+= \frac{w_1 w_2}{w}\,\lVert p_1-p_2\rVert_1\,\lVert q_1-q_2\rVert_1.
+$$
+
+Thus a merge changes little if one history has very little weight or
+if the histories give similar donor distributions for **either** homolog.
+For instance, recombination can erase the influence of an old phase
+choice. The approximation is more vulnerable when several histories
+remain plausible and imply different donors on **both** homologs. Closely
+spaced heterozygotes with little recombination can force a merge while
+an older choice still matters.
+
+The algorithm merges by age without checking these conditions. The
+formula measures one merge. Later observations can favour a pair whose
+weight changed, and repeated merges can affect the likelihood, imputed
+genotypes and phase probabilities. There is no general error bound for
+these outputs. Start with `rank=4` and compare with `rank=2` on the same
+data to assess sensitivity. Agreement alone cannot establish accuracy
+because both settings can discard the same older phase information.

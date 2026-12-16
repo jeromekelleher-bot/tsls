@@ -78,9 +78,12 @@ dosage = result.dosage
 ```
 
 Here `genotypes` has one entry per site, with -1 for sites to impute.
-Both rates apply independently to each homolog. To check sensitivity
-to the approximation, compare the default rank of four with `rank=2`.
-See {ref}`sec_likelihood_model` for the model and phase history reduction.
+Both rates apply independently to each homolog. The `rank` argument
+limits the number of pairs of donor vectors kept in each direction.
+The default `rank=4` keeps one more phase choice explicit than `rank=2`.
+Rank two can save computation, although the solver reserves the same
+memory for both. See {ref}`sec_diploid_rank` for the storage cost and
+the assumptions behind the approximation.
 
 ```{eval-rst}
 .. autoclass:: tsls.Diploid(index, *, model="all_nodes")

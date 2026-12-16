@@ -953,8 +953,11 @@ class Diploid(_tsls.Diploid):
             a scalar or an array with one entry per site.
         :param mismatch: The mismatch probability per homolog, a scalar or
             an array with one entry per site.
-        :param int rank: Retain at most 2 or 4 phase histories per direction.
-            Merging older histories can change posteriors and likelihoods.
+        :param int rank: Maximum number of pairs of haploid donor vectors
+            per direction. Four (default) keeps the last two phase choices
+            explicit. Two keeps only the last choice and can save computation.
+            Both allocate the same workspace. See :ref:`sec_diploid_rank`
+            for when merging older histories is accurate.
         :raises tsls.MatchImpossible: If the genotype sequence has zero weight.
         """
         m = self.index.ts.num_sites
@@ -1175,7 +1178,9 @@ def diploid(ts, genotypes, recombination, mismatch, *, model="all_nodes", rank=4
 
     This builds a :class:`tsls.Index` and a :class:`tsls.Diploid` for
     one run. See :meth:`tsls.Diploid.run` for the inputs and result.
-    The likelihood model defaults to ``all_nodes``.
+    The likelihood model defaults to ``all_nodes``. The ``rank`` cap of
+    four (default) or two controls how many pairs of donor vectors are
+    retained per direction. See :ref:`sec_diploid_rank`.
     """
     return Diploid(Index(ts), model=model).run(
         genotypes, recombination, mismatch, rank=rank
