@@ -635,6 +635,8 @@ typedef struct {
     size_t num_snapshots, max_donors;
     tsls_children_t children;
     double *overlap;
+    tsk_id_t *events, *entries;
+    int num_entries;
     tsls_diploid_mixture_t *mixtures;
     tsk_id_t *snapshot_nodes;
     /* Rank-dependent storage. Each row has width = twice the capacity. */

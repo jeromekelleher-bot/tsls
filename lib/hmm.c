@@ -5737,6 +5737,8 @@ tsls_diploid_free_vectors(tsls_diploid_t *self)
     self->forward = NULL;
     tsls_safe_free(self->backward);
     self->backward = NULL;
+    tsls_safe_free(self->snapshot_nodes);
+    self->snapshot_nodes = NULL;
     tsls_safe_free(self->snapshots);
     self->snapshots = NULL;
     tsls_safe_free(self->weights);
@@ -5752,12 +5754,14 @@ int
 tsls_diploid_free(tsls_diploid_t *self)
 {
     tsls_state_free(&self->state);
+    tsls_safe_free(self->entries);
+    tsls_safe_free(self->events);
     tsls_safe_free(self->children.first);
     tsls_safe_free(self->slot);
     tsls_safe_free(self->entered);
     tsls_safe_free(self->allele);
     tsls_safe_free(self->mixtures);
-    tsls_safe_free(self->snapshot_nodes);
+
     tsls_diploid_free_vectors(self);
     return 0;
 }
@@ -5766,15 +5770,17 @@ tsls_diploid_free(tsls_diploid_t *self)
  * factors of history i in columns 2i and 2i+1. Use calloc for the checked
  * product of the number of rows and the size of one row. */
 static int WARN_UNUSED
-tsls_diploid_resize(tsls_diploid_t *self, size_t capacity)
+tsls_diploid_resize(tsls_diploid_t *self, size_t capacity, size_t events)
 {
     int ret = 0;
     const size_t width = 2 * capacity;
-    const size_t slots = self->num_snapshots;
+    /* Block i can borrow all later slots during replay. */
+    const size_t slots = (size_t) sqrt(2.0 * (double) events) + 1;
     const size_t n = self->state.num_nodes + 1;
     const size_t row_size = width * sizeof(double);
 
-    if (self->width != width) {
+    if (self->width != width || self->num_snapshots != slots) {
+        self->num_snapshots = slots;
         tsls_diploid_free_vectors(self);
         /* Bound the pair cache independently of the requested rank. */
         if (self->children.first != NULL && width <= 32) {
@@ -5786,14 +5792,16 @@ tsls_diploid_resize(tsls_diploid_t *self, size_t capacity)
         }
         self->forward = calloc(n, row_size);
         self->backward = calloc(n, row_size);
+        self->snapshot_nodes
+            = calloc(slots * self->max_donors + 1, sizeof(*self->snapshot_nodes));
         self->snapshots = calloc(slots * self->max_donors + 1, row_size);
         /* One set of weights for each pass and each snapshot. */
         self->weights = calloc(slots + 2, capacity * sizeof(double));
         self->scratch = calloc(4, row_size);
         self->branches = calloc(width, sizeof(*self->branches));
-        if (self->forward == NULL || self->backward == NULL || self->snapshots == NULL
-            || self->weights == NULL || self->scratch == NULL
-            || self->branches == NULL) {
+        if (self->snapshot_nodes == NULL || self->forward == NULL
+            || self->backward == NULL || self->snapshots == NULL || self->weights == NULL
+            || self->scratch == NULL || self->branches == NULL) {
             ret = TSLS_ERR_NO_MEMORY;
             goto out;
         }
@@ -5824,10 +5832,9 @@ tsls_diploid_alloc(tsls_diploid_t *self, const tsls_index_t *index, int model)
         }
         self->max_donors = TSK_MAX(self->max_donors, index->num_tree_nodes[j]);
     }
-    /* Block i uses slot i for its checkpoint and can borrow all later
-     * slots during replay. Thus s slots cover s + (s - 1) + ... + 1 sites. */
     slots = (size_t) sqrt(2.0 * (double) index->num_sites) + 1;
-    self->num_snapshots = slots;
+    self->events = malloc((index->num_sites + 1) * sizeof(*self->events));
+    self->entries = malloc(n * sizeof(*self->entries));
     if (tsls_model_is_conserving(model)) {
         self->children.first = calloc(n, 3 * sizeof(tsk_id_t));
         if (self->children.first == NULL) {
@@ -5838,13 +5845,11 @@ tsls_diploid_alloc(tsls_diploid_t *self, const tsls_index_t *index, int model)
         self->children.prev = self->children.next + n;
     }
     self->slot = malloc(n * sizeof(*self->slot));
-    self->entered = malloc(n * sizeof(*self->entered));
+    self->entered = calloc(n, sizeof(*self->entered));
     self->allele = malloc(n * sizeof(*self->allele));
     self->mixtures = malloc(slots * sizeof(*self->mixtures));
-    self->snapshot_nodes
-        = calloc(slots * self->max_donors + 1, sizeof(*self->snapshot_nodes));
     if (self->slot == NULL || self->entered == NULL || self->allele == NULL
-        || self->mixtures == NULL || self->snapshot_nodes == NULL) {
+        || self->mixtures == NULL || self->events == NULL || self->entries == NULL) {
         ret = TSLS_ERR_NO_MEMORY;
         goto out;
     }
@@ -5852,11 +5857,68 @@ out:
     return ret;
 }
 
+/* A bounded interval of missing observations in the conserving model.
+ * Live values are scale * (row + shift). A forward entry overwrites a row
+ * with -shift. Save the old row so we can undo this even when the same
+ * node enters several times between observations. */
+#define TSLS_GAP_SITES   128
+#define TSLS_GAP_ENTRIES 4096
+#define TSLS_GAP_WIDTH   32
+
+typedef struct {
+    double scale;
+    double shift[TSLS_GAP_WIDTH];
+} tsls_diploid_frame_t;
+
+typedef struct {
+    tsls_diploid_frame_t prefix[TSLS_GAP_SITES], suffix;
+    double sum[TSLS_GAP_WIDTH];
+    int count[TSLS_GAP_SITES];
+    tsk_id_t nodes[TSLS_GAP_ENTRIES];
+    double rows[];
+} tsls_diploid_gap_t;
+
+static tsk_id_t
+tsls_diploid_events(
+    tsls_diploid_t *self, const tsls_allele_t *g, const double *rho, size_t capacity)
+{
+    const tsls_index_t *index = self->state.index;
+    const tsk_table_collection_t *tables = index->tree_sequence->tables;
+    const bool lazy
+        = tsls_model_is_conserving(self->state.model) && 2 * capacity <= TSLS_GAP_WIDTH;
+    size_t edge = 0, first = 0;
+    tsk_id_t j, count = 0, start = 0;
+    double scale = 1;
+
+    for (j = 0; j < (tsk_id_t) index->num_sites; j++) {
+        if (lazy) {
+            while (edge < index->num_edges
+                   && tables->edges.left[tables->indexes.edge_insertion_order[edge]]
+                          <= index->sites_position[j]) {
+                edge++;
+            }
+        }
+        scale *= 1 - rho[j];
+        /* At most two new nodes per insertion, including off-site trees.
+         * Limit the scale loss to keep the affine frame well conditioned. */
+        if (!lazy || j == 0 || g[j] != TSLS_MISSING_DATA || j - start == TSLS_GAP_SITES
+            || edge - first > TSLS_GAP_ENTRIES / 2 || scale < 0.5) {
+            self->events[count++] = j;
+            first = edge;
+            start = j;
+            scale = 1;
+        }
+    }
+    self->events[count] = j;
+    return count;
+}
+
 /* Update membership only after all removals and insertions at a boundary.
  * A node can change parents without ever leaving the tree. Count its
  * forward mass at most once if it leaves and returns between sites. */
 static void
-tsls_diploid_update_node(tsls_diploid_t *self, tsk_id_t u, double *left, size_t width)
+tsls_diploid_update_node(tsls_diploid_t *self, tsk_id_t u, double *left, size_t width,
+    const tsls_diploid_frame_t *frame, bool forward)
 {
     tsls_state_t *state = &self->state;
     tsk_id_t slot = self->slot[u], last;
@@ -5864,14 +5926,20 @@ tsls_diploid_update_node(tsls_diploid_t *self, tsk_id_t u, double *left, size_t 
 
     if (tsls_state_traceback_in_tree(state, u)) {
         if (slot == TSK_NULL) {
-            self->entered[u] = true;
+            if (!self->entered[u]) {
+                self->entries[self->num_entries++] = u;
+                self->entered[u] = true;
+            }
             self->slot[u] = state->num_likelihood_nodes;
             state->likelihood_nodes[state->num_likelihood_nodes++] = u;
         }
     } else if (slot != TSK_NULL) {
         if (left != NULL && !self->entered[u]) {
             for (k = 0; k < width; k++) {
-                left[k] += self->forward[(size_t) u * self->width + k];
+                const double *rows = forward ? self->forward : self->backward;
+                double value = rows[(size_t) u * self->width + k];
+                left[k]
+                    += frame == NULL ? value : frame->scale * (value + frame->shift[k]);
             }
         }
         last = state->likelihood_nodes[--state->num_likelihood_nodes];
@@ -5883,7 +5951,7 @@ tsls_diploid_update_node(tsls_diploid_t *self, tsk_id_t u, double *left, size_t 
 
 static void
 tsls_diploid_move(tsls_diploid_t *self, tsk_tree_position_t *tp, tsk_id_t site,
-    double *left, size_t width)
+    double *left, size_t width, const tsls_diploid_frame_t *frame, bool forward)
 {
     tsls_state_t *state = &self->state;
     double x = state->index->sites_position[site];
@@ -5891,6 +5959,9 @@ tsls_diploid_move(tsls_diploid_t *self, tsk_tree_position_t *tp, tsk_id_t site,
     int direction;
     tsk_id_t j;
 
+    while (self->num_entries > 0) {
+        self->entered[self->entries[--self->num_entries]] = false;
+    }
     while (tp->index == TSK_NULL || x < tp->interval.left || x >= tp->interval.right) {
         direction = tp->index == TSK_NULL || x >= tp->interval.right ? TSK_DIR_FORWARD
                                                                      : TSK_DIR_REVERSE;
@@ -5898,13 +5969,13 @@ tsls_diploid_move(tsls_diploid_t *self, tsk_tree_position_t *tp, tsk_id_t site,
             self->overlap == NULL ? NULL : &self->children, NULL, 0);
         edges = tsls_index_get_edges(state->index, tp->out.order);
         for (j = tp->out.start; j != tp->out.stop; j += direction) {
-            tsls_diploid_update_node(self, edges[j].parent, left, width);
-            tsls_diploid_update_node(self, edges[j].child, left, width);
+            tsls_diploid_update_node(self, edges[j].parent, left, width, frame, forward);
+            tsls_diploid_update_node(self, edges[j].child, left, width, frame, forward);
         }
         edges = tsls_index_get_edges(state->index, tp->in.order);
         for (j = tp->in.start; j != tp->in.stop; j += direction) {
-            tsls_diploid_update_node(self, edges[j].parent, left, width);
-            tsls_diploid_update_node(self, edges[j].child, left, width);
+            tsls_diploid_update_node(self, edges[j].parent, left, width, frame, forward);
+            tsls_diploid_update_node(self, edges[j].child, left, width, frame, forward);
         }
     }
     assert((size_t) state->num_likelihood_nodes == state->index->num_tree_nodes[site]);
@@ -5945,17 +6016,16 @@ tsls_diploid_transition(tsls_diploid_t *self, tsk_tree_position_t *tp, tsk_id_t 
     tsk_id_t u;
     memset(sum, 0, 2 * width * sizeof(double));
     /* In the conserving forward pass every live column sums to one. */
-    for (i = 0; i < state->num_likelihood_nodes; i++) {
-        u = state->likelihood_nodes[i];
-        self->entered[u] = false;
-        if (!forward || !conserving) {
+    if (!forward || !conserving) {
+        for (i = 0; i < state->num_likelihood_nodes; i++) {
+            u = state->likelihood_nodes[i];
             for (k = 0; k < width; k++) {
                 sum[k] += rows[(size_t) u * self->width + k];
             }
         }
     }
-    tsls_diploid_move(
-        self, tp, forward ? site : site - 1, forward && conserving ? left : NULL, width);
+    tsls_diploid_move(self, tp, forward ? site : site - 1,
+        forward && conserving ? left : NULL, width, NULL, true);
     for (k = 0; k < width; k++) {
         sum[k] = forward && conserving ? 1 / n : sum[k] / n;
         left[k] = rho * sum[k] + (1 - rho) * left[k] / n;
@@ -6064,6 +6134,122 @@ out:
     return ret;
 }
 
+static void
+tsls_diploid_materialise(
+    tsls_diploid_t *self, const tsls_diploid_frame_t *frame, double *rows, size_t width)
+{
+    const tsls_state_t *state = &self->state;
+    int i;
+    size_t k;
+    for (i = 0; i < state->num_likelihood_nodes; i++) {
+        double *row = rows + (size_t) state->likelihood_nodes[i] * self->width;
+        for (k = 0; k < width; k++) {
+            row[k] = frame->scale * (row[k] + frame->shift[k]);
+        }
+    }
+}
+
+/* Between observations the mixture is constant. A surviving value becomes
+ * (1-rho) F + (rho + (1-rho) departed) / n. Only the common frame and
+ * the newly arrived rows need updating. */
+static int WARN_UNUSED
+tsls_diploid_gap_forward(tsls_diploid_t *self, tsk_tree_position_t *tp,
+    tsls_diploid_gap_t *gap, size_t rank, tsk_id_t start, tsk_id_t stop, double *norm,
+    bool record)
+{
+    int ret = 0, i, count = 0;
+    const size_t width = 2 * rank;
+    tsls_state_t *state = &self->state;
+    tsls_diploid_frame_t *frame = gap->prefix;
+    double *left = self->scratch;
+    size_t k;
+    tsk_id_t j, u;
+
+    *frame = (tsls_diploid_frame_t) { .scale = 1 };
+    gap->count[0] = 0;
+    for (j = start + 1; j < stop; j++) {
+        double rho = state->recombination_probability[j];
+        double match = 1 - state->mismatch_probability[j];
+        double n = (double) state->index->num_tree_nodes[j];
+        if (match <= 0 || n == 0) {
+            ret = TSLS_ERR_MATCH_IMPOSSIBLE;
+            goto out;
+        }
+        norm[j] = match * match;
+        memset(left, 0, width * sizeof(double));
+        tsls_diploid_move(self, tp, j, left, width, frame, true);
+        for (i = 0; i < self->num_entries; i++) {
+            u = self->entries[i];
+            if (self->slot[u] != TSK_NULL) {
+                double *row = self->forward + (size_t) u * self->width;
+                if (record) {
+                    assert(count < TSLS_GAP_ENTRIES);
+                    gap->nodes[count] = u;
+                    memcpy(
+                        gap->rows + (size_t) count * width, row, width * sizeof(double));
+                    count++;
+                }
+                for (k = 0; k < width; k++) {
+                    row[k] = -frame->shift[k];
+                }
+            }
+        }
+        gap->count[j - start] = count;
+        frame[1].scale = frame->scale * (1 - rho);
+        for (k = 0; k < width; k++) {
+            frame[1].shift[k]
+                = frame->shift[k] + (rho + (1 - rho) * left[k]) / (frame[1].scale * n);
+        }
+        frame++;
+    }
+    if (!record) {
+        tsls_diploid_materialise(self, frame, self->forward, width);
+    }
+out:
+    return ret;
+}
+
+/* The adjoint adds rho times the old mean to each surviving row and
+ * assigns the entire mean to discontinuous donors. Track the column
+ * sums in physical units, independently of the lazy representation. */
+static void
+tsls_diploid_gap_reverse(tsls_diploid_t *self, tsk_tree_position_t *tp,
+    tsls_diploid_gap_t *gap, size_t width, tsk_id_t j)
+{
+    const tsls_state_t *state = &self->state;
+    tsls_diploid_frame_t *frame = &gap->suffix;
+    double rho = state->recombination_probability[j];
+    double n = state->num_likelihood_nodes;
+    double *left = self->scratch;
+    double *entry = left + width;
+    double arrivals = 0;
+    int i;
+    size_t k;
+    tsk_id_t u;
+
+    memset(left, 0, width * sizeof(double));
+    tsls_diploid_move(self, tp, j - 1, left, width, frame, false);
+    frame->scale *= 1 - rho;
+    for (k = 0; k < width; k++) {
+        double mean = gap->sum[k] / n;
+        frame->shift[k] += rho * mean / frame->scale;
+        entry[k] = mean / frame->scale - frame->shift[k];
+    }
+    for (i = 0; i < self->num_entries; i++) {
+        u = self->entries[i];
+        if (self->slot[u] != TSK_NULL) {
+            memcpy(self->backward + (size_t) u * self->width, entry,
+                width * sizeof(double));
+            arrivals++;
+        }
+    }
+    for (k = 0; k < width; k++) {
+        double survivors = state->num_likelihood_nodes - arrivals;
+        gap->sum[k] = (1 - rho) * TSK_MAX(0, gap->sum[k] - left[k])
+                      + (rho * survivors + arrivals) * (gap->sum[k] / n);
+    }
+}
+
 /* List exactly the donors carrying the non-ancestral allele. Traverse
  * each derived mutation subtree only down to the next mutation. Process
  * repeated mutations on one node once, using its final state. */
@@ -6103,6 +6289,7 @@ tsls_diploid_derived(tsls_diploid_t *self, tsk_id_t site)
  * classes partition each overlap, so no donor-pair matrix is needed. */
 static int WARN_UNUSED
 tsls_diploid_posterior(tsls_diploid_t *self, tsk_id_t site, bool reuse,
+    const tsls_diploid_frame_t *prefix, const tsls_diploid_frame_t *suffix,
     const tsls_diploid_mixture_t *left, const tsls_diploid_mixture_t *right,
     tsls_allele_t g, double *gp, double *same)
 {
@@ -6139,9 +6326,19 @@ tsls_diploid_posterior(tsls_diploid_t *self, tsk_id_t site, bool reuse,
             const double *f = self->forward + (size_t) u * self->width + 2 * i;
             const double *r = self->backward + (size_t) u * self->width;
             a = reuse ? 1 - ancestral : (g == 1 ? 0 : self->allele[u]);
-            for (j = 0; j < width; j++) {
-                overlap[a][0][j] += f[0] * r[j];
-                overlap[a][1][j] += f[1] * r[j];
+            if (prefix == NULL) {
+                for (j = 0; j < width; j++) {
+                    overlap[a][0][j] += f[0] * r[j];
+                    overlap[a][1][j] += f[1] * r[j];
+                }
+            } else {
+                double f0 = prefix->scale * (f[0] + prefix->shift[2 * i]);
+                double f1 = prefix->scale * (f[1] + prefix->shift[2 * i + 1]);
+                for (j = 0; j < width; j++) {
+                    double value = suffix->scale * (r[j] + suffix->shift[j]);
+                    overlap[a][0][j] += f0 * value;
+                    overlap[a][1][j] += f1 * value;
+                }
             }
         }
         /* Across a missing conserving step (T f)' g = f' (T' g).
@@ -6271,7 +6468,8 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     size_t capacity = 1;
     bool anchored = false;
     tsk_tree_position_t tp;
-    tsk_id_t j, u, start, end;
+    tsls_diploid_gap_t *gap = NULL;
+    tsk_id_t j, u, start, end, events, e, stop;
     double initial, unused;
     int k, ret;
 
@@ -6301,7 +6499,15 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
             anchored = true;
         }
     }
-    ret = tsls_diploid_resize(self, capacity);
+    events = tsls_diploid_events(self, genotypes, recombination_probability, capacity);
+    if (events < m) {
+        gap = calloc(1, sizeof(*gap) + TSLS_GAP_ENTRIES * 2 * capacity * sizeof(double));
+        if (gap == NULL) {
+            ret = TSLS_ERR_NO_MEMORY;
+            goto out;
+        }
+    }
+    ret = tsls_diploid_resize(self, capacity, events);
     if (ret != 0) {
         goto out;
     }
@@ -6320,23 +6526,32 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     if (self->overlap != NULL) {
         tsls_children_clear(&self->children, state->num_nodes);
     }
-    tsls_diploid_move(self, &tp, 0, NULL, 0);
+    tsls_diploid_move(self, &tp, 0, NULL, 0, NULL, true);
     initial = 1 / tsls_model_num_nodes(index, state->model, 0);
     for (k = 0; k < state->num_likelihood_nodes; k++) {
         u = state->likelihood_nodes[k];
         self->forward[(size_t) u * self->width] = initial;
         self->forward[(size_t) u * self->width + 1] = initial;
     }
-    for (j = 0; j < m; j++) {
+    for (e = 0; e < events; e++) {
+        j = self->events[e];
         ret = tsls_diploid_forward_site(
             self, &tp, &left, j, genotypes[j], &normalisation_factor[j]);
         if (ret != 0) {
             goto out;
         }
-        if ((size_t) j == next) {
+        if ((size_t) e == next) {
             tsls_diploid_snapshot(self, checkpoint, &left, true);
             next += self->num_snapshots - checkpoint;
             checkpoint++;
+        }
+        stop = self->events[e + 1];
+        if (stop > j + 1) {
+            ret = tsls_diploid_gap_forward(
+                self, &tp, gap, left.rank, j, stop, normalisation_factor, false);
+            if (ret != 0) {
+                goto out;
+            }
         }
     }
     for (k = 0; k < state->num_likelihood_nodes; k++) {
@@ -6346,30 +6561,72 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     }
     /* The suffix remains at the last site of the block while the prefix
      * is reconstructed. It excludes the current observation at each cut. */
-    for (end = m; end > 0; end = start) {
+    for (end = events; end > 0; end = start) {
         checkpoint--;
         next -= self->num_snapshots - checkpoint;
         start = (tsk_id_t) next;
-        tsls_diploid_move(self, &tp, start, NULL, 0);
+        tsls_diploid_move(self, &tp, self->events[start], NULL, 0, NULL, true);
         tsls_diploid_snapshot(self, checkpoint, &left, false);
-        for (j = start + 1; j < end; j++) {
+        for (e = start + 1; e < end; e++) {
+            j = self->events[e];
+            if (j > self->events[e - 1] + 1) {
+                ret = tsls_diploid_gap_forward(self, &tp, gap, left.rank,
+                    self->events[e - 1], j, normalisation_factor, false);
+                if (ret != 0) {
+                    goto out;
+                }
+            }
             ret = tsls_diploid_forward_site(self, &tp, &left, j, genotypes[j], &unused);
             if (ret != 0) {
                 goto out;
             }
-            tsls_diploid_snapshot(self, checkpoint + (size_t) (j - start), &left, true);
+            tsls_diploid_snapshot(self, checkpoint + (size_t) (e - start), &left, true);
         }
-        for (j = end - 1; j >= start; j--) {
-            size_t slot = checkpoint + (size_t) (j - start);
+        for (e = end - 1; e >= start; e--) {
+            size_t slot = checkpoint + (size_t) (e - start);
+            j = self->events[e];
+            stop = self->events[e + 1];
+            tsls_diploid_move(self, &tp, j, NULL, 0, NULL, true);
             tsls_diploid_snapshot(self, slot, &left, false);
-            bool reuse = self->overlap != NULL && genotypes[j] == TSLS_MISSING_DATA
-                         && j + 1 < m && genotypes[j + 1] == TSLS_MISSING_DATA
-                         && j % 128 != 0;
-            if (!reuse) {
-                tsls_diploid_decode(self, j);
+            if (stop > j + 1) {
+                ret = tsls_diploid_gap_forward(
+                    self, &tp, gap, left.rank, j, stop, normalisation_factor, true);
+                if (ret != 0) {
+                    goto out;
+                }
+                gap->suffix = (tsls_diploid_frame_t) { .scale = 1 };
+                memset(gap->sum, 0, 2 * right.rank * sizeof(double));
+                for (k = 0; k < state->num_likelihood_nodes; k++) {
+                    size_t col;
+                    u = state->likelihood_nodes[k];
+                    for (col = 0; col < 2 * right.rank; col++) {
+                        gap->sum[col] += self->backward[(size_t) u * self->width + col];
+                    }
+                }
+                tsls_diploid_decode(self, stop - 1);
+                while (--stop > j) {
+                    int offset = stop - j;
+                    ret = tsls_diploid_posterior(self, stop,
+                        stop + 1 < self->events[e + 1], &gap->prefix[offset],
+                        &gap->suffix, &left, &right, TSLS_MISSING_DATA,
+                        &probabilities[3 * (size_t) stop], &same_phase[stop]);
+                    if (ret != 0) {
+                        goto out;
+                    }
+                    tsls_diploid_gap_reverse(self, &tp, gap, 2 * right.rank, stop);
+                    for (k = gap->count[offset - 1]; k < gap->count[offset]; k++) {
+                        u = gap->nodes[k];
+                        memcpy(self->forward + (size_t) u * self->width,
+                            gap->rows + (size_t) k * 2 * left.rank,
+                            2 * left.rank * sizeof(double));
+                    }
+                }
+                tsls_diploid_materialise(
+                    self, &gap->suffix, self->backward, 2 * right.rank);
             }
-            ret = tsls_diploid_posterior(self, j, reuse, &left, &right, genotypes[j],
-                &probabilities[3 * (size_t) j], &same_phase[j]);
+            tsls_diploid_decode(self, j);
+            ret = tsls_diploid_posterior(self, j, false, NULL, NULL, &left, &right,
+                genotypes[j], &probabilities[3 * (size_t) j], &same_phase[j]);
             if (ret != 0) {
                 goto out;
             }
@@ -6390,6 +6647,7 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
         }
     }
 out:
+    free(gap);
     tsls_state_clear_probabilities(state);
     tsk_tree_position_free(&tp);
     return ret;
