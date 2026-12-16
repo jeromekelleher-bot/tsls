@@ -1,6 +1,7 @@
 """Diploid copying on changing donor trees."""
 
 import itertools
+from concurrent.futures import ThreadPoolExecutor
 
 import msprime
 import numpy as np
@@ -407,3 +408,27 @@ class TestMissingRunReplay:
         g = np.array([-1, -1, -1, 2])
         rho = np.array([0, 0.25, 1e-20, 0])
         check_run(alg, reference.node_states(ts), g, rho, np.zeros(4), 1)
+
+    def test_concurrent_reuse(self, forest):
+        index, _ = forest
+        m = index.ts.num_sites
+
+        def run(seed):
+            rng = np.random.default_rng(seed)
+            solver = tsls.Diploid(index, model="conserving")
+            for rank in [4, 1, 8, 2]:
+                g = np.full(m, -1)
+                g[rng.choice(m, 10, replace=False)] = 1
+                rho = rng.uniform(0, 0.02, m)
+                mu = rng.uniform(0.01, 0.2, m)
+                result = solver.run(g, rho, mu, rank=rank)
+                expected = tsls.Diploid(index, model="conserving").run(
+                    g, rho, mu, rank=rank
+                )
+                for name in vars(result):
+                    np.testing.assert_array_equal(
+                        getattr(result, name), getattr(expected, name)
+                    )
+
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(run, range(4)))
