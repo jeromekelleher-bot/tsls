@@ -6597,6 +6597,17 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
         tsls_children_clear(&self->children, state->num_nodes);
     }
     tsls_diploid_move(self, &tp, 0, NULL, 0, NULL, true);
+    /* Start in row order. Persistent donors (often a contiguous range
+     * of samples) then keep their locality through swaps at tree changes. */
+    if (gap != NULL) {
+        k = 0;
+        for (u = 0; u < (tsk_id_t) state->num_nodes; u++) {
+            if (self->slot[u] != TSK_NULL) {
+                self->slot[u] = k;
+                state->likelihood_nodes[k++] = u;
+            }
+        }
+    }
     initial = 1 / tsls_model_num_nodes(index, state->model, 0);
     for (k = 0; k < state->num_likelihood_nodes; k++) {
         u = state->likelihood_nodes[k];
