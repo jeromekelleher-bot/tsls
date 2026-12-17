@@ -58,38 +58,36 @@ def write(name, rows):
         writer.writerows(rows)
 
 
-def main():
+def score(sizes, predictions, matched):
     a = np.load("test.npz")
     typed = a["typed"]
     hap = a["truth"].T
     truth = hap[::2] + hap[1::2]
-    h = truth[:, ~typed].astype(float)
+    count = 4 if matched else 8
+    h = truth[:count, ~typed].astype(float)
     y = h - h.mean(0)
     rng = np.random.default_rng(2026)
-    count = len(h)
     weights = rng.multinomial(count, [1 / count] * count, 10000)
     weights = np.vstack([np.ones(count), weights])
     targets = []
     summary = []
     paired = []
-    for n in map(int, sys.argv[1:]):
+    for n in sizes:
         estimates = {}
         for method in ["tsls", "beagle"]:
             label = f"{method}{n}"
-            if (
-                not Path(label + ".time").exists()
-                or not Path(label + ".time").stat().st_size
-            ):
+            if label not in predictions:
                 continue
-            export = dict(wall_s=0, peak_mib=0, cpu_s=0)
+            export = dict(wall_s=0, peak_mib=0)
             if method == "beagle":
                 export = timing(f"export{n}")
-                phase, dosage = read_beagle(n, truth, typed, a["pos"])
-            else:
-                result = np.load(label + ".npz")
-                phase, dosage = result["phase"], result["dosage"]
-            assert phase.shape == dosage.shape == truth.shape
-            assert np.allclose(dosage[:, typed], truth[:, typed])
+            phase, dosage = predictions[label]
+            processed = len(dosage)
+            assert phase.shape == dosage.shape == truth[:processed].shape
+            assert np.allclose(dosage[:, typed], truth[:processed, typed])
+            if processed < count:
+                continue
+            dosage = dosage[:count]
             assert dosage.min() >= -1e-10 and dosage.max() <= 2 + 1e-10
             d = dosage[:, ~typed]
             x = d - d.mean(0)
@@ -117,6 +115,10 @@ def main():
                 dict(
                     n=n,
                     method=method,
+                    scored=count,
+                    processed=processed,
+                    inference_per_target_s=t["wall_s"] / processed,
+                    total_per_target_s=(t["wall_s"] + export["wall_s"]) / processed,
                     links=sum(r["links"] for r in rows),
                     switches=sum(r["switches"] for r in rows),
                     hidden=h.size,
@@ -130,9 +132,26 @@ def main():
             print(label, estimates[method][0])
         if len(estimates) == 2:
             paired.append(dict(n=n, **metrics(estimates["tsls"] - estimates["beagle"])))
-    write("targets", targets)
-    write("summary", summary)
-    write("paired", paired)
+    suffix = "" if matched else "_eight"
+    write("targets" + suffix, targets)
+    write("summary" + suffix, summary)
+    if paired:
+        write("paired" + suffix, paired)
+
+
+def main():
+    a = np.load("test.npz")
+    hap = a["truth"].T
+    truth = hap[::2] + hap[1::2]
+    predictions = {}
+    sizes = list(map(int, sys.argv[1:]))
+    for n in sizes:
+        if Path(f"tsls{n}.npz").exists():
+            result = np.load(f"tsls{n}.npz")
+            predictions[f"tsls{n}"] = result["phase"], result["dosage"]
+        predictions[f"beagle{n}"] = read_beagle(n, truth, a["typed"], a["pos"])
+    score(sizes, predictions, matched=False)
+    score(sizes, predictions, matched=True)
 
 
 def metrics(est):

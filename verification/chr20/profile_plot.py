@@ -8,7 +8,7 @@ data = np.genfromtxt("profile.csv", names=True, delimiter=",")
 n = data["n"]
 ink = "#152e41"
 fig, axes = plt.subplots(1, 3, figsize=(12, 4.2))
-fig.subplots_adjust(left=0.065, right=0.975, bottom=0.24, top=0.72, wspace=0.31)
+fig.subplots_adjust(left=0.065, right=0.975, bottom=0.24, top=0.67, wspace=0.31)
 fig.text(
     0.06,
     0.88,
@@ -19,7 +19,7 @@ fig.text(
 )
 fig.text(
     0.06,
-    0.79,
+    0.78,
     "Chromosome 20    •    Rank 4    •    141,504 sites    •    Counters exclude loading and index construction",
     color=ink,
 )

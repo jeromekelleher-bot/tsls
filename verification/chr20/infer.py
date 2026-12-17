@@ -16,7 +16,9 @@ alg = tsls.Diploid(tsls.Index(ts), model="conserving")
 truth = a["truth"].T
 dosage = []
 phase = []
-for i, g in enumerate(truth[::2] + truth[1::2]):
+calls = truth[::2] + truth[1::2]
+limit = 4 if n == 100000 else len(calls)
+for i, g in enumerate(calls[:limit]):
     start = time.perf_counter()
     res = alg.run(np.where(a["typed"], g, -1), rho, 0.0005, rank=4)
     print(n, i, time.perf_counter() - start, flush=True)

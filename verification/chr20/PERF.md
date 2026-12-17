@@ -32,7 +32,19 @@ exclude trees, scratch space, checkpoints and cache-line alignment.
 
 At 10,000, posterior evaluation accounted for 33.9% of sampled cycles,
 observation updates 21.0%, transitions 12.6% and allele decoding 12.1%.
-The 100,000 whole-target profile is pending.
+At 100,000 perf recorded 899,290 samples across the fourth target
+with no lost samples. Posterior evaluation took 45.72% of sampled cycles,
+observation updates 15.27%, decoding 14.05% and transitions 9.08%.
+The backward load at line 6320 accounted for 26.22% and the direct
+overlap at line 6391 for 9.51% of all samples.
+
+From 10,000 to 100,000, work grew by 9.65× in instructions, while IPC
+fell from 1.95 to 0.70. Together these explain the 26.8× increase in
+cycles for this target. Misses per thousand instructions rose from 19.07
+to 23.26. The fourth target took 4,535 s versus 3,561–3,976 s for the
+first three. A concurrent workload shared the host for part of this
+profile. The slowdown may include contention and profiling overhead.
+Across all measured targets, amortised tsls time increased 22.5×.
 
 In a **60 s reverse-pass window** on the running third target at 100,000,
 45.9% of sampled cycles were in posterior evaluation. Of all cycle samples,

@@ -34,15 +34,15 @@ fig.text(0.06, 0.918, "French Canadian ARG   /   Chromosome 20", size=21, weight
 fig.text(
     0.06,
     0.865,
-    "Eight held-out diploids    •    28,402 typed sites    •    113,102 masked sites    •    One inference thread",
+    "Four matched diploids for accuracy    •    28,402 typed sites    •    113,102 masked sites    •    One inference thread",
     size=11,
 )
 panels = [
     ("ser_pct", "Switch error (%)"),
     ("rmse", "Dosage RMSE"),
     ("centered_r2", "Site-centred dosage r²"),
-    ("wall_s", "Inference wall time (s)"),
-    ("total_s", "Wall time incl. VCF export (s)"),
+    ("inference_per_target_s", "Inference per target (s)"),
+    ("total_per_target_s", "Incl. export per target (s)"),
     ("total_mib", "Peak memory (MiB)"),
 ]
 ticks = sorted({int(r["n"]) for r in data})
@@ -61,7 +61,7 @@ for k, (ax, (key, title)) in enumerate(zip(axes.flat, panels)):
             FixedLocator([m * 10**e for e in range(-1, 6) for m in (1, 3)])
         )
         ax.yaxis.set_major_formatter(
-            FuncFormatter(lambda y, _: f"{y:,.0f}" if y >= 1 else str(y))
+            FuncFormatter(lambda y, _: f"{y:,.0f}" if y >= 1 else f"{y:.1f}")
         )
         if k == 5:
             ax.set_yticks([200, 400, 800, 1600, 3200, 6400])
@@ -117,7 +117,7 @@ fig.text(
 fig.text(
     0.52,
     0.025,
-    "95% target bootstrap bands. Switch error is logarithmic above 0.001%. Resource axes use log scales.",
+    "95% target bootstrap bands. Switch error is logarithmic above 0.001%. Timed batches contain 8 targets except tsls at 100k (4).",
     ha="center",
     size=10,
 )
