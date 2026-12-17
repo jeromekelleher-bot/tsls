@@ -65,3 +65,70 @@ class TestArgSmoothing:
             p[:, 1], (f * b * states[0]).sum(axis=1), rtol=0, atol=1e-10
         )
         np.testing.assert_allclose(nf, c, rtol=0, atol=1e-10)
+
+
+class TestTreeTraversal:
+    @pytest.fixture
+    def chain(self):
+        tables = tskit.TableCollection(6)
+        for u in range(4096):
+            tables.nodes.add_row(time=u, flags=int(u == 0))
+            if u > 0:
+                tables.edges.add_row(0, 6, u, u - 1)
+        for j in range(6):
+            tables.sites.add_row(j, "A")
+            tables.mutations.add_row(j, 0, "C")
+        return tsls.Index(tables.tree_sequence())
+
+    def test_deep_path(self, chain):
+        # The single mutated leaf and all 4095 ancestors are donors.
+        h = np.full(6, -1, dtype=np.int8)
+        p, nf = tsls.AlleleProbabilities(chain).run(h, 1, 0)
+        q = 1 / 4096
+        np.testing.assert_allclose(p[:, 1], q)
+        np.testing.assert_allclose(nf, 1)
+        result = tsls.Diploid(chain).run(h, 1, 0)
+        np.testing.assert_allclose(result.dosage, 2 * q)
+
+    def test_impossible_switch_then_reuse(self, chain):
+        solver = tsls.AlleleProbabilities(chain)
+        h = np.array([0, 1, -1, -1, -1, -1], dtype=np.int8)
+        with pytest.raises(tsls.MatchImpossible):
+            solver.run(h, 0, 0)
+        p, _ = solver.run(h, 1, 0)
+        np.testing.assert_array_equal(p[:2], np.eye(2))
+
+    @pytest.fixture
+    def mixed(self):
+        tables = tskit.Tree.generate_balanced(4, span=1030).tree_sequence.dump_tables()
+        alleles = []
+        for j in range(1030):
+            tables.sites.add_row(j, "A")
+            tables.mutations.add_row(j, 4, "C")
+            if j % 3 == 0:
+                tables.mutations.add_row(j, 0, "G")
+                alleles.append(["G", "A", "C"])
+            else:
+                alleles.append(["C", "A", ""])
+        tables.sort()
+        tables.build_index()
+        tables.compute_mutation_parents()
+        ts = tables.tree_sequence()
+        return tsls.Index(ts, alleles=alleles), reference.node_states(ts, alleles)
+
+    def test_mixed_alleles_across_blocks(self, mixed):
+        index, states = mixed
+        m = index.ts.num_sites
+        h = np.resize(np.array([2, 1, -1, 0, -1, 0], dtype=np.int8), m)
+        rho = np.full(m, 0.1)
+        mu = np.full(m, 0.02)
+        n, forced = reference.model_arguments(states[1], "conserving")
+        args = (*states, h, rho, mu, index.num_alleles, n)
+        f, c = reference.forward(*args, forced=forced)
+        b = reference.backward(*args, c, forced=forced)
+        p, nf = tsls.AlleleProbabilities(index, model="conserving").run(h, rho, mu)
+        np.testing.assert_allclose(nf, c, atol=1e-12)
+        for allele in range(3):
+            expected = (f * b * (states[0] == allele)).sum(axis=1)
+            np.testing.assert_allclose(p[:, allele], expected, atol=1e-12)
+        np.testing.assert_array_equal(p[index.num_alleles == 2, 2], 0)

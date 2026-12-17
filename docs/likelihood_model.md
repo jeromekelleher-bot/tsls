@@ -357,15 +357,14 @@ $2K n_j$ vector entries and $K$ weights per direction. For example, with
 four uses 80,000 vector entries and rank eight uses 160,000. Combining
 the two passes for a posterior requires comparing every forward component
 with every backward component. Doubling the cap can quadruple this work,
-from 16 pairs at rank four to 64 at rank eight. The direct path processes one
-forward component at a time to keep temporary storage linear in the cap.
+from 16 pairs at rank four to 64 at rank eight. Subtree maps and
+overlaps also need space quadratic in the number of components.
 
 For a query with $h$ observed heterozygotes, the solver allocates space
 for $C=\min(R,2^{\max(0,h-1)})$ components. For example, with three
 heterozygotes even `rank=32` needs room for only four components.
-A {class}`tsls.Diploid` object reuses the workspace while the effective
-capacity and number of checkpoint slots stay the same. For concurrent
-queries, share the index and give each worker its own solver.
+The workspace belongs to one run. For concurrent queries, share the
+index and give each worker its own solver.
 
 (sec_diploid_checkpoints)=
 
@@ -381,9 +380,9 @@ the same tree is reached from the other direction.
 
 #### Subtree updates
 
-For biallelic panels with at least 4,096 donors at some site, the phased
-solver and diploid solver (up to four active histories) can use the same
-subtree algorithm. Every donor, including a non-leaf, contributes one
+Phased and diploid imputation share one subtree algorithm. Each phased
+site can have a different number of alleles. Diploid imputation requires
+biallelic sites. Every donor, including a non-leaf, contributes one
 row $x$ of width $w=1$ or $w=2C$. A subtree stores its donor count,
 sum of rows and a pending map $x\mapsto Ax+b$. The corresponding sum
 update is $S\mapsto AS+nb$ for $n$ donors. A virtual root joins the
@@ -397,8 +396,11 @@ mutation paths too. Each exposed donor and each unopened child subtree
 inherits the closest mutation, or the ancestral allele. These disjoint
 parts give allele sums without subtraction. Use the transition to update
 each sum, derive the observation multipliers and compose both operations
-into one map per allele. The diploid maps use the same branch weights,
-orientation order and adjacent merges as the direct calculation.
+into one map per allele. The diploid maps combine
+the branch weights, orientations and adjacent merges described above.
+For missing genotypes in the conserving model, only the transition
+changes the donor rows. The common emission contributes to the forward
+normalisation factor.
 
 Append a constant one to each row. During smoothing store the sum of
 outer products of augmented prefix and suffix rows, **before** the two
@@ -411,74 +413,20 @@ zero emissions, complete recombination and singular merges.
 
 For $K$ exposed nodes and adjacent unopened subtrees, dense composition
 and overlap work costs at most $O(K w^3)$ per site plus edge traversal.
-A star can still require scanning all donors. After 1,024 sites or 512 MiB
-of estimated replay records the
-algorithm materialises a checkpoint of active rows. With $D$ maximum
-active donors, $B$ blocks and $n$ total nodes the workspace is
-$O(n + Dw^2 + DwB + m)$ plus one block's log. Checkpoint
-processing is linear in panel size per block. The direct solver handles
-smaller panels, larger ranks, empty or very deep trees, and retries if
-the log would exceed 1 GiB, checkpoints would exceed 3 GiB or
-numerical checks fail.
+A star can still require visiting all donors. The first pass measures
+how many rows would need saving during replay. It ends a block after
+1,024 sites or when the estimated log reaches 512 MiB. A single site's
+edits can push the log beyond this threshold. Each checkpoint stores the
+active rows, so checkpoint processing is linear in panel size per block.
+With $D$ maximum active donors, $B$ blocks, $n$ total nodes and $m$ sites,
+the workspace takes $O(n + Dw^2 + DwB + m)$ plus one block's log and
+allele-specific maps and overlaps.
 
-#### Direct checkpoints
-
-The direct algorithm treats every site as an event. With $E$ events the
-solver reserves $S=\lfloor\sqrt{2E}\rfloor+1$ slots. Block $i$, numbered
-from zero, contains at most $S-i$ events. During replay, checkpoint $i$
-occupies slot $i$. The later checkpoints have already been consumed and
-their slots can hold the remaining prefixes of this block. For example,
-15 events occupy three blocks. The checkpoints are at events 0, 6
-and 11. After processing events 11 through 14 the solver reuses those slots for
-events 7 through 10 from checkpoint 6.
-
-With 100,000 events, at most 10,000 donors per site and $C=4$, the
-448 slots reserve about 287 MB for double-precision vectors, compared
-with 64 GB for all 100,000 prefixes. Including live rows over $n$ nodes,
-donor IDs and the event schedule, the workspace takes
-$O(C(n + \sqrt{E}\max_j n_j) + m)$ in addition to the index and outputs.
-
-### Missing stretches in the conserving model
-
-With `model="conserving"`, missing observations leave the normalised
-prefix unchanged after transition. The reverse pass can defer the
-corresponding common multiplier. Between two observations a surviving
-column value has the form $P(x+S)$, where only the common scale $P$ and
-column shift $S$ change. In the prefix the increment before rescaling is
-$(\rho+(1-\rho)L)/n_j$, where $L$ is the mass of donors that lost
-continuity. In the suffix the increment is $\rho$ times the previous mean,
-and a discontinuous donor receives the entire mean. Each tree boundary
-is processed even when it contains no site. Changing parents alone
-preserves continuity.
-
-The first site, observed sites and frame restarts are events. A frame
-covers at most 128 sites, including its initial event. The solver starts
-another event before the common scale would fall below one half or the
-interval would exceed 2,048 edge insertions. During reverse replay it
-reconstructs the frame and temporarily logs overwritten prefix rows for
-new donors. Undoing these writes recovers earlier rows without dividing
-by a transition probability. Runs with more than 16 reachable components,
-or with an observed emission probability within the square root of
-machine epsilon of zero, use direct updates. This avoids an unbounded
-matrix cache and protects tiny probabilities against cancellation.
-
-For a missing site, the whole-tree dot product of a forward and a
-backward column is the same on either side of the transition because
-$(Tf)^Tg=f^T(T^Tg)$. Each frame computes these totals once at the last
-missing site. Earlier missing sites visit subtrees carrying the
-non-ancestral allele, stopping at nested mutations. Subtraction gives
-the ancestral contribution. Internal donors count once each. This
-retains individual donor products, including variation within subtrees.
-
-For a frame with $N$ active donors at most, $D$ edge changes, $M$
-mutations and $A$ visits to non-ancestral donors, the gap work is
-$O((N+A+1)C^2 + DC + M)$ plus $O(C^2)$ per site for combining the
-mixtures. Frequent observations, extensive tree changes or mutations
-covering much of the tree reduce the saving. In the worst case the
-direct and compressed paths both take work proportional to the number
-of donors times the squared rank per site. The grouping changes the
-order of floating-point operations. Link calls very close to one half
-can therefore differ at roundoff precision.
+Both solvers preserve zero emissions. A zero total weight raises
+{class}`tsls.MatchImpossible`. This can differ from the compressed
+forward and backward matrices when their numerical floor raises
+zero or very small values. Changing summation order can also change
+hard phase calls when a link probability is near one half.
 
 ### When is a merge accurate?
 

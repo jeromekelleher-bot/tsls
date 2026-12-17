@@ -3188,7 +3188,7 @@ test_allele_probabilities(void)
     constant_rates(m, 0.02, 0.01, rho_values, mu_values);
     make_query(&fixture, &rng, h);
 
-    /* A tsls_allele_probabilities_t keeps the memory of its runs, and
+    /* A tsls_allele_probabilities_t borrows the index and
      * nothing else: a new one gives the same values as one that has run
      * other haplotypes */
     check_forward_backward(&fixture, &params, h);
@@ -3198,9 +3198,6 @@ test_allele_probabilities(void)
     ret = tsls_allele_probabilities_run(
         allele_probabilities, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    CU_ASSERT(allele_probabilities->haplotype == NULL);
-    CU_ASSERT(allele_probabilities->recombination_probability == NULL);
-    CU_ASSERT(allele_probabilities->mismatch_probability == NULL);
     ret = tsls_allele_probabilities_alloc(&other, &fixture.index, fixture.model);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_allele_probabilities_run(
@@ -3686,11 +3683,8 @@ test_tied_breakpoints(void)
     fixture_free(&fixture);
 }
 
-/* tsls_allele_probabilities_run keeps sums over the nodes by adding and
- * taking away, in which the values of the nodes that are left are lost when
- * nodes with nearly all of the probability leave the tree, and a frame in
- * which a small rate after a large one is lost. It then computes the site
- * from the values of the nodes. */
+/* Tiny probabilities must survive when almost all the mass leaves
+ * the tree or a very small recombination rate follows a large one. */
 static void
 test_allele_probabilities_precision(void)
 {
@@ -4142,9 +4136,8 @@ test_diploid_inputs(void)
     tsk_treeseq_free(&ts);
 }
 
-/* A change of mask can change the number of replay slots at fixed rank.
- * Reuse the workspace across a failed gap, dense observations and a
- * long missing stretch with two frame resets. */
+/* Reuse the solver across a failed run, dense observations and a
+ * long missing stretch. */
 static void
 test_diploid_replay(void)
 {
@@ -4217,11 +4210,9 @@ test_diploid_small_mismatch(void)
     }
     CU_ASSERT_EQUAL(
         tsls_diploid_run(&d, g, rho, mu, 2, norm, gp, same), TSLS_ERR_MATCH_IMPOSSIBLE);
-    CU_ASSERT_PTR_NULL(d.state.mismatch_probability);
     g[2] = 2;
     CU_ASSERT_EQUAL(
         tsls_diploid_run(&d, g, rho, mu, 2, norm, gp, same), TSLS_ERR_MATCH_IMPOSSIBLE);
-    CU_ASSERT_PTR_NULL(d.state.recombination_probability);
     for (j = 3; j < 7; j++) {
         mu[j] = 1e-30;
     }
@@ -4267,11 +4258,9 @@ test_diploid(void)
     g[2] = 0;
     CU_ASSERT_EQUAL(
         tsls_diploid_run(&d, g, rho, mu, 2, norm, gp, same), TSLS_ERR_MATCH_IMPOSSIBLE);
-    CU_ASSERT_PTR_NULL(d.state.mismatch_probability);
     g[2] = 1;
     for (rank = 1; rank <= 8; rank *= 2) {
         CU_ASSERT_EQUAL_FATAL(tsls_diploid_run(&d, g, rho, mu, rank, norm, gp, same), 0);
-        CU_ASSERT_PTR_NULL(d.state.recombination_probability);
         CU_ASSERT_DOUBLE_EQUAL(norm[0], 4.0 / 9, 1e-14);
         CU_ASSERT_DOUBLE_EQUAL(norm[1], 1, 1e-14);
         CU_ASSERT_DOUBLE_EQUAL(norm[2], 1, 1e-14);

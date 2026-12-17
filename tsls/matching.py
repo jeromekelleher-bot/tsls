@@ -828,10 +828,9 @@ class AlleleProbabilities(_tsls.AlleleProbabilities):
     :class:`tsls.Forward` and :class:`tsls.Backward`, without storing
     either matrix. See :meth:`run`.
 
-    Large biallelic panels use subtree probability sums and replay blocks
-    of sites as described in :ref:`sec_diploid_checkpoints`. This workspace
-    is local to the run. The row solver retains its buffers between runs.
-    Reuse an AlleleProbabilities across runs in one
+    The solver uses subtree probability sums and replays blocks of sites
+    as described in :ref:`sec_diploid_checkpoints`. Its working memory is
+    local to a run. Reuse an AlleleProbabilities across runs in one
     thread. For concurrent runs, share the :class:`tsls.Index` and create
     one AlleleProbabilities per thread.
 
@@ -857,13 +856,11 @@ class AlleleProbabilities(_tsls.AlleleProbabilities):
         from a node with each allele, given the alleles of the haplotype.
         This is the sum, over the nodes with the allele at the site, of the
         product of the forward and backward values that
-        :meth:`tsls.Forward.run` and :meth:`tsls.Backward.run` give. Sites
-        at which the haplotype
-        is :data:`tsls.MISSING_DATA` use the same emission for all donors.
-        The row solver defers common updates across missing observations
-        when the subtree sums are sufficiently accurate. The tree solver
-        also defers updates across observed sites within regions of the
-        tree whose donors have the same allele.
+        :meth:`tsls.Forward.run` and :meth:`tsls.Backward.run` give, up
+        to rounding and their numerical floor. The solver preserves
+        zero emissions and defers updates for entire subtrees whose
+        donors share an allele. A missing observation gives all donors
+        the same emission.
 
         :param h: The haplotype: an int8 array with an allele index or
             :data:`tsls.MISSING_DATA` for each site.
@@ -877,9 +874,8 @@ class AlleleProbabilities(_tsls.AlleleProbabilities):
             It has a column for each allele of the site with the most
             alleles (``max(index.num_alleles)``). Each row sums to 1 up to
             rounding, so a probability can be a little below 0 or above 1.
-            ``normalisation_factor`` is the array that
-            :meth:`tsls.Forward.run` gives for the haplotype: the
-            sum of its logs is the log likelihood.
+            ``normalisation_factor`` contains the forward normalisation
+            factors. The sum of their logs is the log likelihood.
         :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
         """
         return super().run(

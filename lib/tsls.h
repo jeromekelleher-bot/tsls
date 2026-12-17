@@ -497,152 +497,16 @@ typedef struct {
     double log_likelihood;
 } tsls_path_sampler_t;
 
-/* A node has a slot of a tsls_allele_probabilities_t while it is in the
- * tree. This is what a walk to the root reads for the node in a slot. */
-typedef struct {
-    /* The sums of 1, f, g and f * g over the nodes below the node,
-     * including itself */
-    double sums[4];
-    /* The slot of the parent, or -1 */
-    int32_t parent;
-    int32_t num_children;
-} tsls_slot_tree_t;
-
-/* The rest of the state of the node in a slot */
-typedef struct {
-    /* The node in the slot, or TSK_NULL if it is free */
-    tsk_id_t node;
-    /* The y of the forward and backward values. The forward pass uses f. */
-    double f;
-    double g;
-    /* The node's value in the snapshot snap_key */
-    double snap_value;
-    tsk_id_t snap_key;
-    /* The node's allele at allele_site */
-    tsk_id_t allele_site;
-    tsls_allele_t allele;
-    /* The last change of tree at which the node was left with no edges */
-    uint32_t isolated_at;
-    /* The number of children not yet added to the node's sums */
-    int32_t pending;
-} tsls_slot_value_t;
-
-/* The state of the two passes that give the probability of each allele at
- * each site of a haplotype (see tsls_allele_probabilities_run, and the
- * method in hmm.c). The index is borrowed. */
+/* Imputation solvers borrow the index. All donor state is local to a run. */
 typedef struct {
     const tsls_index_t *index;
-    /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
     int model;
-    /* For the conserving model: the sum of the forward values of the nodes
-     * that have left the tree since the last site, and the backward value
-     * that a node has when it enters the tree (0 in the other models) */
-    double left_total;
-    double entering_value;
-    /* The inputs of the current run, which are borrowed and are NULL
-     * between runs */
-    const tsls_allele_t *haplotype;
-    const double *recombination_probability;
-    const double *mismatch_probability;
-    /* The slot of each node, or -1 if it is not in the tree */
-    int32_t *slot;
-    /* The f of the nodes that the forward pass saw leave the tree, for
-     * when they come back in the backward pass */
-    double *returning;
-    tsls_slot_tree_t *tree;
-    tsls_slot_value_t *value;
-    int32_t *free_slots;
-    /* The slots of the nodes left with no edges by the removals of a
-     * change of tree: they have left the tree unless an edge is inserted
-     * for them */
-    int32_t *isolated;
-    int32_t *stack;
-    int32_t num_slots;
-    int32_t num_free;
-    int32_t num_isolated;
-    uint32_t tree_change;
-    /* The number of nodes in the tree, and the sums of f, g and f * g
-     * over them */
-    double num_tree;
-    double total_f;
-    double total_g;
-    double total_fg;
-    /* What the sums can have lost to rounding: the sums of |f|, |g| and
-     * |f * g| over the nodes that have been in the tree since the sums
-     * were last set from the values of the nodes, which no sum over some
-     * of those nodes has been larger than, and the number of changes made
-     * to the sums since then (see tsls_allele_probabilities_sum_error) */
-    double size_f;
-    double size_g;
-    double size_fg;
-    size_t num_updates;
-    /* The least y of the nodes that have entered the tree since the values
-     * of the nodes were last computed one by one, or infinity if none
-     * has: their values are the smallest beside S (see
-     * tsls_allele_probabilities_frame_is_exact) */
-    double min_entered;
-    /* The current frame */
-    double P;
-    double S;
-    /* The frame of the forward values at each site */
-    double *frame_P;
-    double *frame_S;
-    /* For each break, the frame before it and the recombination term */
-    bool *is_break;
-    double *pre_P;
-    double *pre_S;
-    double *pre_b;
-    /* The snapshot before the break at site j is entries snap_start[j] to
-     * snap_end[j] of snap_nodes and snap_values. Snapshot num_sites is of
-     * the y after the last site, if it is not a break. */
-    size_t *snap_start;
-    size_t *snap_end;
-    tsk_id_t *snap_nodes;
-    double *snap_values;
-    size_t snap_size;
-    size_t snap_capacity;
-    /* The nodes that leave the tree in the forward pass, with the left
-     * end of the tree that they are not in and their y */
-    double *leave_position;
-    tsk_id_t *leave_node;
-    double *leave_value;
-    size_t num_left;
-    size_t leave_capacity;
 } tsls_allele_probabilities_t;
 
-/* Each history has a weight and two columns of donor values. */
 typedef struct {
-    size_t rank;
-    bool anchored;
-    double *weight;
-} tsls_diploid_mixture_t;
-
-/* A possible orientation before reduction at a site. */
-typedef struct {
-    size_t source[2];
-    double scale[2][2];
-    double weight;
-} tsls_diploid_branch_t;
-
-/* The tree's likelihood_nodes list holds all active donors. slot is its
- * inverse, or TSK_NULL for an absent node. entered marks discontinuities
- * since the preceding site in the direction of traversal. */
-typedef struct {
-    tsls_state_t state;
-    tsk_id_t *slot;
-    bool *entered;
-    tsls_allele_t *allele;
-    size_t num_snapshots, max_donors;
-    tsls_children_t children;
-    double *overlap;
-    tsk_id_t *events, *entries;
-    int num_entries;
-    tsls_diploid_mixture_t *mixtures;
-    tsk_id_t *snapshot_nodes;
-    /* Rank-dependent storage. Each row has width = twice the capacity. */
+    const tsls_index_t *index;
+    int model;
     size_t width;
-    double *forward, *backward, *snapshots, *weights, *scratch;
-    tsls_diploid_branch_t *branches;
 } tsls_diploid_t;
 
 int tsls_compressed_matrix_alloc(
@@ -738,7 +602,7 @@ int tsls_allele_probabilities_free(tsls_allele_probabilities_t *self);
  * the haplotype, and normalisation_factor[j] to the normalisation factor of
  * the forward algorithm at site j. The probabilities and
  * normalisation_factor have an entry for each site. num_alleles is at least the number
- * of alleles of every site. The memory of a run is kept for the runs after it. */
+ * of alleles of every site. */
 int tsls_allele_probabilities_run(tsls_allele_probabilities_t *self,
     const tsls_allele_t *haplotype, const double *recombination_probability,
     const double *mismatch_probability, tsk_size_t num_alleles,

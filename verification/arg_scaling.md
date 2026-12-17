@@ -41,9 +41,8 @@ Use separate output directories for each experiment. The `--fixed` case
 uses a binary tree and one random mutation per site (seed 42). Its
 genotypes are synthetic so ignore its accuracy fields.
 
-Use `CFLAGS="-O2 -DTSLS_ARG_STATS -DTSLS_FORCE_ARG"` on the candidate
-build command for diagnostic counters including small panels. Remove
-the force flag for production dispatch. To count guest instructions
+Use `CFLAGS="-O2 -DTSLS_ARG_STATS"` on the candidate build command
+for diagnostic counters. To count guest instructions
 within the solve, set fn to `tsls_diploid_run` or
 `tsls_allele_probabilities_run` and run the matching solver.
 
@@ -53,7 +52,40 @@ uv run valgrind --tool=callgrind --instr-atstart=no --collect-atstart=no \
     "$OUT" --data "$SCRATCH" --sites 128 --targets 1 --instrument
 ```
 
-## Prefix measurements
+## Single tree implementation
+
+After removing the row solvers, the first pair on the same 512 sites
+gave the following wall times in seconds. Both independent haplotypes
+are included in the phased column. These are single runs with GCC -O2.
+
+| Haplotypes | Phased | Diploid |
+|---:|---:|---:|
+| 10 | .00235 | .00634 |
+| 100 | .00667 | .01811 |
+| 1,000 | .02763 | .10531 |
+| 10,000 | .15077 | .48349 |
+| 100,000 | .94175 | 2.54006 |
+
+The tree work adds overhead on small panels. At 100,000 haplotypes,
+the same upstream runs took 2.069 and 11.293 seconds. Maximum absolute
+differences from upstream across the five panels were below 8.4e-12
+for all probability and normalisation arrays. Hard calls agreed.
+A separate 2,200-site check of two pairs at 100 haplotypes crossed
+two checkpoint boundaries and matched within 1.6e-14.
+
+On all 141,504 sites for the first pair at 10 haplotypes, the maximum
+absolute probability difference from the previous row solver was below
+4.9e-14. Three hard phase decisions changed, each within 1.2e-16 of a
+tie. The complete eight-target measurements below predate consolidation.
+
+## Measurements before consolidation
+
+The results below describe the initial implementation through commit
+`6c598ae`. That revision selected between row and tree solvers. Its
+diagnostic build used `-DTSLS_FORCE_ARG` for small panels. The current
+implementation uses the tree solver for all panels and ranks.
+
+### Prefix measurements
 
 The panels share eight held-out diploids, typed mask and genetic map.
 The conserving model uses mismatch 0.0005 and recombination
@@ -125,7 +157,7 @@ per phased solve. The first pass now counts edits and splits blocks
 early at 512 MiB estimated log size. This leaves space for a dense
 final batch of intervening edges.
 
-## Full chromosome after adaptive checkpointing
+### Full chromosome after adaptive checkpointing
 
 All eight held-out pairs at each size, 141,504 sites per target, 28,402
 typed. The table gives mean wall / CPU seconds per target, peak process
@@ -148,7 +180,7 @@ replay and all checkpoint work. The previous tenfold step crossed the
 dispatch threshold and took 8.42× and 10.90× respectively. The observed
 sublinear growth on the largest panels is specific to these ARGs.
 
-### Matched comparisons with upstream
+#### Matched comparisons with upstream
 
 For full diploid comparisons use PR 49's measured solve times and saved
 dosage and phase arrays at the same revision. The largest panel has four
@@ -172,7 +204,7 @@ reducing switches from 78 to 76. Three changed on the 100,000 panel
 so hard haplotypes can differ at many sites despite tiny probability
 changes. The solver still uses the same decision threshold.
 
-### Replay costs
+#### Replay costs
 
 The first target at 100,000 required 166,662,137 singleton updates,
 130,928,894 edge edits and 59,664,988 replay nodes per solve. Both

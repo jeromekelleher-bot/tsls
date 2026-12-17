@@ -1065,10 +1065,8 @@ def check_allele_probabilities(ts, model, h, rho, mu):
 
 class TestAlleleProbabilitiesPrecision:
     """
-    A run keeps sums over the nodes by adding and taking away, in which
-    the values of the nodes that are left can be lost when nodes with
-    nearly all of the probability leave the tree. It then computes the
-    site from the values of the nodes.
+    Check tiny surviving probabilities when donors carrying nearly
+    all the mass leave the tree.
     """
 
     def test_nodes_with_the_probability_leave(self):
