@@ -44,6 +44,7 @@ extra_compile_args = [] if IS_WINDOWS else ["-std=c11"]
 _tsls_module = Extension(
     "_tsls",
     sources=sources,
+    depends=[os.path.join(libdir, "arg_smooth.h")],
     extra_compile_args=extra_compile_args,
     libraries=libraries,
     undef_macros=["NDEBUG"],

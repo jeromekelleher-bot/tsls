@@ -5673,13 +5673,15 @@ out:
     return ret;
 }
 
+static int arg_smooth(const tsls_index_t *, int, const tsls_allele_t *, const double *,
+    const double *, size_t, double *, double *, double *);
+
 /* Set probabilities[j * num_alleles + a] to the probability that site j
  * was copied from a node with allele a, given the haplotype and the
  * recombination and mismatch probability of each site, and
  * normalisation_factor to the normalisation factors of the forward
  * algorithm. num_alleles is at least the number of alleles of every site.
- * The probabilities of a site sum to 1, up to rounding. The memory that a
- * run needs is kept for the runs after it. */
+ * The probabilities of a site sum to 1, up to rounding. */
 int
 tsls_allele_probabilities_run(tsls_allele_probabilities_t *self,
     const tsls_allele_t *haplotype, const double *recombination_probability,
@@ -5701,6 +5703,12 @@ tsls_allele_probabilities_run(tsls_allele_probabilities_t *self,
         }
     }
     if (index->num_sites > 0) {
+        if (num_alleles == 2
+            && arg_smooth(index, self->model, haplotype, recombination_probability,
+                   mismatch_probability, 1, normalisation_factor, probabilities, NULL)
+                   == 0) {
+            goto out;
+        }
         memset(probabilities, 0,
             index->num_sites * (size_t) num_alleles * sizeof(*probabilities));
         /* The inputs of the run, which are borrowed */
@@ -6063,12 +6071,15 @@ tsls_diploid_observe(tsls_diploid_t *self, double *rows, tsls_diploid_mixture_t 
     tsk_id_t u;
     tsls_allele_t call;
 
-    memset(self->scratch, 0, 4 * r * sizeof(double));
-    for (k = 0; k < state->num_likelihood_nodes; k++) {
-        u = state->likelihood_nodes[k];
-        row = rows + (size_t) u * self->width;
-        for (i = 0; i < 2 * r; i++) {
-            mass[self->allele[u]][i] += row[i];
+    /* The tree path supplies the two allele sums directly. */
+    if (rows != NULL) {
+        memset(self->scratch, 0, 4 * r * sizeof(double));
+        for (k = 0; k < state->num_likelihood_nodes; k++) {
+            u = state->likelihood_nodes[k];
+            row = rows + (size_t) u * self->width;
+            for (i = 0; i < 2 * r; i++) {
+                mass[self->allele[u]][i] += row[i];
+            }
         }
     }
     for (i = 0; i < count; i++) {
@@ -6109,7 +6120,9 @@ tsls_diploid_observe(tsls_diploid_t *self, double *rows, tsls_diploid_mixture_t 
             }
         }
     }
-    if (count == r) {
+    if (rows == NULL) {
+        /* The caller compiles the branches into two affine maps. */
+    } else if (count == r) {
         /* No new orientation. Scale in place without gathering or merging. */
         for (k = 0; k < state->num_likelihood_nodes; k++) {
             u = state->likelihood_nodes[k];
@@ -6335,7 +6348,7 @@ tsls_diploid_cross(const tsls_diploid_t *self, const tsk_id_t *nodes, int count,
 /* Sum products for both alignments of the homologs. The two allele
  * classes partition each overlap, so no donor-pair matrix is needed. */
 static int WARN_UNUSED
-tsls_diploid_posterior(tsls_diploid_t *self, tsk_id_t site, bool reuse,
+tsls_diploid_posterior(tsls_diploid_t *self, tsk_id_t site, bool reuse, bool precomputed,
     const tsls_diploid_frame_t *prefix, const tsls_diploid_frame_t *suffix,
     const tsls_diploid_mixture_t *left, const tsls_diploid_mixture_t *right,
     tsls_allele_t g, double *gp, double *same)
@@ -6379,7 +6392,7 @@ tsls_diploid_posterior(tsls_diploid_t *self, tsk_id_t site, bool reuse,
         }
     }
     for (i = 0; i < left->rank; i++) {
-        if (prefix == NULL) {
+        if (prefix == NULL && !precomputed) {
             /* The direct path keeps scratch linear even at high ranks. */
             memset(self->scratch, 0, 4 * width * sizeof(double));
             for (k = 0; k < count; k++) {
@@ -6568,6 +6581,13 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
             anchored = true;
         }
     }
+    if (capacity <= 4
+        && arg_smooth(index, state->model, genotypes, recombination_probability,
+               mismatch_probability, 2 * capacity, normalisation_factor, probabilities,
+               same_phase)
+               == 0) {
+        goto out;
+    }
     events = tsls_diploid_events(self, genotypes, recombination_probability,
         lazy && 2 * capacity <= TSLS_GAP_WIDTH);
     if (events < m) {
@@ -6688,7 +6708,7 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
                 while (--stop > j) {
                     int offset = stop - j;
                     ret = tsls_diploid_posterior(self, stop,
-                        stop + 1 < self->events[e + 1], &gap->prefix[offset],
+                        stop + 1 < self->events[e + 1], false, &gap->prefix[offset],
                         &gap->suffix, &left, &right, TSLS_MISSING_DATA,
                         &probabilities[3 * (size_t) stop], &same_phase[stop]);
                     if (ret != 0) {
@@ -6706,8 +6726,8 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
                     self, &gap->suffix, self->backward, 2 * right.rank);
             }
             tsls_diploid_decode(self, j);
-            ret = tsls_diploid_posterior(self, j, false, NULL, NULL, &left, &right,
-                genotypes[j], &probabilities[3 * (size_t) j], &same_phase[j]);
+            ret = tsls_diploid_posterior(self, j, false, false, NULL, NULL, &left,
+                &right, genotypes[j], &probabilities[3 * (size_t) j], &same_phase[j]);
             if (ret != 0) {
                 goto out;
             }
@@ -6733,3 +6753,5 @@ out:
     tsk_tree_position_free(&tp);
     return ret;
 }
+
+#include "arg_smooth.h"

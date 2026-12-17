@@ -379,6 +379,50 @@ the two columns per component, component weights and orientation state.
 Donor IDs matter because the active list may have a different order when
 the same tree is reached from the other direction.
 
+#### Subtree updates
+
+For biallelic panels with at least 4,096 donors at some site, the phased
+solver and diploid solver (up to four active histories) can use the same
+subtree algorithm. Every donor, including a non-leaf, contributes one
+row $x$ of width $w=1$ or $w=2C$. A subtree stores its donor count,
+sum of rows and a pending map $x\mapsto Ax+b$. The corresponding sum
+update is $S\mapsto AS+nb$ for $n$ donors. A virtual root joins the
+forest and contributes no row.
+
+At a tree boundary open the ancestor paths of affected edges, pushing
+pending maps onto the node's own row and its children. Mark a donor as
+discontinuous only if isolated after processing the entire boundary.
+Count its lost mass once, even across several departures. At a site open
+mutation paths too. Each exposed donor and each unopened child subtree
+inherits the closest mutation, or the ancestral allele. These disjoint
+parts give allele sums without subtraction. Use the transition to update
+each sum, derive the observation multipliers and compose both operations
+into one map per allele. The diploid maps use the same branch weights,
+orientation order and adjacent merges as the direct calculation.
+
+Append a constant one to each row. During smoothing store the sum of
+outer products of augmented prefix and suffix rows, **before** the two
+pending maps. Applying augmented maps $A$ and $B$ gives $A P B^T$ for
+overlap $P$. During replay, save the previous prefix rows and maps on
+first modification at each site. Moving backwards, push the current
+suffix maps before restoring children. Restore prefix maps from the log
+and rebuild exposed overlaps from child summaries. This works even for
+zero emissions, complete recombination and singular merges.
+
+For $K$ exposed nodes and adjacent unopened subtrees, dense composition
+and overlap work costs at most $O(K w^3)$ per site plus edge traversal.
+A star can still require scanning all donors. After 1,024 sites or 512 MiB
+of estimated replay records the
+algorithm materialises a checkpoint of active rows. With $D$ maximum
+active donors, $B$ blocks and $n$ total nodes the workspace is
+$O(n + Dw^2 + DwB + m)$ plus one block's log. Checkpoint
+processing is linear in panel size per block. The direct solver handles
+smaller panels, larger ranks, empty or very deep trees, and retries if
+the log would exceed 1 GiB, checkpoints would exceed 3 GiB or
+numerical checks fail.
+
+#### Direct checkpoints
+
 The direct algorithm treats every site as an event. With $E$ events the
 solver reserves $S=\lfloor\sqrt{2E}\rfloor+1$ slots. Block $i$, numbered
 from zero, contains at most $S-i$ events. During replay, checkpoint $i$

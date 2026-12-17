@@ -828,9 +828,10 @@ class AlleleProbabilities(_tsls.AlleleProbabilities):
     :class:`tsls.Forward` and :class:`tsls.Backward`, without storing
     either matrix. See :meth:`run`.
 
-    An AlleleProbabilities has its own working memory, in proportion to the number of
-    nodes in a tree and to the number of sites of a haplotype that have
-    alleles, which it keeps between runs. Reuse an AlleleProbabilities across runs in one
+    Large biallelic panels use subtree probability sums and replay blocks
+    of sites as described in :ref:`sec_diploid_checkpoints`. This workspace
+    is local to the run. The row solver retains its buffers between runs.
+    Reuse an AlleleProbabilities across runs in one
     thread. For concurrent runs, share the :class:`tsls.Index` and create
     one AlleleProbabilities per thread.
 
@@ -858,14 +859,11 @@ class AlleleProbabilities(_tsls.AlleleProbabilities):
         product of the forward and backward values that
         :meth:`tsls.Forward.run` and :meth:`tsls.Backward.run` give. Sites
         at which the haplotype
-        is :data:`tsls.MISSING_DATA` cost little: a haplotype with alleles
-        at few of the sites is much faster than one with alleles at all of
-        them. Such a site is taken from sums over the nodes that are kept
-        up to date as the trees change. Where rounding in those sums could
-        change a probability by more than about 10\ :sup:`-9`, as when
-        nodes with nearly all of the probability leave the tree, the site
-        is computed from the values of the nodes instead, at the cost of a
-        site with an allele.
+        is :data:`tsls.MISSING_DATA` use the same emission for all donors.
+        The row solver defers common updates across missing observations
+        when the subtree sums are sufficiently accurate. The tree solver
+        also defers updates across observed sites within regions of the
+        tree whose donors have the same allele.
 
         :param h: The haplotype: an int8 array with an allele index or
             :data:`tsls.MISSING_DATA` for each site.
