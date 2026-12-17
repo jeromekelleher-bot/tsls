@@ -59,8 +59,10 @@ def main():
     truth = data["truth"][:m].T.astype(np.int8)
     dip = args.solver == "diploid"
     cls = tsls.Diploid if dip else tsls.AlleleProbabilities
+    # The query panel can encode the derived state as allele zero.
+    alleles = data["alleles"][:m] if "alleles" in data else None
     start = time.perf_counter()
-    index = tsls.Index(ts)
+    index = tsls.Index(ts, alleles=alleles)
     index_wall = time.perf_counter() - start
     alg = cls(index, model="conserving")
     if args.instrument:

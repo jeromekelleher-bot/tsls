@@ -90,8 +90,11 @@ these windows, so the reachable rank stays at one.
 
 To use the driver with prepared rice windows, supply `37870.trees` and
 `test.npz` containing site positions `pos`, the boolean mask `typed`, and
-site-by-haplotype `truth`. At typed sites use the query haplotype pair.
-At hidden sites only the WGS genotype sum is used for scoring. Interpolate
+site-by-haplotype `truth`. Include the archive's site-by-allele string
+table `alleles`. The query codes use this order, which differs from
+ancestral-first numbering at 2,085 typed sites on the complete arm.
+At typed sites use the query haplotype pair. At hidden sites only the
+WGS genotype sum is used for scoring. Interpolate
 the NAM map and supply `rho` in place of `cm` in the archive. With
 `h = cm * (3 * 0.04 * 3e6 / 37870)`, use
 `rho = -np.expm1(-np.diff(h, prepend=h[0]))`. Pass
@@ -119,10 +122,11 @@ This can shift checkpoint boundaries. Forward updates visit children
 before parents to rebuild sums in the same pass. Missing conserving
 diploid calls have identity suffix emissions.
 
-On the 2,000-site pilot, exploratory rank-four runs took 4.82 s initially,
-4.14 s with diagonal handling, 2.39 s with direct leaf updates and skipped
-identity emissions, and 1.98 s with compact logging. These single runs
-guided iteration. The repeated comparison below measures the final build.
+On the 2,000-site pilot, exploratory rank-four runs took 4.75 s
+with diagonal handling, 2.59 s with direct leaf updates and skipped
+identity emissions, and 2.24 s with compact logging. Combining the
+forward traversals brought this to 2.14 s. These single runs guided
+iteration. The repeated comparison below measures the final build.
 
 ### SIMD
 
@@ -137,19 +141,16 @@ The table shows median wall seconds over five interleaved runs.
 |---|---:|---:|---:|---:|
 | Simulated 512, phased | 1.200 | 1.099 | 1.152 | 1.147 |
 | Simulated 512, rank 4 | 2.381 | 2.435 | 2.277 | 2.364 |
-| Pilot 2,000, phased | 0.887 | 0.814 | 0.847 | 0.847 |
-| Pilot 2,000, rank 2 | 0.912 | 0.957 | 0.936 | 1.008 |
-| Pilot 2,000, rank 4 | 1.972 | 2.185 | 1.891 | 1.979 |
+| Pilot 2,000, phased | 0.866 | 0.832 | 0.891 | 0.871 |
+| Pilot 2,000, rank 2 | 0.965 | 0.964 | 0.951 | 1.041 |
+| Pilot 2,000, rank 4 | 2.133 | 2.397 | 2.021 | 2.140 |
 
-AVX2 reduced rank-four elapsed time by about 4% relative to the portable
-build on both panels. Changing compiler optimisation and instruction set
-together means this comparison includes effects beyond SIMD. Wider vectors
-did not consistently help. Specialising widths 1, 4 and 8 alone, tracking
-pending identity maps separately, pooling node allocations and manually
-unrolling scaled row additions did not justify the added code. The unrolled
-loop generated packed instructions even at -O2, but the simulated rank-four
-CPU reduction was under 5% and the pilot slowed down. Keep the portable
-implementation and normal compiler flags.
+AVX2 reduced rank-four elapsed time by 4.4% on the simulated panel
+and 5.2% on the pilot relative to the portable build. Changing compiler
+optimisation and instruction set together means this comparison includes
+effects beyond SIMD. Wider vectors did not consistently help. Specialising
+widths 1, 4 and 8 alone, tracking pending identity maps separately and
+pooling node allocations did not justify the added code.
 
 ### Repeated measurements
 
@@ -160,14 +161,14 @@ uses tuned wall time. The simulations use the first target pair.
 
 | Panel | Rank or solver | Wall s | CPU s | CPU reduction | Sites/s | Peak MiB |
 |---|---|---:|---:|---:|---:|---:|
-| sim2000 | phased | 7.356 / 7.705 | 7.092 / 6.678 | 5.8% | 260 | 514 / 490 |
-| sim2000 | 4 | 23.399 / 16.680 | 22.130 / 15.987 | 27.8% | 120 | 1,305 / 1,288 |
-| pilot-2000 | phased | 0.937 / 0.818 | 0.923 / 0.784 | 15.1% | 2,444 | 120 / 103 |
-| pilot-2000 | 2 | 2.074 / 0.958 | 2.050 / 0.932 | 54.5% | 2,089 | 340 / 219 |
-| pilot-2000 | 4 | 6.218 / 2.195 | 5.844 / 2.164 | 63.0% | 911 | 674 / 487 |
-| distal-2000 | phased | 1.627 / 1.501 | 1.590 / 1.461 | 8.1% | 1,332 | 250 / 209 |
-| distal-2000 | 2 | 3.104 / 1.505 | 2.798 / 1.489 | 46.8% | 1,329 | 507 / 382 |
-| distal-2000 | 4 | 6.679 / 3.196 | 6.568 / 3.001 | 54.3% | 626 | 793 / 778 |
+| Simulated | phased | 7.356 / 7.705 | 7.092 / 6.678 | 5.8% | 260 | 514 / 490 |
+| Simulated | 4 | 23.399 / 16.680 | 22.130 / 15.987 | 27.8% | 120 | 1,305 / 1,288 |
+| Pilot | phased | 0.910 / 0.807 | 0.901 / 0.800 | 11.2% | 2,479 | 121 / 103 |
+| Pilot | 2 | 2.022 / 1.023 | 2.013 / 0.998 | 50.4% | 1,956 | 341 / 219 |
+| Pilot | 4 | 5.733 / 2.107 | 5.726 / 2.076 | 63.7% | 949 | 674 / 487 |
+| Distal | phased | 1.609 / 1.406 | 1.585 / 1.404 | 11.4% | 1,422 | 251 / 210 |
+| Distal | 2 | 2.804 / 1.431 | 2.775 / 1.428 | 48.5% | 1,397 | 507 / 379 |
+| Distal | 4 | 6.734 / 2.915 | 6.642 / 2.907 | 56.2% | 686 | 794 / 779 |
 
 The simulated phased wall and CPU changes had opposite signs. Five
 additional pairs in reverse build order gave 6.465 / 6.251 wall seconds.
@@ -183,7 +184,7 @@ and phased from 629 to 614 million. The short pilot reaches only rank two
 for target 3. Use the longer windows for comparing ranks.
 
 All eight simulated pairs on 512 sites, the 2,000-site comparisons and
-the two 10,000-site rice checks agreed with the baseline within 1.1e-13
+the two 10,000-site rice checks agreed with the baseline within 4.1e-14
 in dosage, probabilities and normalisers. Hard phase calls agreed.
 Compare each phased log likelihood separately by summing log normalisers
 along its site axis.
