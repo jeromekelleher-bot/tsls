@@ -124,3 +124,64 @@ needed only 468 MiB of reserved log capacity for rank four and 27 MiB
 per phased solve. The first pass now counts edits and splits blocks
 early at 512 MiB estimated log size. This leaves space for a dense
 final batch of intervening edges.
+
+## Full chromosome after adaptive checkpointing
+
+All eight held-out pairs at each size, 141,504 sites per target, 28,402
+typed. The table gives mean wall / CPU seconds per target, peak process
+RSS in MiB, pooled masked dosage RMSE (904,816 genotypes) and diploid
+switch count over 69,007 links. The first 100,000 target was instrumented
+for operation counts. The remaining targets used normal dispatch. Runs
+shared the VM, so wall time depends on other memory traffic.
+
+| Haplotypes | Phased s | Diploid s | Phased / diploid MiB | Phased / diploid RMSE | Switches |
+|---:|---:|---:|---:|---:|---:|
+| 10 | .14 / .14 | .24 / .24 | 200 / 187 | .27862 / .28030 | 4,646 |
+| 100 | .62 / .59 | 1.32 / 1.26 | 308 / 280 | .15330 / .15830 | 2,371 |
+| 1,000 | 4.56 / 4.40 | 10.99 / 10.91 | 713 / 559 | .10175 / .10513 | 712 |
+| 10,000 | 38.40 / 38.39 | 119.84 / 119.58 | 1,174 / 1,707 | .05362 / .05545 | 76 |
+| 100,000 | 250.86 / 250.67 | 638.20 / 637.61 | 2,845 / 5,334 | .02695 / .02700 | 6 |
+
+The final tenfold step took 6.53× phased and 5.33× diploid, corresponding
+to empirical exponents of 0.82 and 0.73. This includes smoothing, block
+replay and all checkpoint work. The previous tenfold step crossed the
+dispatch threshold and took 8.42× and 10.90× respectively. The observed
+sublinear growth on the largest panels is specific to these ARGs.
+
+### Matched comparisons with upstream
+
+For full diploid comparisons use PR 49's measured solve times and saved
+dosage and phase arrays at the same revision. The largest panel has four
+upstream targets. For phased comparisons use the separate upstream build.
+At 10,000, upstream averaged 66.53 s phased and 173.59 s diploid for the
+eight pairs (speedups 1.73× and 1.45×). The largest phased probability
+difference was 2.25e-12 and dosage differed by at most 1.97e-12.
+
+At 100,000, the first pair took 284.06 s phased versus 859.60 s upstream
+(3.03×). Peak RSS was 2,830 versus 4,930 MiB. The maximum absolute
+differences were 1.82e-11 for probabilities and 1.13e-11 for normalisers.
+The first four diploids averaged 662.65 versus 3,917.54 s (5.91×).
+Maximum dosage drift was 1.40e-11. These comparisons cover the available
+full-length reference subset. The shorter differential test covers every
+target and all returned arrays.
+
+Two phase links changed on the 10,000 panel (zero-based targets 2 and 5),
+reducing switches from 78 to 76. Three changed on the 100,000 panel
+(targets 0, 1 and 3). Every changed link had branch probability within
+2.3e-16 of one half. One flipped decision reverses labels downstream,
+so hard haplotypes can differ at many sites despite tiny probability
+changes. The solver still uses the same decision threshold.
+
+### Replay costs
+
+The first target at 100,000 required 166,662,137 singleton updates,
+130,928,894 edge edits and 59,664,988 replay nodes per solve. Both
+forward passes together opened 118,791,460 nodes for topology and
+538,516 additional nodes for mutations. The rank-four run transformed
+191,046,325 child overlap matrices and spent 158.46 CPU seconds moving
+trees. The corresponding figures per phased haplotype were 184,535,117
+and about 40 seconds. Checkpoint rows occupied 2,265,886,512 bytes for
+diploid and 399,351,008 for phased. Reserved log space peaked at
+735,427,816 and 145,217,104 bytes respectively. None of these three
+instrumented full solves fell back. The measured edge costs and linear
+checkpoint passes limit further scaling even when mutation paths are short.
