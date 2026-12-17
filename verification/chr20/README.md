@@ -1,12 +1,33 @@
 # French Canadian chromosome 20 scaling
 
-**Progress** — Results through 10,000 are complete. Runs at 100,000 are underway.
-
 These runs compare tsls at `f4bae1f` with Beagle 5.5. We simplified the
 same simulated ARG to nested reference panels of 10, 100, 1,000, 10,000 and
 100,000 haplotypes. The four targets, test sites and mask are identical
 at every size and for both methods. We reran Beagle with four targets
 throughout, including a separate phased run.
+
+## Findings
+
+At 100,000 reference haplotypes, the new diploid solve averaged
+621 seconds across the same four targets, down from 3,918 seconds
+at `4a9a8d3` (6.31× faster). It was slower at 10 through 1,000.
+From 10,000 to 100,000 the new tsls batch time grew 5.32× for
+diploid inference and 6.20× for haploid imputation.
+
+| Task at 100,000 | Method | Masked RMSE | Time per target | With export | Peak RSS |
+|---|---|---:|---:|---:|---:|
+| Unphased diploid | tsls | 0.03754 | 623.1 s | 623.1 s | 5.20 GiB |
+| Unphased diploid | Beagle | 0.03862 | 129.2 s | 181.9 s | 3.52 GiB |
+| Phased haplotype | tsls | 0.02645 | 109.5 s | 109.5 s | 2.75 GiB |
+| Phased haplotype | Beagle | 0.02725 | 28.9 s | 55.3 s | 2.69 GiB |
+
+Table times include startup, I/O and index construction. Diploid
+RMSE is for genotypes and haploid RMSE is for individual alleles.
+Both point estimates favour tsls at all sizes. At 100,000 the paired
+intervals for the differences include zero (diploid −0.00289 to
++0.00033, haploid −0.00202 to +0.00017). tsls made 3 switches and
+Beagle 1 on 34,265 links. With so few errors and just four individuals,
+the data do not establish an accuracy winner at this size.
 
 ## Joint phasing and imputation
 
@@ -74,6 +95,11 @@ throughout, including a separate phased run.
   Time per target divides by four diploids or eight haplotypes. Memory
   is the full process peak. The common extraction and simplification,
   validation, and scoring are excluded. Single timings are approximate.
+  Both long-running tsls launchers reported a shell parsing error after
+  their final profilers finished because the script changed on disk.
+  All 40 prediction archives, timing records and perf outputs were
+  complete. The saved script passed shell parsing and reproduced all
+  arrays exactly on a separate 10-haplotype replay in both modes.
   See [summary.csv](summary.csv), [target contributions](targets.csv)
   and the [CPU profiles](PERF.md).
 
