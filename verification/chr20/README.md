@@ -1,14 +1,42 @@
 # French Canadian chromosome 20 scaling
 
-**Progress** — Results through 10,000 are complete. Runs at 100,000 are underway.
-
 These runs compare tsls at `a8fa95e` with Beagle 5.5. We simplified the
 same simulated ARG to nested reference panels of 10, 100, 1,000, 10,000 and
 100,000 haplotypes. The four targets, test sites and mask are identical
 at every size and for both methods. We reran Beagle with four targets
 throughout, including a separate phased run.
 
+## Results at 100,000 reference haplotypes
+
+| Task | Method | Masked RMSE | Time per target | With export | Peak RSS |
+|---|---|---:|---:|---:|---:|
+| Unphased diploid | tsls | 0.03754 | 406.2 s | 406.2 s | 5.04 GiB |
+| Unphased diploid | Beagle | 0.03862 | 133.2 s | 188.1 s | 3.97 GiB |
+| Phased haplotype | tsls | 0.02645 | 104.5 s | 104.5 s | 2.72 GiB |
+| Phased haplotype | Beagle | 0.02725 | 29.5 s | 57.0 s | 2.88 GiB |
+
+tsls had lower observed RMSE at all five sizes in both tasks. At 100,000,
+the paired 95% intervals for tsls minus Beagle included zero for both
+diploid dosage (−0.00289 to +0.00033) and haploid allele probability
+(−0.00202 to +0.00017). tsls made zero switches on 34,265 links and
+Beagle made one. Zero observed errors in four targets gives a degenerate
+bootstrap interval. It does not imply perfect phasing in the population.
+
 ## Revision comparison
+
+The diploid batch was 1.53–1.88× faster across the five sizes. At
+100,000, it fell from 2,492 to 1,625 seconds, with a 3.1% reduction in
+peak RSS. The haploid batch fell from 876 to 836 seconds, a 4.5%
+reduction. Smaller haploid timing differences varied in direction.
+From 10,000 to 100,000, elapsed time grew 5.42× for the new diploid
+batch and 5.96× for the new haploid batch.
+
+The largest absolute difference in predicted probabilities between
+revisions was below 2.2e−14. Twelve phase links changed across the five
+panels. All were within 1.2e−16 of a 50% same-phase probability in
+the new solver. This includes all three former switch errors at 100,000,
+so the change in hard decisions is consistent with rounding at ties.
+
 
 ![End-to-end speedup and peak memory ratio](speedup.png)
 

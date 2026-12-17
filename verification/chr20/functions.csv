@@ -145,3 +145,36 @@ n,mode,cycle_pct,symbol
 10000,phased,1.95,arg_smooth
 10000,phased,1.4,arg_close
 10000,phased,1.01,[k] 0000000000000000
+100000,diploid,18.28,arg_compose
+100000,diploid,16.1,arg_cross.isra.0
+100000,diploid,15.0,arg_apply.isra.0
+100000,diploid,9.08,__memmove_avx512_unaligned
+100000,diploid,5.9,arg_pull_node
+100000,diploid,5.03,arg_outer.isra.0
+100000,diploid,3.58,arg_save
+100000,diploid,3.5,arg_collect
+100000,diploid,3.22,__memset_avx512_unaligned_erms
+100000,diploid,3.01,arg_open
+100000,diploid,2.8,arg_push
+100000,diploid,2.62,__memmove_avx512_unaligned_erms
+100000,diploid,1.99,arg_order
+100000,diploid,1.71,arg_move
+100000,diploid,1.17,arg_load
+100000,phased,17.41,arg_compose
+100000,phased,10.16,arg_pull_node
+100000,phased,9.53,arg_open
+100000,phased,8.86,arg_save
+100000,phased,6.58,arg_collect
+100000,phased,6.54,arg_push
+100000,phased,6.5,arg_move
+100000,phased,6.28,arg_order
+100000,phased,6.2,__memmove_avx512_unaligned_erms
+100000,phased,3.19,arg_apply.isra.0
+100000,phased,2.59,arg_outer.isra.0
+100000,phased,2.1,arg_cross.isra.0
+100000,phased,1.73,__memset_avx512_unaligned_erms
+100000,phased,1.49,arg_close
+100000,phased,1.44,tsk_tree_position_next
+100000,phased,1.39,arg_transform
+100000,phased,1.22,tsk_tree_position_prev
+100000,phased,1.21,[k] 0000000000000000

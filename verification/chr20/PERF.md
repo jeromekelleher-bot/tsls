@@ -9,6 +9,33 @@ subtree updates. Each profile uses the fourth individual from the
 [main experiment](README.md). The diploid task uses rank four.
 The phased task runs both haplotypes independently.
 
+## Fourth target at 100,000 haplotypes
+
+| Task | Revision | Instructions (billions) | IPC | Misses per 1,000 instructions |
+|---|---|---:|---:|---:|
+| Diploid | f4bae1f | 3,399 | 1.35 | 7.92 |
+| Diploid | a8fa95e | 2,024 | 1.53 | 11.75 |
+| Phased pair | f4bae1f | 411 | 0.55 | 47.66 |
+| Phased pair | a8fa95e | 404 | 0.58 | 42.06 |
+
+The diploid solver retired 40% fewer instructions. Total cache misses
+also fell, from 26.9 to 23.8 billion. The higher rate per thousand
+instructions reflects the larger drop in instructions. The share of
+cycles attributed to `arg_apply` fell from 29.5% to 15.0%. The largest
+remaining diploid costs were composing affine transformations
+(`arg_compose`, 18.3%) and calculating overlaps (`arg_cross`, 16.1%).
+
+The phased pair retired only 1.6% fewer instructions. Its leading
+symbols were `arg_compose` (17.4%), `arg_pull_node` (10.2%) and
+`arg_open` (9.5%). Cache misses rose from 17.2 to 42.1 per thousand
+instructions between 10,000 and 100,000 on the new build. This suggests
+investigating memory locality for haploid inference.
+
+The fourth diploid ran in 373 seconds, down from 760 seconds. The
+previous profile overlapped another workload, so use the full four-target
+batch for the main speed comparison. Perf reported no lost samples
+in either new 100,000 recording.
+
 ## Interpreting the files
 
 * [profile.csv](profile.csv) reports user-mode counts per **pair**,
