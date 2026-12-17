@@ -277,7 +277,13 @@ def queries(ts, A, present):
 
 
 # The classes that take extended_checks, which AlleleProbabilities does not
-ALGORITHMS = [tsls.Viterbi, tsls.Forward, tsls.Backward, tsls.PathSampler]
+ALGORITHMS = [
+    tsls.Viterbi,
+    tsls.Forward,
+    tsls.Backward,
+    tsls.PathSampler,
+    tsls.LogLikelihood,
+]
 
 
 def make_matcher(ts):
@@ -3161,6 +3167,9 @@ def test_posterior_whole_path_distribution(model):
             )
         )
 
+    assert tsls.log_likelihood(ts, h, rho, mu, model=model) == pytest.approx(
+        np.log(weights.sum())
+    )
     draws = 20_000
     counts = np.zeros_like(weights, dtype=int)
     positions = ts.sites_position
@@ -3197,6 +3206,16 @@ def test_posterior_zero_recombination():
     for seed in range(100):
         path = sampler.run([1] * 6, 0, 1e-15, seed=seed).path
         assert list(path.parent) == [1]
+
+
+def test_log_likelihood_reuse():
+    score = tsls.LogLikelihood(tsls.Index(leaves_ts([[1] * 4])), extended_checks=True)
+    h = [0, 1, 0, 1]
+    with pytest.raises(tsls.MatchImpossible):
+        score.run(h, 0, 0)
+    # Both constant paths require two mismatches. Their weights underflow
+    # in probability space, but their log likelihood remains finite.
+    assert score.run(h, 0, 1e-200) == pytest.approx(2 * np.log(1e-200))
 
 
 def test_posterior_impossible_emissions():
@@ -3323,6 +3342,16 @@ class TestFunctions:
             assert_compressed_matrices_equal(matrix, expected.matrix)
 
     @pytest.mark.parametrize("model", MODELS)
+    def test_log_likelihood(self, model):
+        ts, h, rho, mu = self.example()
+        sampler = tsls.PathSampler(tsls.Index(ts), model=model)
+        for site_range in [(), (1, 6)]:
+            expected = sampler.run(h, rho, mu, *site_range, seed=17).log_likelihood
+            assert tsls.log_likelihood(
+                ts, h, rho, mu, *site_range, model=model
+            ) == pytest.approx(expected)
+
+    @pytest.mark.parametrize("model", MODELS)
     def test_sample_path(self, model):
         ts, h, rho, mu = self.example()
         sampler = tsls.PathSampler(tsls.Index(ts), model=model)
@@ -3393,6 +3422,7 @@ class TestFunctions:
         [
             (tsls.viterbi, {}),
             (tsls.viterbi_matrix, {}),
+            (tsls.log_likelihood, {}),
             (tsls.sample_path, {"seed": 1}),
             (tsls.forward, {}),
             (tsls.backward, {"normalisation_factor": None}),
@@ -3409,7 +3439,12 @@ class TestFunctions:
         with pytest.raises(TypeError):
             function(ts, h, rho, mu, **extra, no_such_argument=1)
         positional = [np.ones(ts.num_sites)] if function is tsls.backward else []
-        if function in (tsls.viterbi, tsls.viterbi_matrix, tsls.sample_path):
+        if function in (
+            tsls.viterbi,
+            tsls.viterbi_matrix,
+            tsls.sample_path,
+            tsls.log_likelihood,
+        ):
             positional = [0, ts.num_sites]
         with pytest.raises(TypeError, match="positional"):
             function(ts, h, rho, mu, *positional, "all_nodes")

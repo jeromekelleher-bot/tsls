@@ -1585,30 +1585,6 @@ check_sample_path(fixture_t *self, const params_t *params, const tsls_allele_t *
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_DOUBLE_EQUAL(ll, likelihood, 1e-9);
     tsls_log_likelihood_free(&score);
-    tsls_sample_path_t batch[2];
-    double ends[2][2][MAX_TEST_SITES];
-    tsk_id_t nodes[2][MAX_TEST_SITES];
-    tsls_allele_t alleles[2][MAX_TEST_SITES];
-    for (size_t d = 0; d < 2; d++) {
-        batch[d]
-            = (tsls_sample_path_t) { alleles[d], 0, ends[d][0], ends[d][1], nodes[d] };
-    }
-    ret = tsls_path_sampler_run_batch(&self->path_sampler, h,
-        params->recombination_probability, params->mismatch_probability, 42, 0,
-        (tsk_id_t) m, 2, 2, batch, &likelihood);
-    CU_ASSERT_EQUAL_FATAL(ret, 0);
-    CU_ASSERT_DOUBLE_EQUAL(ll, likelihood, 1e-9);
-    for (size_t d = 0; d < 2; d++) {
-        CU_ASSERT_FATAL(batch[d].length > 0 && batch[d].length <= m);
-        size_t segment = batch[d].length - 1;
-        for (tsk_size_t j = 0; j < m; j++) {
-            if (ref->position[j] >= batch[d].right[segment]) {
-                segment--;
-            }
-            CU_ASSERT_EQUAL(
-                alleles[d][j], ref->allele[j * N + (tsk_size_t) nodes[d][segment]]);
-        }
-    }
     CU_ASSERT_FATAL(length > 0 && length <= m);
     CU_ASSERT_EQUAL(left[length - 1], 0);
     CU_ASSERT_EQUAL(right[0], ref->sequence_length);

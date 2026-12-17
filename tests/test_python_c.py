@@ -1749,16 +1749,10 @@ class TestDiploid:
             d.run([0, 1], [0, 0], [0, 0])
 
 
-class TestPosteriorBindings:
+class TestLogLikelihood:
     def test_workspace(self):
-        idx = example_index()
+        score = _tsls.LogLikelihood(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
-        score = _tsls.LogLikelihood(idx)
-        paths = _tsls.PathSampler(idx)
-        args = (h, RATE, RATE, 0, NUM_SITES)
-        result, ll = paths._batch(*args, 17, 2, 3)
-        assert len(result) == 2
-        assert ll == pytest.approx(score.run(*args))
         with pytest.raises(SystemError):
             _tsls.LogLikelihood.__new__(_tsls.LogLikelihood).run()
         with pytest.raises(TypeError):
@@ -1766,10 +1760,5 @@ class TestPosteriorBindings:
         with pytest.raises(ValueError):
             score.run(h, RATE, RATE, 0, 0)
         with pytest.raises(ValueError):
-            paths._batch(*args, 5, 0, 1)
-        with pytest.raises(ValueError):
-            paths._batch(h[:-1], RATE, RATE, 0, NUM_SITES, 5, 1, 1)
-        with pytest.raises(TypeError):
-            paths._batch()
-        with pytest.raises(ValueError):
-            paths._batch(h, RATE, RATE, 0, 0, 5, 1, 1)
+            score.run(h[:-1], RATE, RATE, 0, NUM_SITES)
+        assert np.isfinite(score.run(h, RATE, RATE, 0, NUM_SITES))

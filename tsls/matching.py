@@ -649,8 +649,12 @@ class Viterbi(_tsls.Viterbi):
 class LogLikelihood(_tsls.LogLikelihood):
     """Compute haploid log likelihoods without sampling or storing a matrix.
 
+    Use this when you need only the log likelihood or when exact zeros
+    matter. The calculation uses log space and applies no numerical floor
+    to small weights. Use :class:`Forward` if you also need the matrix.
+
     The index, model and rates are as for :class:`PathSampler`. Use a separate
-    workspace per thread. Zero transition and emission weights stay zero.
+    workspace per thread.
     """
 
     def __init__(self, index, *, model="all_nodes", extended_checks=False):
@@ -741,50 +745,6 @@ class PathSampler(_tsls.PathSampler):
         )
         path = Path(left[:k], right[:k], parent[:k], matched, start, end)
         return PathAndLogLikelihood(path, ll)
-
-    def run_many(
-        self, h, recombination, mismatch, start=0, end=None, *, num_draws, seed
-    ):
-        """Draw independent paths for one haplotype, sharing forward work.
-
-        Return a named tuple with a list of paths and one log_likelihood.
-        The first draw matches run with the same seed. Increasing num_draws
-        leaves earlier draws unchanged. Arguments otherwise follow run.
-        """
-        num_draws = operator.index(num_draws)
-        if num_draws < 1:
-            raise ValueError("num_draws must be positive")
-        m = self.index.ts.num_sites
-        if end is None:
-            end = m
-        r = _site_probability(recombination, m)
-        mu = _site_probability(mismatch, m)
-        first = self.run(h, r, mu, start, end, seed=seed)
-        paths = [first.path]
-        # Fixed group boundaries keep the compressed partition (and hence
-        # seeded traversal order) independent of the requested prefix.
-        while len(paths) < num_draws:
-            width = 3 if len(paths) == 1 else min(len(paths), 8)
-            count = min(width, num_draws - len(paths))
-            key = (operator.index(seed) + len(paths) * 0x9E3779B97F4A7C15) % (1 << 64)
-            batch, _ = self._batch(h, r, mu, start, end, key, count, width)
-            for k, left, right, parent, match in batch:
-                paths.append(
-                    Path(
-                        left[:k].copy(),
-                        right[:k].copy(),
-                        parent[:k].copy(),
-                        match,
-                        start,
-                        end,
-                    )
-                )
-        return PathsAndLogLikelihood(paths, first.log_likelihood)
-
-
-PathsAndLogLikelihood = collections.namedtuple(
-    "PathsAndLogLikelihood", ["paths", "log_likelihood"]
-)
 
 
 class Forward(_tsls.Forward):
@@ -1142,6 +1102,31 @@ def viterbi_matrix(
         end,
         prune_threshold=prune_threshold,
         seed=seed,
+    )
+
+
+def log_likelihood(
+    ts, h, recombination, mismatch, start=0, end=None, *, model="all_nodes"
+):
+    """
+    Return the haploid log likelihood over sites ``[start, end)``.
+
+    This builds a :class:`tsls.Index` and a :class:`tsls.LogLikelihood`.
+    For repeated calculations, build them once and call
+    :meth:`tsls.LogLikelihood.run`.
+
+    :param tskit.TreeSequence ts: The tree sequence to match against.
+    :param h: The haplotype, as for :func:`tsls.viterbi`.
+    :param recombination: The recombination probability at each site.
+    :param mismatch: The probability of each alternative allele at each site.
+    :param int start: The first site to match.
+    :param int end: One past the last site. The default is the number of sites.
+    :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+    :return: The log sum of path weights.
+    :raises tsls.MatchImpossible: If every path has zero weight.
+    """
+    return LogLikelihood(Index(ts), model=model).run(
+        h, recombination, mismatch, start, end
     )
 
 

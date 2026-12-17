@@ -888,12 +888,10 @@ static PyTypeObject ViterbiType = {
 };
 
 /*===================================================================
- * PathSampler
+ * LogLikelihood
  *===================================================================
  */
 
-/* Returns (path_length, left, right, parent, matched_haplotype,
- * log_likelihood). */
 static PyObject *
 LogLikelihood_run(LogLikelihood *self, PyObject *args, PyObject *kwds)
 {
@@ -943,6 +941,13 @@ static PyTypeObject LogLikelihoodType = {
     // clang-format on
 };
 
+/*===================================================================
+ * PathSampler
+ *===================================================================
+ */
+
+/* Returns (path_length, left, right, parent, matched_haplotype,
+ * log_likelihood). */
 static PyObject *
 PathSampler_run(PathSampler *self, PyObject *args, PyObject *kwds)
 {
@@ -1003,73 +1008,7 @@ out:
     return ret;
 }
 
-static PyObject *
-PathSampler_batch(PathSampler *self, PyObject *args)
-{
-    PyObject *h, *r, *mu, *seed, *ret = NULL, *paths = NULL;
-    int start, end, count, width, err;
-    uint64_t value;
-    double ll;
-    run_inputs_t inputs = { NULL, NULL, NULL };
-    path_arrays_t arrays[TSLS_DRAW_BATCH] = { { 0 } };
-    tsls_sample_path_t batch[TSLS_DRAW_BATCH];
-    if (PathSampler_check_state(self) != 0
-        || !PyArg_ParseTuple(
-            args, "OOOiiOii", &h, &r, &mu, &start, &end, &seed, &count, &width)
-        || parse_seed(seed, &value) != 0) {
-        goto out;
-    }
-    if (count <= 0 || width < count || width > TSLS_DRAW_BATCH) {
-        PyErr_SetString(PyExc_ValueError, "Invalid batch dimensions");
-        goto out;
-    }
-    const tsls_index_t *index = self->index->index;
-    if (run_inputs_parse(&inputs, index, h, r, mu, "haplotype") != 0) {
-        goto out;
-    }
-    paths = PyList_New(count);
-    if (paths == NULL) {
-        goto out;
-    }
-    for (int i = 0; i < count; i++) {
-        path_arrays_t *p = &arrays[i];
-        if (path_arrays_alloc(p, index->num_sites) != 0) {
-            goto out;
-        }
-        batch[i] = (tsls_sample_path_t) { PyArray_DATA(p->match), 0,
-            PyArray_DATA(p->left), PyArray_DATA(p->right), PyArray_DATA(p->parent) };
-    }
-    Py_BEGIN_ALLOW_THREADS
-    err = tsls_path_sampler_run_batch(self->path_sampler, PyArray_DATA(inputs.haplotype),
-        PyArray_DATA(inputs.recombination), PyArray_DATA(inputs.mismatch), value, start,
-        end, (size_t) count, (size_t) width, batch, &ll);
-    Py_END_ALLOW_THREADS
-    if (err != 0) {
-        handle_library_error(err);
-        goto out;
-    }
-    for (int i = 0; i < count; i++) {
-        path_arrays_t *p = &arrays[i];
-        PyObject *item = Py_BuildValue("(kOOOO)", (unsigned long) batch[i].length,
-            p->left, p->right, p->parent, p->match);
-        if (item == NULL) {
-            goto out;
-        }
-        PyList_SET_ITEM(paths, i, item);
-    }
-    ret = Py_BuildValue("Od", paths, ll);
-out:
-    Py_XDECREF(paths);
-    run_inputs_free(&inputs);
-    for (int i = 0; i < TSLS_DRAW_BATCH; i++) {
-        path_arrays_free(&arrays[i]);
-    }
-    return ret;
-}
-
 static PyMethodDef PathSampler_methods[] = {
-    { "_batch", (PyCFunction) PathSampler_batch, METH_VARARGS,
-        "Sample a batch of paths." },
     { "run", (PyCFunction) PathSampler_run, METH_VARARGS | METH_KEYWORDS,
         "Draws a copying path from its posterior distribution given the "
         "haplotype." },

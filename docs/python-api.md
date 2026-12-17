@@ -18,6 +18,8 @@ the classes below.
 
 .. autofunction:: tsls.viterbi_matrix
 
+.. autofunction:: tsls.log_likelihood
+
 .. autofunction:: tsls.sample_path
 
 .. autofunction:: tsls.forward
@@ -41,7 +43,7 @@ the classes below.
     :members: run
 
 .. autoclass:: tsls.PathSampler(index, *, model="all_nodes")
-    :members: run, run_many
+    :members: run
 
 .. autoclass:: tsls.Path
 

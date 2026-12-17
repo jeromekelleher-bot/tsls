@@ -30,6 +30,7 @@ API = [
     "backward",
     "diploid",
     "forward",
+    "log_likelihood",
     "mismatch_odds",
     "mismatch_probability",
     "path_threshold",

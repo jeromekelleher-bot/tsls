@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Add LogLikelihood for haploid log weights without traceback, and
-  PathSampler.run_many for independent posterior draws with shared work.
+- Add `log_likelihood` and `LogLikelihood` to compute haploid log likelihoods
+  without storing a forward matrix or applying a numerical floor.
 - Speed up diploid imputation and reduce replay memory by storing only donor
   values for leaves. Phased imputation uses the same compact replay log.
 - Use deferred subtree updates and block replay for phased and rank-limited

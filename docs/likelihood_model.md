@@ -271,18 +271,18 @@ On a star tree the scan can visit a number of children proportional to the
 number of leaves at each site. Large polytomies can therefore make a draw
 substantially more expensive than computing the forward matrix.
 
-### Repeated draws and log likelihoods
+### Haploid log likelihoods
 
-Use {class}`tsls.LogLikelihood` for the log sum of haploid path weights
-when no path is needed. It follows the same log-space recurrence as
-{class}`tsls.PathSampler`, skipping the random draws and traceback.
-Use {meth}`tsls.PathSampler.run_many` when the query and rates are
-identical across draws. The first draw uses the single-path algorithm.
-Subsequent groups share forward costs, with up to eight independent
-sets of predecessor draws, switch times and departing-node reservoirs.
-Nodes can share a value only if their last switches agree in every draw.
-Fixed group boundaries make the results stable when requesting more draws.
-The output includes one matched allele vector per path.
+Use {func}`tsls.log_likelihood` for the log sum of path weights over a
+window of sites. For repeated calculations, reuse a {class}`tsls.LogLikelihood`
+object. It uses the same log-space recurrence as {class}`tsls.PathSampler`
+without drawing a path, storing predecessors or saving a forward matrix.
+
+{meth}`tsls.Forward.run` also provides a log likelihood and can be faster.
+Use it when you need the forward matrix. It applies a numerical floor to
+zero and very small forward values. {class}`tsls.LogLikelihood` applies
+no floor, so impossible paths retain zero weight. If every path has zero
+weight, it raises {class}`tsls.MatchImpossible`.
 
 ## Diploid copying
 
