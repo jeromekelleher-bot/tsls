@@ -1,94 +1,77 @@
-# Where tsls spends time on chromosome 20
+# Profiling the chromosome 20 solves
 
-![Per-target Linux perf counters](profile.png)
+![CPU counters across reference panel sizes](profile.png)
 
-## Work per site and memory locality
+## What changed
 
-Between 1,000 and 10,000 haplotypes the fourth target took 11.85 s and
-169.21 s respectively, a 14.3× slowdown. The counters separate two effects.
+The [tree solver](../../lib/hmm.c) at `f4bae1f` handles both modes.
+It maintains sums and deferred transformations on subtrees, then
+replays blocks to recover intermediate states. The older diploid code
+at `4a9a8d3` repeatedly scanned active donors.
 
-* **9.41× more instructions.** The average number of active copying states
-  per site grew from 1,988 to 19,034 (9.57×). The number of edges grew
-  only 2.67×. The rank-four solver repeatedly scans active donors at
-  observations and for posterior products. Even with the same markers
-  and rank, each scan has nearly ten times as many rows to visit.
-* **1.52× more cycles per instruction.** IPC fell from 2.97 to 1.95.
-  Generic hardware cache misses per thousand instructions rose from
-  2.60 to 19.07. Their product with instruction count gives 323 million
-  and 22.3 billion misses respectively. The cycle ratio of 14.33×
-  closely matches wall time. These counters support a locality problem.
-  They cannot distinguish memory latency, bandwidth and other stalls.
+The overhead of the new approach matters for small panels. At 10
+haplotypes, the diploid solve retired 22.8 billion instructions versus
+2.35 billion for the earlier solver. At 10,000, it retired 943 billion
+versus 1,170 billion. Cache misses per thousand instructions fell
+from 19.07 to 5.91 at that size. The fourth diploid's solve time went
+from 169 to 137 seconds. Across all four matched targets the means
+were 182 and 116 seconds.
 
-Each rank-four direction has eight doubles per donor. The active forward
-and backward rows alone occupy 0.24 MiB at 1,000, 2.32 MiB at 10,000 and
-22.08 MiB at 100,000. Linux reports 1 MiB L2 and a shared 16 MiB L3
-on this VM. These are footprint estimates. Rows are indexed by global
-node ID and accessed in active-list or descendant order. A sparse subset
-can touch many pages. At 100,000 the two arrays have space for 2,350,643
-nodes in total per direction, with 180,867 active on average. The estimates
-exclude trees, scratch space, checkpoints and cache-line alignment.
+At 10,000 the new diploid profile spent 25.4% of cycles in
+`arg_apply`, 20.5% in `arg_compose` and 18.4% in `arg_cross`.
+The corresponding phased run spent 12.9% in `arg_move`, 12.5% in
+`arg_apply` and 11.9% in `arg_open`. The phased computation uses
+one column per donor instead of the eight columns required by rank
+four diploid inference. The relative costs of moving through tree
+changes and updating matrix products therefore differ.
 
-## Source locations
+## Interpreting the files
 
-At 10,000, posterior evaluation accounted for 33.9% of sampled cycles,
-observation updates 21.0%, transitions 12.6% and allele decoding 12.1%.
-At 100,000 perf recorded 899,290 samples across the fourth target
-with no lost samples. Posterior evaluation took 45.72% of sampled cycles,
-observation updates 15.27%, decoding 14.05% and transitions 9.08%.
-The backward load at line 6320 accounted for 26.22% and the direct
-overlap at line 6391 for 9.51% of all samples.
+* [profile.csv](profile.csv) reports user-mode counts per **pair**,
+  the fourth target in both modes. Haploid counts cover two independent
+  solves. The accuracy plots divide batch time by eight haplotypes, so
+  they use a different denominator. These profiles exclude initial
+  loading and index construction.
+* [functions.csv](functions.csv) and [hotspots.csv](hotspots.csv) show
+  exclusive cycle samples at or above 1% by symbol and by source line.
+  Compiler inlining and sampling skid limit line-level attribution.
+  CPU counters are generic perf events on this VM, not direct measures
+  of memory bandwidth. Other jobs shared the host.
+* [revision_comparison.csv](revision_comparison.csv) compares four
+  individually timed diploid solves with the stored results from
+  `4a9a8d3`. It counts differences in phase links between consecutive
+  typed heterozygotes. The distance from a tie is the largest absolute
+  deviation of the new same-phase probability from 0.5 on changed links.
+  [Earlier profiles](previous/profile.csv) and [batch results](previous/summary.csv)
+  are preserved. Earlier batch sizes differed and Beagle jointly processed
+  eight targets, so use the new Beagle runs for within-study comparisons.
 
-From 10,000 to 100,000, work grew by 9.65× in instructions, while IPC
-fell from 1.95 to 0.70. Together these explain the 26.8× increase in
-cycles for this target. Misses per thousand instructions rose from 19.07
-to 23.26. The fourth target took 4,535 s versus 3,561–3,976 s for the
-first three. A concurrent workload shared the host for part of this
-profile. The slowdown may include contention and profiling overhead.
-Across all measured targets, amortised tsls time increased 22.5×.
-
-In a **60 s reverse-pass window** on the running third target at 100,000,
-45.9% of sampled cycles were in posterior evaluation. Of all cycle samples,
-26.3% landed near the backward-row load inside the inlined
-[`tsls_diploid_cross`](../../lib/hmm.c#L6320). Another 10.2% landed at
-[allele lookup](../../lib/hmm.c#L283). A separate 60 s cache-miss sample
-ranked the same backward-row load first (13.2%) and the
-[direct overlap loop](../../lib/hmm.c#L6391) second (7.2%).
-Sampling skid and compiler inlining limit instruction-level attribution.
-The reverse pass includes the posterior calculation, so these percentages
-apply only to this window.
-
-**First experiments to try.** Benchmark packing live donor rows into
-contiguous slots while preserving node-to-slot and checkpoint mappings.
-Then test accumulating both homolog overlaps for all four components in
-one donor traversal in the direct path. Check dosage, phase links and
-normalisation against the current solver, and compare IPC and misses at
-both 10,000 and 100,000. The profiles alone cannot predict the speedup.
-
-## Measurement details
-
-[profile.csv](profile.csv) reports user-mode counts per target. The last
-six columns are percentages of sampled cycles by symbol, excluding callees.
-[hotspots.csv](hotspots.csv) lists locations at or above 1% of each
-profile. Numeric labels indicate whole-target cycles. The `live` and
-`misses` labels identify the two windows described above. Source lines
-refer to tsls commit `4a9a8d3`. Raw perf data stays on the measurement host.
+## Reproduction
 
 Use the [benchmark environment](README.md#reproduction) and run from
 scratch space. Linux perf 7.0.14 required elevated privileges to attach
-on this host. The scripts use `sudo -n perf`. They attach to an existing
-process and leave the inference process unprivileged.
+on this host. The scripts use `sudo -n perf` for the profiler only.
+They leave inference unprivileged.
 
-* `bash "$D/profile.sh" 10 100 1000 10000` pauses each replay after
-  constructing the index, attaches perf stat and 199 Hz user-cycle
-  sampling, then resumes. The two smallest panels average 24 and 5
-  runs on the same workspace to increase sample counts. Larger panels
-  use one run. These profiling replays are separate from benchmark timings.
-* For 100,000, redirect infer.py stdout to `tsls100000.log` and run
-  `bash "$D/profile_live.sh" PID tsls100000.log` during the third target.
-  It brackets target four using two successive log updates. Polling
-  and attachment introduce approximately second-scale boundary uncertainty.
-* The optional window profiles used
-  `sudo -n perf record -e cycles:u -F 199 --call-graph dwarf,4096 -o perf/live.data -p PID -- sleep 60`
-  and `sudo -n perf record -e cache-misses:u -c 100003 -o perf/misses.data -p PID -- sleep 60`.
-* Run `python "$D/profile_summary.py" 10 100 1000 10000 100000` with
-  the completed sizes, then `python "$D/profile_plot.py"`.
+For the measurements above, enable profiling in the main batches with
+`PROFILE=1`. At 10,000 and 100,000, the script attaches after the third
+prediction and samples until process exit, so the profile can include
+final output and teardown and omit a fraction of a second at startup.
+The reported solve time comes from the fourth target's log.
+Smaller panels use separate replays of the same target. They pause
+after index construction, attach perf stat and 199 Hz user-cycle
+sampling, then resume. Measurements at 10 and 100 average six and
+three solves respectively to collect enough samples.
+
+```bash
+for mode in diploid phased; do
+    PROFILE=1 bash "$D/run.sh" "$mode" $sizes
+    bash "$D/profile.sh" "$mode" 10 100 1000
+done
+python "$D/profile_summary.py" $sizes
+python "$D/profile_plot.py"
+```
+
+With the earlier prediction archives, test.npz and per-target logs in
+OLD, run `python "$D/compare.py" "$OLD" $sizes` to regenerate the
+revision comparison. Raw perf recordings and large inputs stay local.
