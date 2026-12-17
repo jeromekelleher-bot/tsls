@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add LogLikelihood for haploid log weights without traceback, and
+  PathSampler.run_many for independent posterior draws with shared work.
+- Add DiploidPathSampler for exact pairs of labelled copying paths through
+  twelve heterozygotes and experimental importance proposals on longer queries.
+
 - Speed up diploid imputation and reduce replay memory by storing only donor
   values for leaves. Phased imputation uses the same compact replay log.
 - Use deferred subtree updates and block replay for phased and rank-limited

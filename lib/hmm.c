@@ -1027,6 +1027,8 @@ tsls_state_alloc_tree(
     self->flags = flags;
     self->index = index;
     self->num_nodes = N;
+    self->switches = NULL;
+    self->num_draws = 0;
     self->tree = tsls_large_alloc((N + 1) * sizeof(*self->tree));
     self->num_children = tsls_large_alloc((N + 1) * sizeof(*self->num_children));
     self->likelihood_nodes = tsls_large_alloc((N + 1) * sizeof(*self->likelihood_nodes));
@@ -1320,6 +1322,11 @@ tsls_state_remove_edge(tsls_state_t *self, tsk_id_t p, tsk_id_t c,
         tsls_state_record(self, recorder, c);
         tsls_state_add_likelihood(self, c, L[a].value);
         L[c].site = L[a].site;
+        if (self->switches != NULL) {
+            memcpy(self->switches + (size_t) c * self->num_draws,
+                self->switches + (size_t) a * self->num_draws,
+                self->num_draws * sizeof(tsk_id_t));
+        }
         L[c].current = L[a].current;
     }
     if (children != NULL) {
@@ -1591,6 +1598,11 @@ tsls_state_insert_mutation_likelihoods(tsls_state_t *self, const tsk_id_t site)
             u = tsls_state_find_listed(self, tree[node].parent);
             tsls_state_add_likelihood(self, node, L[u].value);
             L[node].site = L[u].site;
+            if (self->switches != NULL) {
+                memcpy(self->switches + (size_t) node * self->num_draws,
+                    self->switches + (size_t) u * self->num_draws,
+                    self->num_draws * sizeof(tsk_id_t));
+            }
         }
     }
 }
@@ -1617,7 +1629,14 @@ tsls_state_coalesce_likelihoods(tsls_state_t *self, const bool match_sites)
             /* A removed node had the inherited value, so walks through it
              * to its own ancestor give the same answer. */
             a = tsls_state_find_listed(self, p);
-            if (L[u].value == L[a].value && (!match_sites || L[u].site == L[a].site)) {
+            if (L[u].value == L[a].value
+                && (!match_sites
+                    || (self->switches == NULL
+                            ? L[u].site == L[a].site
+                            : memcmp(self->switches + (size_t) u * self->num_draws,
+                                  self->switches + (size_t) a * self->num_draws,
+                                  self->num_draws * sizeof(tsk_id_t))
+                                  == 0))) {
                 L[u].value = NULL_LIKELIHOOD;
                 tsls_state_mark_unlisted(self, u, a);
             }
@@ -2208,6 +2227,22 @@ out:
  *===================================================================
  */
 
+/* The forward costs and node partition are shared, but every draw
+ * needs its own predecessor, departing-node reservoir and switch times. */
+typedef struct tsls_draw {
+    uint64_t seed;
+    tsls_sample_link_t left, end, *predecessor;
+    double threshold;
+} tsls_draw_t;
+
+static inline tsk_id_t
+last_switch(const tsls_path_sampler_t *self, tsk_id_t u, size_t d)
+{
+    return self->state.switches == NULL
+               ? self->state.likelihood[u].site
+               : self->state.switches[(size_t) u * self->state.num_draws + d];
+}
+
 /* What the path sampler keeps of the nodes that have left the tree (see
  * tsls_state_update_tree): their total weight, and one of them drawn with
  * probability in proportion to its weight. */
@@ -2225,11 +2260,14 @@ tsls_path_sampler_left_node(tsls_path_sampler_t *self, int num_left)
          * and leave again between sites have zero weight. */
         if (isfinite(L[u].value)) {
             self->left_cost = tsls_sum_cost(self->left_cost, L[u].value);
-            if (self->left.node == NULL_NODE
-                || tsls_draw_uniform(
-                       self->seed, self->last_site + 1, TSLS_STREAM_LEFT, u)
-                       < exp(self->left_cost - L[u].value)) {
-                self->left = (tsls_sample_link_t) { u, L[u].site };
+            for (size_t d = 0; d < self->state.num_draws; d++) {
+                tsls_draw_t *draw = &self->draws[d];
+                if (draw->left.node == NULL_NODE
+                    || tsls_draw_uniform(
+                           draw->seed, self->last_site + 1, TSLS_STREAM_LEFT, u)
+                           < exp(self->left_cost - L[u].value)) {
+                    draw->left = (tsls_sample_link_t) { u, last_switch(self, u, d) };
+                }
             }
         }
     }
@@ -2262,10 +2300,10 @@ tsls_path_sampler_total_cost(const tsls_path_sampler_t *self)
  * has the same weight. Use the residual of the draw as a rank and descend
  * by subtree size, skipping groups rooted at other listed nodes. */
 static tsls_sample_link_t
-tsls_path_sampler_draw_node(
-    tsls_path_sampler_t *self, tsk_id_t site, uint64_t stream, double total_cost)
+tsls_path_sampler_draw_node(tsls_path_sampler_t *self, tsk_id_t site, uint64_t stream,
+    double total_cost, size_t d)
 {
-    double target = tsls_draw_uniform(self->seed, site, stream, 0);
+    double target = tsls_draw_uniform(self->draws[d].seed, site, stream, 0);
     double value, mass;
     int64_t rank = 0, count;
     tsk_id_t u, child, group = NULL_NODE;
@@ -2303,7 +2341,7 @@ tsls_path_sampler_draw_node(
         assert(child != NULL_NODE);
         u = child;
     }
-    return (tsls_sample_link_t) { u, self->state.likelihood[group].site };
+    return (tsls_sample_link_t) { u, last_switch(self, group, d) };
 }
 
 /* Sample a predecessor conditional on recombination. Its distribution is
@@ -2311,14 +2349,14 @@ tsls_path_sampler_draw_node(
  * The caller has folded each source's transition rate into its cost. */
 static tsls_sample_link_t
 tsls_path_sampler_draw_source(tsls_path_sampler_t *self, tsk_id_t site,
-    double stay_mass_cost, double left_cost, double total_cost)
+    double stay_mass_cost, double left_cost, double total_cost, size_t d)
 {
     if (isfinite(left_cost)
-        && tsls_draw_uniform(self->seed, site, TSLS_STREAM_FROM_LEFT, 0)
+        && tsls_draw_uniform(self->draws[d].seed, site, TSLS_STREAM_FROM_LEFT, 0)
                < exp(total_cost - left_cost)) {
-        return self->left;
+        return self->draws[d].left;
     }
-    return tsls_path_sampler_draw_node(self, site, TSLS_STREAM_STAY, stay_mass_cost);
+    return tsls_path_sampler_draw_node(self, site, TSLS_STREAM_STAY, stay_mass_cost, d);
 }
 
 static int
@@ -2335,7 +2373,7 @@ tsls_path_sampler_process_site(
     double stay_cost = neg_log1p(-rho), rho_cost = neg_log(rho);
     double match_cost = neg_log1p(-((double) index->num_alleles[site] - 1) * mu);
     double mismatch_cost = neg_log(mu);
-    double switch_threshold = INFINITY;
+    const size_t width = self->state.num_draws;
 
     tsls_state_insert_mutation_likelihoods(&self->state, site);
     tsls_state_compute_num_inheriting(
@@ -2349,14 +2387,16 @@ tsls_path_sampler_process_site(
         = self->left_cost + (tsls_model_is_conserving(self->state.model) ? 0 : rho_cost);
     double source_cost = tsls_sum_cost(staying + rho_cost, leaving);
     double recomb_cost = source_cost + log(n);
-    if (site > self->start_site && isfinite(source_cost)) {
-        self->predecessor[site - self->start_site]
-            = tsls_path_sampler_draw_source(self, site, staying, leaving, source_cost);
-        /* Draw a switch if U/(1-U) is below the odds of recombining
-         * against staying. A single path visits one destination per site,
-         * so the same U can serve all destinations. */
-        double draw = tsls_draw_uniform(self->seed, site, TSLS_STREAM_RECOMBINE, 0);
-        switch_threshold = recomb_cost + log(draw) - log1p(-draw);
+    for (size_t d = 0; d < width; d++) {
+        tsls_draw_t *draw = &self->draws[d];
+        draw->threshold = INFINITY;
+        if (site > self->start_site && isfinite(source_cost)) {
+            draw->predecessor[site - self->start_site] = tsls_path_sampler_draw_source(
+                self, site, staying, leaving, source_cost, d);
+            /* One destination is visited per draw and site. */
+            double u = tsls_draw_uniform(draw->seed, site, TSLS_STREAM_RECOMBINE, 0);
+            draw->threshold = recomb_cost + log(u) - log1p(-u);
+        }
     }
     tsls_state_set_allelic_state(&self->state, site);
     for (int j = 0; j < self->state.num_likelihood_nodes; j++) {
@@ -2365,8 +2405,16 @@ tsls_path_sampler_process_site(
             self->state.tree, u, index->ancestral_state[site], touched, &num_touched);
         double stay = L[u].value + stay_cost;
         double incoming = tsls_sum_cost(stay, recomb_cost);
-        if (stay > switch_threshold) {
-            L[u].site = site;
+        if (width == 1) {
+            if (stay > self->draws[0].threshold) {
+                L[u].site = site;
+            }
+        } else {
+            for (size_t d = 0; d < width; d++) {
+                if (stay > self->draws[d].threshold) {
+                    self->state.switches[(size_t) u * width + d] = site;
+                }
+            }
         }
         L[u].value = incoming
                      + (state == TSLS_MISSING_DATA || state == allele ? match_cost
@@ -2383,9 +2431,12 @@ tsls_path_sampler_process_site(
         L[self->state.likelihood_nodes[j]].value -= total_cost;
     }
     if (site == self->end_site - 1) {
-        self->end = tsls_path_sampler_draw_node(self, site, TSLS_STREAM_END, 0);
+        for (size_t d = 0; d < width; d++) {
+            self->draws[d].end
+                = tsls_path_sampler_draw_node(self, site, TSLS_STREAM_END, 0, d);
+        }
     }
-    tsls_state_coalesce_likelihoods(&self->state, true);
+    tsls_state_coalesce_likelihoods(&self->state, width != 0);
     return 0;
 }
 
@@ -2401,7 +2452,7 @@ tsls_path_sampler_run_sites(tsls_path_sampler_t *self, tsk_id_t start, tsk_id_t 
      * nodes, and the child lists to draw a node among those that inherit a
      * value, by going down the tree from the node that has it */
     int32_t *num_below = self->num_below;
-    tsls_children_t *children = &self->children;
+    tsls_children_t *children = self->stamp_site == NULL ? NULL : &self->children;
     /* The values are costs, as in Viterbi: a node that enters the tree can
      * only be reached by a recombination */
     tsls_likelihood_t root, entering;
@@ -2429,14 +2480,19 @@ tsls_path_sampler_run_sites(tsls_path_sampler_t *self, tsk_id_t start, tsk_id_t 
     entering.current = entering.value;
     /* No node has been stamped with a site (see
      * tsls_state_compute_num_inheriting) */
-    memset(self->stamp_site, 0xff, self->state.num_nodes * sizeof(*self->stamp_site));
+    if (self->stamp_site != NULL) {
+        memset(
+            self->stamp_site, 0xff, self->state.num_nodes * sizeof(*self->stamp_site));
+    }
     ret = tsls_state_init(
         &self->state, &tp, position[start], &root, num_below, children);
     if (ret != 0) {
         goto out;
     }
     for (site = start; site < end; site++) {
-        self->left.node = NULL_NODE;
+        for (size_t d = 0; d < self->state.num_draws; d++) {
+            self->draws[d].left.node = NULL_NODE;
+        }
         self->left_cost = INFINITY;
         while (!(
             tp.interval.left <= position[site] && position[site] < tp.interval.right)) {
@@ -2466,13 +2522,13 @@ out:
 /* Follow the sampled links, visiting the trees to read the copied alleles
  * and to distinguish a switch back to the same node across a gap. */
 static int
-tsls_path_sampler_run_traceback(tsls_path_sampler_t *self, tsk_id_t start, tsk_id_t end,
-    tsls_allele_t *match, size_t *path_length, double *left, double *right,
-    tsk_id_t *parent)
+tsls_path_sampler_run_traceback(tsls_path_sampler_t *self, tsls_draw_t *draw,
+    tsk_id_t start, tsk_id_t end, tsls_allele_t *match, size_t *path_length,
+    double *left, double *right, tsk_id_t *parent)
 {
     tsk_tree_position_t tp;
     const double *position = self->state.index->sites_position;
-    tsls_sample_link_t link = self->end;
+    tsls_sample_link_t link = draw->end;
     size_t k = 0;
     int ret;
 
@@ -2500,7 +2556,7 @@ tsls_path_sampler_run_traceback(tsls_path_sampler_t *self, tsk_id_t start, tsk_i
                              && tsls_state_traceback_in_tree(&self->state, link.node);
             }
             if (j == link.site) {
-                link = self->predecessor[j - start];
+                link = draw->predecessor[j - start];
                 if (link.node != parent[k] || !continuous) {
                     left[k++] = position[j];
                     right[k] = position[j];
@@ -2516,9 +2572,9 @@ out:
     return ret;
 }
 
-int
-tsls_path_sampler_alloc(
-    tsls_path_sampler_t *self, const tsls_index_t *index, int model, int flags)
+static int
+path_workspace_alloc(tsls_path_sampler_t *self, const tsls_index_t *index, int model,
+    int flags, bool sample)
 {
     int ret = 0;
     const size_t N = index->num_nodes;
@@ -2530,6 +2586,9 @@ tsls_path_sampler_alloc(
     }
     ret = tsls_counts_alloc(&self->num_below, &self->num_inheriting, N);
     if (ret != 0) {
+        goto out;
+    }
+    if (!sample) {
         goto out;
     }
     self->children.first = tsls_large_alloc((N + 1) * sizeof(*self->children.first));
@@ -2548,6 +2607,26 @@ out:
 }
 
 int
+tsls_path_sampler_alloc(
+    tsls_path_sampler_t *self, const tsls_index_t *index, int model, int flags)
+{
+    return path_workspace_alloc(self, index, model, flags, true);
+}
+
+int
+tsls_log_likelihood_alloc(
+    tsls_log_likelihood_t *self, const tsls_index_t *index, int model, int flags)
+{
+    return path_workspace_alloc(&self->workspace, index, model, flags, false);
+}
+
+int
+tsls_log_likelihood_free(tsls_log_likelihood_t *self)
+{
+    return tsls_path_sampler_free(&self->workspace);
+}
+
+int
 tsls_path_sampler_free(tsls_path_sampler_t *self)
 {
     tsls_large_free_array(self->num_below, self->state.num_nodes);
@@ -2561,12 +2640,10 @@ tsls_path_sampler_free(tsls_path_sampler_t *self)
     return 0;
 }
 
-int
-tsls_path_sampler_run(tsls_path_sampler_t *self, const tsls_allele_t *haplotype,
+static int
+path_forward(tsls_path_sampler_t *self, const tsls_allele_t *haplotype,
     const double *recombination_probability, const double *mismatch_probability,
-    uint64_t seed, tsk_id_t start, tsk_id_t end, tsls_allele_t *matched_haplotype,
-    size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
-    double *log_likelihood)
+    tsk_id_t start, tsk_id_t end, double *log_likelihood)
 {
     int ret = 0;
 
@@ -2581,17 +2658,92 @@ tsls_path_sampler_run(tsls_path_sampler_t *self, const tsls_allele_t *haplotype,
     }
     tsls_state_set_probabilities(
         &self->state, recombination_probability, mismatch_probability);
-    self->seed = seed;
     self->log_likelihood = 0;
     ret = tsls_path_sampler_run_sites(self, start, end, haplotype);
     if (ret != 0) {
         goto out;
     }
-    ret = tsls_path_sampler_run_traceback(self, start, end, matched_haplotype,
-        path_length, path_left, path_right, path_parent);
     *log_likelihood = self->log_likelihood;
 out:
     tsls_state_clear_probabilities(&self->state);
+    return ret;
+}
+
+int
+tsls_log_likelihood_run(tsls_log_likelihood_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_probability, const double *mismatch_probability,
+    tsk_id_t start, tsk_id_t end, double *log_likelihood)
+{
+    return path_forward(&self->workspace, haplotype, recombination_probability,
+        mismatch_probability, start, end, log_likelihood);
+}
+
+int
+tsls_path_sampler_run_batch(tsls_path_sampler_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_probability, const double *mismatch_probability,
+    uint64_t seed, tsk_id_t start, tsk_id_t end, size_t count, size_t width,
+    tsls_sample_path_t *paths, double *log_likelihood)
+{
+    int ret = TSLS_ERR_BAD_PARAM_VALUE;
+    tsls_draw_t draws[TSLS_DRAW_BATCH];
+    tsls_sample_link_t *extra = NULL;
+    const size_t n = self->state.num_nodes;
+    if (count == 0 || count > width || width > TSLS_DRAW_BATCH) {
+        goto out;
+    }
+    self->draws = draws;
+    self->state.num_draws = width;
+    if (width > 1) {
+        ret = TSLS_ERR_NO_MEMORY;
+        extra = calloc(width - 1, (self->state.index->num_sites + 1) * sizeof(*extra));
+        self->state.switches = calloc(n + 1, width * sizeof(tsk_id_t));
+        if (extra == NULL || self->state.switches == NULL) {
+            goto out;
+        }
+        for (size_t i = 0; i < n * width; i++) {
+            self->state.switches[i] = TSK_NULL;
+        }
+    }
+    for (size_t d = 0; d < width; d++) {
+        draws[d].seed = seed + d * UINT64_C(0x9e3779b97f4a7c15);
+        draws[d].predecessor
+            = d == 0 ? self->predecessor
+                     : extra + (d - 1) * (self->state.index->num_sites + 1);
+    }
+    ret = path_forward(self, haplotype, recombination_probability, mismatch_probability,
+        start, end, log_likelihood);
+    if (ret != 0) {
+        goto out;
+    }
+    for (size_t d = 0; d < count; d++) {
+        tsls_sample_path_t *p = &paths[d];
+        ret = tsls_path_sampler_run_traceback(self, &draws[d], start, end, p->match,
+            &p->length, p->left, p->right, p->parent);
+        if (ret != 0) {
+            goto out;
+        }
+    }
+out:
+    free(extra);
+    free(self->state.switches);
+    self->state.switches = NULL;
+    self->state.num_draws = 0;
+    self->draws = NULL;
+    return ret;
+}
+
+int
+tsls_path_sampler_run(tsls_path_sampler_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_probability, const double *mismatch_probability,
+    uint64_t seed, tsk_id_t start, tsk_id_t end, tsls_allele_t *matched_haplotype,
+    size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
+    double *log_likelihood)
+{
+    tsls_sample_path_t path
+        = { matched_haplotype, 0, path_left, path_right, path_parent };
+    int ret = tsls_path_sampler_run_batch(self, haplotype, recombination_probability,
+        mismatch_probability, seed, start, end, 1, 1, &path, log_likelihood);
+    *path_length = path.length;
     return ret;
 }
 
@@ -5673,7 +5825,8 @@ arg_load(arg_tree_t *t, tsk_id_t j, bool back, const double *rows, double initia
 
 static int
 arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const double *rho,
-    const double *mu, size_t w, size_t columns, double *nf, double *prob, double *phase)
+    const double *mu, size_t w, size_t columns, double *nf, double *prob, double *phase,
+    double *terminal, double *merges)
 {
     arg_tree_t tree = { 0 };
     arg_tree_t *t = &tree;
@@ -5682,7 +5835,7 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
     tsk_id_t m = (tsk_id_t) idx->num_sites, j, start, end;
     int ret = TSLS_ERR_NO_MEMORY;
     const size_t d = w + 1, rank = w == 1 ? 1 : w / 2,
-                 num_cuts = TSK_MIN(idx->num_sites, ARG_BLOCK);
+                 num_cuts = terminal == NULL ? TSK_MIN(idx->num_sites, ARG_BLOCK) : 0;
     size_t max_alleles = 0, max_log = 0;
     double *suffix = NULL, *weights = NULL;
     tsls_diploid_mixture_t left = { .rank = 1 }, right = left;
@@ -5709,8 +5862,8 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
     t->stride = w * (w + 3);
     t->root = (tsk_id_t) idx->num_nodes;
     tsk_tree_position_init(&t->tp, idx->tree_sequence, 0);
-    cp = calloc(idx->num_sites, sizeof(*cp));
-    cuts = calloc(num_cuts, sizeof(*cuts));
+    cp = calloc(terminal == NULL ? idx->num_sites : 1, sizeof(*cp));
+    cuts = calloc(num_cuts + 1, sizeof(*cuts));
     weights = calloc(num_cuts + 2, rank * sizeof(double));
     t->tmp = calloc(d * d, sizeof(double));
     t->shift = calloc(w, sizeof(double));
@@ -5762,7 +5915,8 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
     for (j = 0; j < m; j++) {
         /* Leave headroom for a large final edge batch. A site with
          * many intervening trees can cost more than hundreds of others. */
-        if (j - cp[blocks - 1].start == ARG_BLOCK || t->used >= 64 * 1024 * 1024) {
+        if (terminal == NULL
+            && (j - cp[blocks - 1].start == ARG_BLOCK || t->used >= 64 * 1024 * 1024)) {
             size_t count = idx->num_tree_nodes[j - 1];
             arg_checkpoint_t *p = &cp[blocks++];
             p->start = j;
@@ -5780,9 +5934,26 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
             p->mix.anchored = left.anchored;
             memcpy(p->mix.weight, left.weight, left.rank * sizeof(double));
         }
+        bool merged
+            = terminal != NULL && g[j] == 1 && left.anchored && left.rank == rank;
         if (!arg_forward(t, j, g[j], rho[j], mu[j], &left, nf + j, NULL)) {
             goto out;
         }
+        if (merged) {
+            /* The oldest orientation is the low bit. Its two possible
+             * values are adjacent before the pair of branches is merged.
+             * Zero-mass groups can only be visited by a proposal. */
+            for (i = 0; i < rank; i++) {
+                double a = t->branches[2 * i].weight;
+                double b = t->branches[2 * i + 1].weight;
+                *merges++ = a + b > 0 ? a / (a + b) : 0.5;
+            }
+        }
+    }
+    if (terminal != NULL) {
+        memcpy(terminal, left.weight, left.rank * sizeof(*terminal));
+        ret = 0;
+        goto out;
     }
     /* The suffix is held at the end of the block. Restore its prefix,
      * replay forward while logging edits, then undo one site at a time. */
@@ -5927,7 +6098,8 @@ tsls_allele_probabilities_run(tsls_allele_probabilities_t *self,
         memset(probabilities, 0, index->num_sites * num_alleles * sizeof(double));
     }
     return arg_smooth(index, self->model, haplotype, recombination_probability,
-        mismatch_probability, 1, num_alleles, normalisation_factor, probabilities, NULL);
+        mismatch_probability, 1, num_alleles, normalisation_factor, probabilities, NULL,
+        NULL, NULL);
 }
 
 int
@@ -5954,10 +6126,11 @@ tsls_diploid_free(tsls_diploid_t *self)
     return 0;
 }
 
-int
-tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
+static int
+diploid_calculate(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     const double *recombination_probability, const double *mismatch_probability,
-    int rank, double *normalisation_factor, double *probabilities, double *same_phase)
+    int rank, double *normalisation_factor, double *probabilities, double *same_phase,
+    double *terminal, double *merges)
 {
     const tsls_index_t *index = self->index;
     const tsk_id_t m = (tsk_id_t) index->num_sites;
@@ -5987,5 +6160,25 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     self->width = 2 * capacity;
     return arg_smooth(index, self->model, genotypes, recombination_probability,
         mismatch_probability, self->width, 3, normalisation_factor, probabilities,
-        same_phase);
+        same_phase, terminal, merges);
+}
+
+int
+tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
+    const double *recombination_probability, const double *mismatch_probability,
+    int rank, double *normalisation_factor, double *probabilities, double *same_phase)
+{
+    return diploid_calculate(self, genotypes, recombination_probability,
+        mismatch_probability, rank, normalisation_factor, probabilities, same_phase,
+        NULL, NULL);
+}
+
+int
+tsls_diploid_phase_weights(tsls_diploid_t *self, const tsls_allele_t *genotypes,
+    const double *recombination_probability, const double *mismatch_probability,
+    int rank, double *normalisation_factor, double *terminal, double *merges)
+{
+    terminal[0] = 1;
+    return diploid_calculate(self, genotypes, recombination_probability,
+        mismatch_probability, rank, normalisation_factor, NULL, NULL, terminal, merges);
 }

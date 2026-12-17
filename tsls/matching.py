@@ -646,6 +646,36 @@ class Viterbi(_tsls.Viterbi):
         return PathAndMatrix(self._path(result, start, end), matrix)
 
 
+class LogLikelihood(_tsls.LogLikelihood):
+    """Compute haploid log likelihoods without sampling or storing a matrix.
+
+    The index, model and rates are as for :class:`PathSampler`. Use a separate
+    workspace per thread. Zero transition and emission weights stay zero.
+    """
+
+    def __init__(self, index, *, model="all_nodes", extended_checks=False):
+        _check_index(index)
+        self.index = index
+        self.model = model
+        super().__init__(
+            index, model=_model_code(model), extended_checks=extended_checks
+        )
+
+    def run(self, h, recombination, mismatch, start=0, end=None):
+        """Return the log sum of path weights over sites [start, end).
+
+        Raise :class:`tsls.MatchImpossible` if every path has zero weight.
+        """
+        m = self.index.ts.num_sites
+        return super().run(
+            h,
+            _site_probability(recombination, m),
+            _site_probability(mismatch, m),
+            start,
+            m if end is None else end,
+        )
+
+
 class PathSampler(_tsls.PathSampler):
     """
     Draws copying paths for a haplotype from their posterior distribution
@@ -711,6 +741,50 @@ class PathSampler(_tsls.PathSampler):
         )
         path = Path(left[:k], right[:k], parent[:k], matched, start, end)
         return PathAndLogLikelihood(path, ll)
+
+    def run_many(
+        self, h, recombination, mismatch, start=0, end=None, *, num_draws, seed
+    ):
+        """Draw independent paths for one haplotype, sharing forward work.
+
+        Return a named tuple with a list of paths and one log_likelihood.
+        The first draw matches run with the same seed. Increasing num_draws
+        leaves earlier draws unchanged. Arguments otherwise follow run.
+        """
+        num_draws = operator.index(num_draws)
+        if num_draws < 1:
+            raise ValueError("num_draws must be positive")
+        m = self.index.ts.num_sites
+        if end is None:
+            end = m
+        r = _site_probability(recombination, m)
+        mu = _site_probability(mismatch, m)
+        first = self.run(h, r, mu, start, end, seed=seed)
+        paths = [first.path]
+        # Fixed group boundaries keep the compressed partition (and hence
+        # seeded traversal order) independent of the requested prefix.
+        while len(paths) < num_draws:
+            width = 3 if len(paths) == 1 else min(len(paths), 8)
+            count = min(width, num_draws - len(paths))
+            key = (operator.index(seed) + len(paths) * 0x9E3779B97F4A7C15) % (1 << 64)
+            batch, _ = self._batch(h, r, mu, start, end, key, count, width)
+            for k, left, right, parent, match in batch:
+                paths.append(
+                    Path(
+                        left[:k].copy(),
+                        right[:k].copy(),
+                        parent[:k].copy(),
+                        match,
+                        start,
+                        end,
+                    )
+                )
+        return PathsAndLogLikelihood(paths, first.log_likelihood)
+
+
+PathsAndLogLikelihood = collections.namedtuple(
+    "PathsAndLogLikelihood", ["paths", "log_likelihood"]
+)
 
 
 class Forward(_tsls.Forward):
@@ -960,12 +1034,7 @@ class Diploid(_tsls.Diploid):
         rank = operator.index(rank)
         if rank <= 0 or rank & (rank - 1):
             raise ValueError("rank must be a positive power of two")
-        g = np.asarray(genotypes)
-        if g.shape != (m,) or (
-            m and (g.dtype.kind not in "iu" or g.min() < -1 or g.max() > 2)
-        ):
-            raise ValueError("Expected one integer genotype (-1, 0, 1 or 2) per site")
-        g = g.astype(np.int8, copy=False)
+        g = _genotypes(genotypes, m)
         gp, links, norm = super().run(
             g, _site_probability(recombination, m), _site_probability(mismatch, m), rank
         )
@@ -976,6 +1045,210 @@ class Diploid(_tsls.Diploid):
             phased[0, het] = np.cumsum(np.r_[0, same < 0.5]) % 2
             phased[1, het] = 1 - phased[0, het]
         return DiploidResult(gp, same, phased, norm)
+
+
+def _genotypes(genotypes, m):
+    g = np.asarray(genotypes)
+    if g.shape != (m,) or (
+        m and (g.dtype.kind not in "iu" or g.min() < -1 or g.max() > 2)
+    ):
+        raise ValueError("Expected one integer genotype (-1, 0, 1 or 2) per site")
+    g = g.astype(np.int8, copy=False)
+    return g
+
+
+@dataclasses.dataclass
+class DiploidPathResult:
+    """An exact labelled phase draw, its two paths and the genotype log likelihood."""
+
+    haplotypes: np.ndarray
+    paths: tuple[Path, Path]
+    log_likelihood: float
+
+
+@dataclasses.dataclass
+class DiploidPathProposal:
+    """An importance sample. Impossible phases have no paths and weight zero."""
+
+    haplotypes: np.ndarray
+    paths: tuple[Path, Path] | None
+    log_phase_probability: float
+    log_importance_weight: float
+
+
+@dataclasses.dataclass
+class _PhaseTable:
+    terminal: np.ndarray
+    merges: np.ndarray
+
+    def draw(self, rng, hets, *, proposal=False):
+        if hets == 0:
+            return np.empty(0, dtype=np.int8), 0.0
+        # The newest retained relative orientation occupies the highest bit.
+        # Reading the low bit of each merge in reverse recovers one older
+        # link. There is exactly one route for every labelled phase.
+        mass = self.terminal / self.terminal.sum()
+        if proposal:
+            mass = 0.99 * mass + 0.01 / len(mass)
+        state = int(rng.choice(len(mass), p=mass))
+        log_q = np.log(mass[state]) - np.log(2)
+        bits = np.empty(hets, dtype=np.int8)
+        bits[0] = rng.integers(2)
+        for j in range(len(self.merges) + 1, hets):
+            bits[j] = (state >> (j - len(self.merges) - 1)) & 1
+        for j in range(len(self.merges), 0, -1):
+            p = 0.99 * self.merges[j - 1, state] + 0.005
+            bit = int(rng.random() >= p)
+            log_q += np.log(1 - p if bit else p)
+            bits[j] = bit
+            state = (2 * state + bit) % len(mass)
+        return (np.cumsum(bits) % 2).astype(np.int8), float(log_q)
+
+
+def _oriented(g, het, bits):
+    phase = np.tile(g // 2, (2, 1))
+    phase[0, het] = bits
+    phase[1, het] = 1 - bits
+    return phase
+
+
+def _sample_rng(seed):
+    seed = operator.index(seed)
+    if not 0 <= seed < 1 << 64:
+        raise OverflowError("seed must fit in an unsigned 64-bit integer")
+    return np.random.default_rng(seed)
+
+
+class DiploidPathSampler:
+    """Sample paired copying paths given unphased biallelic observations.
+
+    Inputs follow :class:`Diploid`. Use one sampler per worker and share the
+    index. Exact runs allow up to twelve observed heterozygotes. For longer
+    queries :meth:`propose` gives experimental weighted samples.
+    """
+
+    def __init__(self, index, *, model="all_nodes"):
+        self.index = index
+        self.model = model
+        self._diploid = Diploid(index, model=model)
+        self._sampler = PathSampler(index, model=model)
+        self._score = LogLikelihood(index, model=model)
+
+    def _exact(self, g, het, r, mu):
+        if len(het) > 12:
+            raise ValueError("Exact sampling supports at most 12 heterozygotes")
+        rank = 1 << max(0, len(het) - 1)
+        # Affine maps grow quadratically with rank. On wider queries
+        # enumerate in log space with a single reusable haploid workspace.
+        if rank <= 8:
+            try:
+                terminal, merges, norm = self._diploid._phase_weights(g, r, mu, rank)
+                return _PhaseTable(terminal, merges), float(np.log(norm).sum())
+            except _tsls.MatchImpossible:
+                # A nonzero phase can underflow in the linear recurrence.
+                pass
+        mass = np.full(rank, -np.inf)
+        for state in range(rank):
+            bits = np.array([0] + [(state >> i) & 1 for i in range(len(het) - 1)])
+            h, k = _oriented(g, het, np.cumsum(bits[: len(het)]) % 2)
+            try:
+                mass[state] = self._score.run(h, r, mu) + self._score.run(k, r, mu)
+            except _tsls.MatchImpossible:
+                continue
+        total = np.logaddexp.reduce(mass)
+        if not np.isfinite(total):
+            raise _tsls.MatchImpossible("No compatible phase")
+        table = _PhaseTable(np.exp(mass - total), np.empty((0, rank)))
+        return table, float(total + (np.log(2) if len(het) else 0))
+
+    def run(self, genotypes, recombination, mismatch, *, seed):
+        """Return a :class:`DiploidPathResult` with a random global labelling.
+
+        Missing calls remain missing in haplotypes. Read the inherited
+        alleles from each path's matched_haplotype.
+        """
+        return self.run_many(genotypes, recombination, mismatch, num_draws=1, seed=seed)[
+            0
+        ]
+
+    def run_many(self, genotypes, recombination, mismatch, *, num_draws, seed):
+        """Return a list of independent exact draws, sharing phase and path work."""
+        num_draws = operator.index(num_draws)
+        if num_draws < 1:
+            raise ValueError("num_draws must be positive")
+        rng = _sample_rng(seed)
+        m = self.index.ts.num_sites
+        g = _genotypes(genotypes, m)
+        het = np.flatnonzero(g == 1)
+        r = _site_probability(recombination, m)
+        mu = _site_probability(mismatch, m)
+        table, ll = self._exact(g, het, r, mu)
+        phases = []
+        groups = collections.defaultdict(list)
+        for i in range(num_draws):
+            bits, _ = table.draw(rng, len(het))
+            phases.append(_oriented(g, het, bits))
+            for j, h in enumerate(phases[-1]):
+                groups[h[het].tobytes()].append((i, j))
+        paths = [[None, None] for _ in phases]
+        # Independent streams for phase and conditional path draws. Group
+        # order is first occurrence, so adding draws preserves the prefix.
+        path_rng = np.random.default_rng(np.random.SeedSequence(seed).spawn(1)[0])
+        for group in groups.values():
+            i, j = group[0]
+            draws = self._sampler.run_many(
+                phases[i][j],
+                r,
+                mu,
+                num_draws=len(group),
+                seed=int(path_rng.bit_generator.random_raw()),
+            )
+            for (i, j), path in zip(group, draws.paths, strict=True):
+                paths[i][j] = path
+        return [
+            DiploidPathResult(h, tuple(pair), ll)
+            for h, pair in zip(phases, paths, strict=True)
+        ]
+
+    def propose(
+        self, genotypes, recombination, mismatch, *, seed, rank=4, method="merges"
+    ):
+        """Return a :class:`DiploidPathProposal` for importance sampling.
+
+        Use recorded merge probabilities or the adjacent-link baseline
+        (method="links"). Mix 1% uniform mass into every choice. The log
+        weight corrects the proposed labelled phase using two exact
+        conditional haploid likelihoods. Never discard and redraw a
+        zero-weight outcome when estimating evidence.
+        """
+        rng = _sample_rng(seed)
+        m = self.index.ts.num_sites
+        g = _genotypes(genotypes, m)
+        r = _site_probability(recombination, m)
+        mu = _site_probability(mismatch, m)
+        het = np.flatnonzero(g == 1)
+        rank = operator.index(rank)
+        if rank < 1 or rank & (rank - 1):
+            raise ValueError("rank must be a positive power of two")
+        if method == "merges":
+            terminal, merges, _ = self._diploid._phase_weights(g, r, mu, rank)
+            table = _PhaseTable(terminal, merges)
+        elif method == "links":
+            links = self._diploid.run(g, r, mu, rank=rank).same_phase
+            table = _PhaseTable(np.ones(1), links[:, None])
+        else:
+            raise ValueError("method must be 'merges' or 'links'")
+        bits, log_q = table.draw(rng, len(het), proposal=True)
+        phase = _oriented(g, het, bits)
+        try:
+            pair = [
+                self._sampler.run(h, r, mu, seed=int(rng.bit_generator.random_raw()))
+                for h in phase
+            ]
+        except _tsls.MatchImpossible:
+            return DiploidPathProposal(phase, None, log_q, -np.inf)
+        weight = sum(x.log_likelihood for x in pair) - log_q
+        return DiploidPathProposal(phase, tuple(x.path for x in pair), log_q, weight)
 
 
 # The functions below run an algorithm once. Each builds the index of the

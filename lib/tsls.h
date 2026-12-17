@@ -306,6 +306,9 @@ typedef struct {
     /* Scratch: the nodes that a change of tree leaves with no edges, and
      * the nodes whose alleles are memoised at a site */
     tsk_id_t *likelihood_nodes_tmp;
+    /* Last switches for simultaneous posterior draws, or NULL. */
+    tsk_id_t *switches;
+    size_t num_draws;
 } tsls_state_t;
 
 /* The Viterbi algorithm of the Li and Stephens HMM on a tree sequence. The
@@ -472,8 +475,7 @@ typedef struct {
  * run, and is for one thread at a time. */
 typedef struct {
     tsls_state_t state;
-    /* The seed of the draws of the current run */
-    uint64_t seed;
+    struct tsls_draw *draws;
     /* The window of sites of the run, and the last site processed */
     tsk_id_t start_site;
     tsk_id_t end_site;
@@ -487,15 +489,17 @@ typedef struct {
     tsls_children_t children;
     tsk_id_t *stamp_site;
     /* One predecessor per site in the window: all destinations have the
-     * same conditional predecessor distribution on recombination. end is
-     * the node drawn at the last site, and left is drawn from the nodes
-     * that have left the tree since the last site, whose total weight is
-     * minus the log of left_cost. */
+     * same conditional predecessor distribution on recombination. The
+     * first draw reuses this buffer. Additional draws own temporary links. */
     tsls_sample_link_t *predecessor;
-    tsls_sample_link_t end, left;
+    /* Negative log total weight of the nodes that have left the tree. */
     double left_cost;
     double log_likelihood;
 } tsls_path_sampler_t;
+
+typedef struct {
+    tsls_path_sampler_t workspace;
+} tsls_log_likelihood_t;
 
 /* Imputation solvers borrow the index. All donor state is local to a run. */
 typedef struct {
@@ -562,6 +566,28 @@ size_t tsls_viterbi_get_total_memory(tsls_viterbi_t *self);
 int tsls_viterbi_release_memory(tsls_viterbi_t *self);
 int tsls_viterbi_print_state(tsls_viterbi_t *self, FILE *out);
 
+int tsls_log_likelihood_alloc(
+    tsls_log_likelihood_t *self, const tsls_index_t *index, int model, int flags);
+int tsls_log_likelihood_free(tsls_log_likelihood_t *self);
+int tsls_log_likelihood_run(tsls_log_likelihood_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_probability, const double *mismatch_probability,
+    tsk_id_t start, tsk_id_t end, double *log_likelihood);
+
+#define TSLS_DRAW_BATCH 8
+typedef struct {
+    tsls_allele_t *match;
+    size_t length;
+    double *left, *right;
+    tsk_id_t *parent;
+} tsls_sample_path_t;
+
+/* Draw count paths with 1 <= count <= width <= TSLS_DRAW_BATCH.
+ * Use a fixed width for a stable seeded prefix. As for run, allocate each
+ * output array with room for one entry per site. */
+int tsls_path_sampler_run_batch(tsls_path_sampler_t *self,
+    const tsls_allele_t *haplotype, const double *recombination_probability,
+    const double *mismatch_probability, uint64_t seed, tsk_id_t start, tsk_id_t end,
+    size_t count, size_t width, tsls_sample_path_t *paths, double *log_likelihood);
 int tsls_path_sampler_alloc(
     tsls_path_sampler_t *self, const tsls_index_t *index, int model, int flags);
 int tsls_path_sampler_free(tsls_path_sampler_t *self);
@@ -620,6 +646,13 @@ int tsls_diploid_free(tsls_diploid_t *self);
 int tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     const double *recombination_probability, const double *mismatch_probability,
     int rank, double *normalisation_factor, double *probabilities, double *same_phase);
+
+/* For H heterozygotes and rank 2^b, write min(rank,2^max(H-1,0))
+ * terminal weights and max(H-1-b,0) rows of rank conditional probabilities
+ * of the older link being unchanged. No backward sweep is needed. */
+int tsls_diploid_phase_weights(tsls_diploid_t *self, const tsls_allele_t *genotypes,
+    const double *recombination_probability, const double *mismatch_probability,
+    int rank, double *normalisation_factor, double *terminal, double *merges);
 
 #define tsls_safe_free(pointer)                                                         \
     do {                                                                                \

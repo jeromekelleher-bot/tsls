@@ -1634,6 +1634,7 @@ class TestModule:
             "MODEL_TREE_NODES",
             "MatchImpossible",
             "PathSampler",
+            "LogLikelihood",
             "AlleleProbabilities",
             "Viterbi",
         }
@@ -1668,6 +1669,7 @@ class TestModule:
             "Index",
             "Viterbi",
             "PathSampler",
+            "LogLikelihood",
             "Forward",
             "Backward",
             "Diploid",
@@ -1745,3 +1747,48 @@ class TestDiploid:
             d.run([1, 3], RATE[:2], RATE[:2])
         with pytest.raises(_tsls.MatchImpossible):
             d.run([0, 1], [0, 0], [0, 0])
+
+
+class TestPosteriorBindings:
+    def test_workspace(self):
+        idx = example_index()
+        h = haplotype(NODE_HAPLOTYPES[0])
+        score = _tsls.LogLikelihood(idx)
+        paths = _tsls.PathSampler(idx)
+        args = (h, RATE, RATE, 0, NUM_SITES)
+        result, ll = paths._batch(*args, 17, 2, 3)
+        assert len(result) == 2
+        assert ll == pytest.approx(score.run(*args))
+        with pytest.raises(SystemError):
+            _tsls.LogLikelihood.__new__(_tsls.LogLikelihood).run()
+        with pytest.raises(TypeError):
+            _tsls.LogLikelihood()
+        with pytest.raises(ValueError):
+            score.run(h, RATE, RATE, 0, 0)
+        with pytest.raises(ValueError):
+            paths._batch(*args, 5, 0, 1)
+        with pytest.raises(ValueError):
+            paths._batch(h[:-1], RATE, RATE, 0, NUM_SITES, 5, 1, 1)
+        with pytest.raises(TypeError):
+            paths._batch()
+        with pytest.raises(ValueError):
+            paths._batch(h, RATE, RATE, 0, 0, 5, 1, 1)
+
+    def test_merge_table(self):
+        d = _tsls.Diploid(_tsls.Index(tables_dict(disjoint_trees_ts())))
+        args = ([1, 1], np.ones(2), np.zeros(2))
+        terminal, merges, norm = d._phase_weights(*args, 1)
+        np.testing.assert_array_equal(terminal, [1])
+        np.testing.assert_allclose(merges, [[0.5]])
+        np.testing.assert_allclose(norm, d.run(*args, 1)[2])
+        assert d._phase_weights(*args, 2)[1].shape == (0, 2)
+        with pytest.raises(ValueError):
+            d._phase_weights(*args, 3)
+        with pytest.raises(ValueError):
+            d._phase_weights([1], RATE, RATE)
+        with pytest.raises(TypeError):
+            d._phase_weights()
+        with pytest.raises(SystemError):
+            _tsls.Diploid.__new__(_tsls.Diploid)._phase_weights()
+        with pytest.raises(_tsls.MatchImpossible):
+            d._phase_weights([0, 1], [0, 0], [0, 0])

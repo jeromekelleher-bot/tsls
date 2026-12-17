@@ -1575,6 +1575,40 @@ check_sample_path(fixture_t *self, const params_t *params, const tsls_allele_t *
     ret = path_sampler_run(&self->path_sampler, params, 0, (tsk_id_t) m, h, match,
         &length, left, right, parent, &ll);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
+    tsls_log_likelihood_t score;
+    double likelihood;
+    ret = tsls_log_likelihood_alloc(
+        &score, &self->index, self->model, TSLS_EXTENDED_CHECKS);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    ret = tsls_log_likelihood_run(&score, h, params->recombination_probability,
+        params->mismatch_probability, 0, (tsk_id_t) m, &likelihood);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    CU_ASSERT_DOUBLE_EQUAL(ll, likelihood, 1e-9);
+    tsls_log_likelihood_free(&score);
+    tsls_sample_path_t batch[2];
+    double ends[2][2][MAX_TEST_SITES];
+    tsk_id_t nodes[2][MAX_TEST_SITES];
+    tsls_allele_t alleles[2][MAX_TEST_SITES];
+    for (size_t d = 0; d < 2; d++) {
+        batch[d]
+            = (tsls_sample_path_t) { alleles[d], 0, ends[d][0], ends[d][1], nodes[d] };
+    }
+    ret = tsls_path_sampler_run_batch(&self->path_sampler, h,
+        params->recombination_probability, params->mismatch_probability, 42, 0,
+        (tsk_id_t) m, 2, 2, batch, &likelihood);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    CU_ASSERT_DOUBLE_EQUAL(ll, likelihood, 1e-9);
+    for (size_t d = 0; d < 2; d++) {
+        CU_ASSERT_FATAL(batch[d].length > 0 && batch[d].length <= m);
+        size_t segment = batch[d].length - 1;
+        for (tsk_size_t j = 0; j < m; j++) {
+            if (ref->position[j] >= batch[d].right[segment]) {
+                segment--;
+            }
+            CU_ASSERT_EQUAL(
+                alleles[d][j], ref->allele[j * N + (tsk_size_t) nodes[d][segment]]);
+        }
+    }
     CU_ASSERT_FATAL(length > 0 && length <= m);
     CU_ASSERT_EQUAL(left[length - 1], 0);
     CU_ASSERT_EQUAL(right[0], ref->sequence_length);
@@ -3927,6 +3961,18 @@ check_diploid(tsls_diploid_t *d, const reference_t *ref, const params_t *params,
     CU_ASSERT_FATAL(rank <= DIPLOID_TEST_RANK);
     ret = tsls_diploid_run(d, g, rho, mu, rank, norm, gp, same);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
+    double nf[DIPLOID_M], terminal[DIPLOID_TEST_RANK],
+        merges[DIPLOID_TEST_RANK * DIPLOID_M];
+    ret = tsls_diploid_phase_weights(d, g, rho, mu, rank, nf, terminal, merges);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    double weight = 0;
+    for (size_t i = 0; i < d->width / 2; i++) {
+        weight += terminal[i];
+    }
+    CU_ASSERT_DOUBLE_EQUAL(weight, 1, 1e-10);
+    for (j = 0; j < m; j++) {
+        CU_ASSERT_DOUBLE_EQUAL(nf[j], norm[j], 1e-10);
+    }
     for (u = 0; u < N; u++) {
         for (v = 0; v < N; v++) {
             if (ref->present[u] && ref->present[v]) {

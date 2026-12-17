@@ -37,8 +37,18 @@ the classes below.
 .. autoclass:: tsls.Viterbi(index, *, model="all_nodes")
     :members: run, run_matrix
 
-.. autoclass:: tsls.PathSampler(index, *, model="all_nodes")
+.. autoclass:: tsls.LogLikelihood(index, *, model="all_nodes")
     :members: run
+
+.. autoclass:: tsls.PathSampler(index, *, model="all_nodes")
+    :members: run, run_many
+
+.. autoclass:: tsls.DiploidPathSampler
+    :members: run, run_many, propose
+
+.. autoclass:: tsls.DiploidPathResult
+
+.. autoclass:: tsls.DiploidPathProposal
 
 .. autoclass:: tsls.Path
 

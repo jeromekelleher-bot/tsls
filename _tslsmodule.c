@@ -414,6 +414,7 @@ tsls_diploid_alloc_adapter(
 
 DEFINE_ALGORITHM(Diploid, diploid, tsls_diploid_alloc_adapter, false)
 DEFINE_ALGORITHM(Viterbi, viterbi, tsls_viterbi_alloc, true)
+DEFINE_ALGORITHM(LogLikelihood, log_likelihood, tsls_log_likelihood_alloc, true)
 DEFINE_ALGORITHM(PathSampler, path_sampler, tsls_path_sampler_alloc, true)
 DEFINE_ALGORITHM(Forward, forward, tsls_forward_alloc, true)
 DEFINE_ALGORITHM(Backward, backward, tsls_backward_alloc, true)
@@ -894,6 +895,55 @@ static PyTypeObject ViterbiType = {
 /* Returns (path_length, left, right, parent, matched_haplotype,
  * log_likelihood). */
 static PyObject *
+LogLikelihood_run(LogLikelihood *self, PyObject *args, PyObject *kwds)
+{
+    static char *kwlist[]
+        = { "haplotype", "recombination", "mismatch", "start", "end", NULL };
+    PyObject *h, *r, *mu, *ret = NULL;
+    run_inputs_t inputs = { NULL, NULL, NULL };
+    int start, end, err;
+    double value;
+    if (LogLikelihood_check_state(self) != 0
+        || !PyArg_ParseTupleAndKeywords(
+            args, kwds, "OOOii", kwlist, &h, &r, &mu, &start, &end)
+        || run_inputs_parse(&inputs, self->index->index, h, r, mu, "haplotype") != 0) {
+        goto out;
+    }
+    Py_BEGIN_ALLOW_THREADS
+    err = tsls_log_likelihood_run(self->log_likelihood, PyArray_DATA(inputs.haplotype),
+        PyArray_DATA(inputs.recombination), PyArray_DATA(inputs.mismatch), start, end,
+        &value);
+    Py_END_ALLOW_THREADS
+    if (err != 0) {
+        handle_library_error(err);
+        goto out;
+    }
+    ret = PyFloat_FromDouble(value);
+out:
+    run_inputs_free(&inputs);
+    return ret;
+}
+
+static PyMethodDef LogLikelihood_methods[]
+    = { { "run", (PyCFunction) LogLikelihood_run, METH_VARARGS | METH_KEYWORDS,
+            "Compute the haploid log likelihood." },
+          { NULL } };
+
+static PyTypeObject LogLikelihoodType = {
+    // clang-format off
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_tsls.LogLikelihood",
+    .tp_basicsize = sizeof(LogLikelihood),
+    .tp_dealloc = (destructor) LogLikelihood_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_doc = "LogLikelihood objects",
+    .tp_methods = LogLikelihood_methods,
+    .tp_init = (initproc) LogLikelihood_init,
+    .tp_new = PyType_GenericNew,
+    // clang-format on
+};
+
+static PyObject *
 PathSampler_run(PathSampler *self, PyObject *args, PyObject *kwds)
 {
     int err;
@@ -953,7 +1003,73 @@ out:
     return ret;
 }
 
+static PyObject *
+PathSampler_batch(PathSampler *self, PyObject *args)
+{
+    PyObject *h, *r, *mu, *seed, *ret = NULL, *paths = NULL;
+    int start, end, count, width, err;
+    uint64_t value;
+    double ll;
+    run_inputs_t inputs = { NULL, NULL, NULL };
+    path_arrays_t arrays[TSLS_DRAW_BATCH] = { { 0 } };
+    tsls_sample_path_t batch[TSLS_DRAW_BATCH];
+    if (PathSampler_check_state(self) != 0
+        || !PyArg_ParseTuple(
+            args, "OOOiiOii", &h, &r, &mu, &start, &end, &seed, &count, &width)
+        || parse_seed(seed, &value) != 0) {
+        goto out;
+    }
+    if (count <= 0 || width < count || width > TSLS_DRAW_BATCH) {
+        PyErr_SetString(PyExc_ValueError, "Invalid batch dimensions");
+        goto out;
+    }
+    const tsls_index_t *index = self->index->index;
+    if (run_inputs_parse(&inputs, index, h, r, mu, "haplotype") != 0) {
+        goto out;
+    }
+    paths = PyList_New(count);
+    if (paths == NULL) {
+        goto out;
+    }
+    for (int i = 0; i < count; i++) {
+        path_arrays_t *p = &arrays[i];
+        if (path_arrays_alloc(p, index->num_sites) != 0) {
+            goto out;
+        }
+        batch[i] = (tsls_sample_path_t) { PyArray_DATA(p->match), 0,
+            PyArray_DATA(p->left), PyArray_DATA(p->right), PyArray_DATA(p->parent) };
+    }
+    Py_BEGIN_ALLOW_THREADS
+    err = tsls_path_sampler_run_batch(self->path_sampler, PyArray_DATA(inputs.haplotype),
+        PyArray_DATA(inputs.recombination), PyArray_DATA(inputs.mismatch), value, start,
+        end, (size_t) count, (size_t) width, batch, &ll);
+    Py_END_ALLOW_THREADS
+    if (err != 0) {
+        handle_library_error(err);
+        goto out;
+    }
+    for (int i = 0; i < count; i++) {
+        path_arrays_t *p = &arrays[i];
+        PyObject *item = Py_BuildValue("(kOOOO)", (unsigned long) batch[i].length,
+            p->left, p->right, p->parent, p->match);
+        if (item == NULL) {
+            goto out;
+        }
+        PyList_SET_ITEM(paths, i, item);
+    }
+    ret = Py_BuildValue("Od", paths, ll);
+out:
+    Py_XDECREF(paths);
+    run_inputs_free(&inputs);
+    for (int i = 0; i < TSLS_DRAW_BATCH; i++) {
+        path_arrays_free(&arrays[i]);
+    }
+    return ret;
+}
+
 static PyMethodDef PathSampler_methods[] = {
+    { "_batch", (PyCFunction) PathSampler_batch, METH_VARARGS,
+        "Sample a batch of paths." },
     { "run", (PyCFunction) PathSampler_run, METH_VARARGS | METH_KEYWORDS,
         "Draws a copying path from its posterior distribution given the "
         "haplotype." },
@@ -1277,9 +1393,82 @@ out:
     return ret;
 }
 
+static PyObject *
+Diploid_phase_weights(Diploid *self, PyObject *args, PyObject *kwds)
+{
+    static char *kwlist[] = { "genotypes", "recombination", "mismatch", "rank", NULL };
+    PyObject *genotypes, *recombination, *mismatch, *ret = NULL;
+    PyArrayObject *terminal = NULL, *merges = NULL, *norm = NULL;
+    const tsls_index_t *index;
+    run_inputs_t inputs = { NULL, NULL, NULL };
+    npy_intp dims[2];
+    int err, rank = 4;
+
+    if (Diploid_check_state(self) != 0) {
+        goto out;
+    }
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwds, "OOO|i", kwlist, &genotypes, &recombination, &mismatch, &rank)) {
+        goto out;
+    }
+    index = self->index->index;
+    if (run_inputs_parse(&inputs, index, genotypes, recombination, mismatch, "genotypes")
+        != 0) {
+        goto out;
+    }
+    dims[0] = (npy_intp) index->num_sites;
+    if (rank <= 0 || (rank & (rank - 1)) != 0) {
+        PyErr_SetString(PyExc_ValueError, "rank must be a positive power of two");
+        goto out;
+    }
+    norm = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
+    const tsls_allele_t *g = PyArray_DATA(inputs.haplotype);
+    npy_intp width = 1, rows = 0;
+    bool anchored = false;
+    for (npy_intp j = 0; j < dims[0]; j++) {
+        if (g[j] == 1) {
+            if (anchored) {
+                if (width < rank) {
+                    width *= 2;
+                } else {
+                    rows++;
+                }
+            }
+            anchored = true;
+        }
+    }
+    dims[0] = width;
+    terminal = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
+    dims[0] = rows;
+    dims[1] = width;
+    merges = (PyArrayObject *) PyArray_SimpleNew(2, dims, NPY_FLOAT64);
+    if (terminal == NULL || merges == NULL || norm == NULL) {
+        goto out;
+    }
+    Py_BEGIN_ALLOW_THREADS
+    err = tsls_diploid_phase_weights(self->diploid, PyArray_DATA(inputs.haplotype),
+        PyArray_DATA(inputs.recombination), PyArray_DATA(inputs.mismatch), rank,
+        PyArray_DATA(norm), PyArray_DATA(terminal), PyArray_DATA(merges));
+    Py_END_ALLOW_THREADS
+    if (err != 0) {
+        handle_library_error(err);
+        goto out;
+    }
+    ret = Py_BuildValue("OOO", terminal, merges, norm);
+out:
+    run_inputs_free(&inputs);
+    Py_XDECREF(terminal);
+    Py_XDECREF(merges);
+    Py_XDECREF(norm);
+    return ret;
+}
+
 static PyMethodDef Diploid_methods[]
-    = { { "run", (PyCFunction) Diploid_run, METH_VARARGS | METH_KEYWORDS,
-            "Return genotype probabilities, phase links and normalisation factors." },
+    = { { "_phase_weights", (PyCFunction) Diploid_phase_weights,
+            METH_VARARGS | METH_KEYWORDS,
+            "Terminal phase mass and conditional merge probabilities." },
+          { "run", (PyCFunction) Diploid_run, METH_VARARGS | METH_KEYWORDS,
+              "Return genotype probabilities, phase links and normalisation factors." },
           { NULL } };
 
 static PyTypeObject DiploidType = {
@@ -1341,6 +1530,7 @@ init_tsls(void)
     } algorithm_types[] = {
         { "Viterbi", &ViterbiType },
         { "PathSampler", &PathSamplerType },
+        { "LogLikelihood", &LogLikelihoodType },
         { "Forward", &ForwardType },
         { "Backward", &BackwardType },
         { "AlleleProbabilities", &AlleleProbabilitiesType },
