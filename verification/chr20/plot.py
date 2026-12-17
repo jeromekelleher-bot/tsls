@@ -144,9 +144,105 @@ def figure(data, mode):
     return fig
 
 
+def relative_time(data):
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5.4), sharey=True)
+    fig.subplots_adjust(left=0.065, right=0.97, bottom=0.20, top=0.72, wspace=0.10)
+    fig.text(
+        0.055, 0.90, "tsls wall time relative to Beagle 5.5", fontsize=19, weight="bold"
+    )
+    fig.text(
+        0.055,
+        0.826,
+        "Chromosome 20    •    1× means equal time. Above 1×, Beagle was faster.",
+    )
+    sizes = sorted({int(r["n"]) for r in data})
+    results = []
+    for ax, mode, title in zip(
+        axes,
+        ["diploid", "phased"],
+        ["Joint phasing and imputation", "Haploid imputation"],
+    ):
+        rows = {(int(r["n"]), r["method"]): r for r in data if r["mode"] == mode}
+        ax.set_title(title)
+        ax.set_xscale("log")
+        ax.set_xticks(sizes, [f"{n // 1000}k" if n >= 1000 else str(n) for n in sizes])
+        ax.set_xlim(min(sizes) / 1.65, max(sizes) * 1.65)
+        ax.xaxis.set_minor_locator(NullLocator())
+        ax.tick_params(length=0, pad=7)
+        ax.set_yticks(range(6), [f"{i}×" for i in range(6)])
+        ax.set_ylim(0, 5.65)
+        ax.grid(color="#e0e8ec")
+        ax.axhline(1, color=ink, ls="--", lw=1)
+        for n in sizes:
+            a, b = rows[n, "tsls"], rows[n, "beagle"]
+            assert a["processed"] == b["processed"]
+            results.append(
+                dict(
+                    n=n,
+                    mode=mode,
+                    **{
+                        k: float(a[field]) / float(b[field])
+                        for k, field in [
+                            ("including_export", "total_s"),
+                            ("excluding_export", "wall_s"),
+                        ]
+                    },
+                )
+            )
+        for key, label, color, marker, offset in [
+            ("including_export", "Including VCF export", "#006d77", "o", -16),
+            ("excluding_export", "Excluding VCF export", "#bd4a24", "s", 9),
+        ]:
+            y = [r[key] for r in results if r["mode"] == mode]
+            ax.plot(
+                sizes,
+                y,
+                label=label,
+                color=color,
+                marker=marker,
+                lw=2.3,
+                ms=7,
+                mec="white",
+            )
+            for x, v in zip(sizes, y):
+                ax.annotate(
+                    f"{v:.2f}×",
+                    (x, v),
+                    xytext=(0, offset),
+                    textcoords="offset points",
+                    ha="center",
+                    color=color,
+                    fontsize=9,
+                    weight="bold",
+                )
+    fig.legend(
+        *axes[0].get_legend_handles_labels(),
+        loc="upper right",
+        bbox_to_anchor=(0.975, 0.965),
+        frameon=False,
+    )
+    fig.text(
+        0.51,
+        0.073,
+        "Reference haplotypes  (log scale)",
+        ha="center",
+        weight="bold",
+        size=12,
+    )
+    with open("relative.csv", "w") as f:
+        writer = csv.DictWriter(f, fieldnames=results[0], lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(results)
+    return fig
+
+
 with Path("summary.csv").open() as f:
     summary = list(csv.DictReader(f))
 with PdfPages("scaling.pdf") as pdf:
+    fig = relative_time(summary)
+    fig.savefig("relative.png", dpi=180)
+    pdf.savefig(fig)
+    plt.close(fig)
     for mode, name in [("diploid", "scaling"), ("phased", "haploid")]:
         fig = figure([r for r in summary if r["mode"] == mode], mode)
         fig.savefig(name + ".png", dpi=180)

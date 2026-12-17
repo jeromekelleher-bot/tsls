@@ -6,6 +6,16 @@ same simulated ARG to nested reference panels of 10, 100, 1,000, 10,000 and
 at every size and for both methods. We reran Beagle with four targets
 throughout, including a separate phased run.
 
+## Time relative to Beagle
+
+![tsls wall time divided by Beagle wall time](relative.png)
+
+The [ratios](relative.csv) divide tsls wall time by Beagle wall time.
+Above 1×, Beagle was faster. With VCF export included, tsls was faster
+at 10 haplotypes and Beagle was faster from 100 onward. The largest gap
+was at 10,000 (2.91× diploid and 3.10× haploid). At 100,000, the ratios
+fell to 2.16× and 1.83×. Without export Beagle was faster at every size.
+
 ## Results at 100,000 reference haplotypes
 
 | Task | Method | Masked RMSE | Time per target | With export | Peak RSS |
@@ -21,32 +31,6 @@ diploid dosage (−0.00289 to +0.00033) and haploid allele probability
 (−0.00202 to +0.00017). tsls made zero switches on 34,265 links and
 Beagle made one. Zero observed errors in four targets gives a degenerate
 bootstrap interval. It does not imply perfect phasing in the population.
-
-## Revision comparison
-
-The diploid batch was 1.53–1.88× faster across the five sizes. At
-100,000, it fell from 2,492 to 1,625 seconds, with a 3.1% reduction in
-peak RSS. The haploid batch fell from 876 to 836 seconds, a 4.5%
-reduction. Smaller haploid timing differences varied in direction.
-From 10,000 to 100,000, elapsed time grew 5.42× for the new diploid
-batch and 5.96× for the new haploid batch.
-
-The largest absolute difference in predicted probabilities between
-revisions was below 2.2e−14. Twelve phase links changed across the five
-panels. All were within 1.2e−16 of a 50% same-phase probability in
-the new solver. This includes all three former switch errors at 100,000,
-so the change in hard decisions is consistent with rounding at ties.
-
-
-![End-to-end speedup and peak memory ratio](speedup.png)
-
-The [batch comparison](speedup.csv) uses the same four individuals
-and GNU time measurements for both builds. Speedup is time at
-`f4bae1f` divided by time at `a8fa95e`. Memory ratio is new peak RSS
-divided by old peak RSS. The new driver times just the solver internally.
-The previous driver also included masking and a small amount of scoring.
-Using whole-process times avoids that difference. These single runs
-took place at different times on a shared host.
 
 ## Joint phasing and imputation
 
@@ -143,9 +127,7 @@ bash "$D/run.sh" phased $sizes
 bash "$D/beagle.sh" $sizes
 python "$D/score.py" $sizes
 python "$D/plot.py"
-python "$D/revisions.py"
 ```
 
-To regenerate just the plots, run `plot.py` from the directory containing
-`summary.csv`. It writes the diploid and haploid figures to scaling.pdf.
-Run revisions.py to compare the new summary with the stored baseline.
+Run `plot.py` from the directory containing `summary.csv` to recreate
+all three figures, `relative.csv` and `scaling.pdf`.
