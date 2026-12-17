@@ -57,8 +57,8 @@ uv run valgrind --tool=callgrind --instr-atstart=no --collect-atstart=no \
 Use `f4bae1f` (the same source as `0a3f667`) as the baseline for this
 section. Both builds use GCC 13.3 at -O2 on an AMD EPYC 9R14. Each solve
 runs on one thread. The VM also ran other CPU-intensive jobs, so use CPU
-time alongside elapsed time to distinguish scheduling delays. The following historical
-sections retain the original benchmarks for comparison.
+time alongside elapsed time to distinguish scheduling delays. Historical
+measurements follow the tuning results.
 
 ### Inputs and measurement
 
@@ -152,6 +152,15 @@ effects beyond SIMD. Wider vectors did not consistently help. Specialising
 widths 1, 4 and 8 alone, tracking pending identity maps separately and
 pooling node allocations did not justify the added code.
 
+A second five-run comparison used the final kernels at -O3 with
+`-ffp-contract=off`, varying only `-march=x86-64-v3`. Median rank-four
+CPU time went from 2.302 to 2.298 s on the simulated prefix and 2.111
+to 2.031 s on the pilot. In a separate trial, manually unrolling scaled
+row additions in groups of four generated packed multiply instructions
+at -O2. That variant used 3.5% less CPU on the simulated prefix and
+2.0% less on the pilot than the final portable implementation. These
+gains did not justify maintaining more special cases or runtime dispatch.
+
 ### Repeated measurements
 
 Each cell compares baseline / tuned medians over five interleaved runs
@@ -188,6 +197,52 @@ the two 10,000-site rice checks agreed with the baseline within 4.1e-14
 in dosage, probabilities and normalisers. Hard phase calls agreed.
 Compare each phased log likelihood separately by summing log normalisers
 along its site axis.
+
+### Long runs
+
+These are single runs. Timing differences include changes in CPU
+contention between runs on the shared VM. Baseline / tuned times are
+seconds. Throughput counts sites per target pair per wall second.
+
+| Panel | Solver | Wall | CPU | CPU reduction | Tuned sites/s |
+|---|---|---:|---:|---:|---:|
+| Simulated 141,504 | Phased | 245.70 / 201.70 | 227.96 / 201.67 | 11.5% | 702 |
+| Simulated 141,504 | Rank 4 | 669.02 / 442.44 | 643.73 / 439.27 | 31.8% | 320 |
+| Distal 100,000 | Phased | 86.69 / 56.54 | 67.27 / 56.40 | 16.2% | 1,769 |
+| Distal 100,000 | Rank 2 | 144.62 / 57.90 | 133.84 / 57.84 | 56.8% | 1,727 |
+| Distal 100,000 | Rank 4 | 328.41 / 98.34 | 325.55 / 98.33 | 69.8% | 1,017 |
+
+Use the same targets as the repeated measurements. The distal interval
+is the last 100,000 sites of the left arm of chromosome 2. Its baseline
+ran under higher CPU contention, so the five-run window results are a
+better estimate of typical speedups. Peak RSS across solvers fell from
+5.18 to 5.02 GiB on the simulated chromosome and 1.74 to 1.63 GiB on
+the distal interval. The largest absolute differences in probabilities,
+normalisers or dosage were 2.2e-14 and 1.2e-13 respectively. Log likelihoods
+and hard phase calls matched.
+
+### Complete rice arm
+
+For a capacity and correctness check, use target 3 on the full left arm
+of chromosome 2 (964,303 sites, 15,262 typed). The tuned build loaded
+one index and shared it across three single-threaded processes. Index
+construction took 6.12 s. Runs overlapped, and each process's peak RSS
+includes shared data. These are absolute measurements without a full-arm
+baseline.
+
+| Solver | Wall s | CPU s | Peak GiB | Hidden dosage RMSE | Switches |
+|---|---:|---:|---:|---:|---:|
+| Phased | 601.60 | 572.31 | 5.64 | 0.16262 | n/a |
+| Rank 2 | 621.94 | 592.26 | 7.02 | 0.15913 | 599 |
+| Rank 4 | 1,081.43 | 1,042.44 | 8.68 | 0.15872 | 602 |
+
+All outputs were finite and probability sums were within 1e-10 of one.
+Diploid hard calls reproduced the typed genotypes. Compare phase links
+with the supplied query haplotypes at the 2,380 typed heterozygotes.
+The rank-two switch count matched the rice project's earlier independent
+run at tsls revision `e0e8f8e`. Its dosage sum of squared errors across
+949,041 hidden sites agreed within 2.1e-10. The full arm still requires
+substantial memory for the index, checkpoints and replay log.
 
 ## Single tree implementation
 
