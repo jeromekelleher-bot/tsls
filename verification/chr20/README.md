@@ -5,6 +5,8 @@ Beagle has finished at 100,000. The final tsls run is in progress.
 
 ![Accuracy, wall time and peak resident memory](scaling.png)
 
+See the [Linux perf analysis](PERF.md) for a breakdown of the tsls slowdown.
+
 ## Experiment
 
 * Input from [Zenodo 7702392](https://zenodo.org/records/7702392),
