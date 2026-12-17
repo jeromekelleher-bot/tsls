@@ -52,6 +52,142 @@ uv run valgrind --tool=callgrind --instr-atstart=no --collect-atstart=no \
     "$OUT" --data "$SCRATCH" --sites 128 --targets 1 --instrument
 ```
 
+## Tuning the shared solver
+
+Use `f4bae1f` (the same source as `0a3f667`) as the baseline for this
+section. Both builds use GCC 13.3 at -O2 on an AMD EPYC 9R14. Each solve
+runs on one thread. The VM also ran other CPU-intensive jobs, so use CPU
+time alongside elapsed time to distinguish scheduling delays. The following historical
+sections retain the original benchmarks for comparison.
+
+### Inputs and measurement
+
+Use the driver from this revision for both builds. Masking, indexing,
+scoring and saving results are outside the solve timer. The phased time
+covers two independent haploid solves. Throughput counts sites per pair.
+The driver also reports index wall time separately and peak process RSS
+including setup. Use separate output directories for each build and rank.
+
+For example, run the following in each environment, alternating builds for
+five repetitions. For a full chromosome omit `--sites`. For the eight-target
+comparison use `--sites 512 --targets 8`.
+
+```bash
+export OPENBLAS_NUM_THREADS=1
+for solver in phased diploid; do
+    uv run python "$DRIVER" 100000 "$solver" "$OUT" --data "$SCRATCH" \
+        --sites 2000 --targets 1
+done
+```
+
+The rice inputs are local to the rice ARG project. The pilot uses the first
+2,000 sites of the chromosome 2 pilot. The distal window starts 100,000
+sites from the end of the left arm of chromosome 2. Keep all 37,870
+haplotypes, original node IDs, recurrent mutations and their parents. Use
+target 3 (zero-based), the HDRA mask and mismatch 0.04. For the independent
+10,000-site checks use target 5. This target has no typed heterozygotes in
+these windows, so the reachable rank stays at one.
+
+To use the driver with prepared rice windows, supply `37870.trees` and
+`test.npz` containing site positions `pos`, the boolean mask `typed`, and
+site-by-haplotype `truth`. At typed sites use the query haplotype pair.
+At hidden sites only the WGS genotype sum is used for scoring. Interpolate
+the NAM map and supply `rho` in place of `cm` in the archive. With
+`h = cm * (3 * 0.04 * 3e6 / 37870)`, use
+`rho = -np.expm1(-np.diff(h, prepend=h[0]))`. Pass
+`37870 diploid "$OUT" --data "$WINDOW" --start 3 --targets 4 --mismatch 0.04`
+with `--rank 2` or `--rank 4`. Substitute `phased` for the two haploid runs.
+
+### Bottlenecks and experiments
+
+Callgrind counted instructions within the C entry points. On the first
+512 simulated sites, diploid cross products accounted for 31.3%,
+composition 28.5% and applying maps 16.7%. The phased workload was more
+distributed, with subtree aggregation at 12.7% and composition at 7.4%.
+On the first 256 pilot sites at rank two, the corresponding diploid
+fractions were 31.1%, 27.6% and 13.5%. Callgrind cache simulation estimated
+a 9.0% L1 data miss rate for phased and 4.1% for rank two. These are
+simulated counts. Hardware counters were unavailable.
+
+Only heterozygotes can introduce off-diagonal entries. Track this state
+independently for prefix and suffix maps, and restore it with the prefix
+during replay. For diagonal maps, application and composition take O(w)
+and the augmented cross product takes O(w²) at width w. Mixed maps retain
+the general sparse loops. A leaf has no pending map, so update it directly,
+accumulate its outer product on demand and log w values instead of w(w+3).
+This can shift checkpoint boundaries. Forward updates visit children
+before parents to rebuild sums in the same pass. Missing conserving
+diploid calls have identity suffix emissions.
+
+On the 2,000-site pilot, exploratory rank-four runs took 4.82 s initially,
+4.14 s with diagonal handling, 2.39 s with direct leaf updates and skipped
+identity emissions, and 1.98 s with compact logging. These single runs
+guided iteration. The repeated comparison below measures the final build.
+
+### SIMD
+
+On the intermediate build after combining the forward traversals, compare
+-O2 with diagnostic -O3 builds using `-ffp-contract=off` and respectively
+`-fno-tree-vectorize`, `-march=x86-64-v3 -mprefer-vector-width=256` or
+`-march=native -mprefer-vector-width=512`. GCC's
+`-fopt-info-vec-optimized` confirmed vectorisation of the inner loops.
+The table shows median wall seconds over five interleaved runs.
+
+| Workload | Portable -O2 | Scalar -O3 | AVX2 | AVX-512 |
+|---|---:|---:|---:|---:|
+| Simulated 512, phased | 1.200 | 1.099 | 1.152 | 1.147 |
+| Simulated 512, rank 4 | 2.381 | 2.435 | 2.277 | 2.364 |
+| Pilot 2,000, phased | 0.887 | 0.814 | 0.847 | 0.847 |
+| Pilot 2,000, rank 2 | 0.912 | 0.957 | 0.936 | 1.008 |
+| Pilot 2,000, rank 4 | 1.972 | 2.185 | 1.891 | 1.979 |
+
+AVX2 reduced rank-four elapsed time by about 4% relative to the portable
+build on both panels. Changing compiler optimisation and instruction set
+together means this comparison includes effects beyond SIMD. Wider vectors
+did not consistently help. Specialising widths 1, 4 and 8 alone, tracking
+pending identity maps separately, pooling node allocations and manually
+unrolling scaled row additions did not justify the added code. The unrolled
+loop generated packed instructions even at -O2, but the simulated rank-four
+CPU reduction was under 5% and the pilot slowed down. Keep the portable
+implementation and normal compiler flags.
+
+### Repeated measurements
+
+Each cell compares baseline / tuned medians over five interleaved runs
+of 2,000 sites. The RSS high-water mark includes preceding solves in the
+same process (phased, then ranks two and four on rice). Site throughput
+uses tuned wall time. The simulations use the first target pair.
+
+| Panel | Rank or solver | Wall s | CPU s | CPU reduction | Sites/s | Peak MiB |
+|---|---|---:|---:|---:|---:|---:|
+| sim2000 | phased | 7.356 / 7.705 | 7.092 / 6.678 | 5.8% | 260 | 514 / 490 |
+| sim2000 | 4 | 23.399 / 16.680 | 22.130 / 15.987 | 27.8% | 120 | 1,305 / 1,288 |
+| pilot-2000 | phased | 0.937 / 0.818 | 0.923 / 0.784 | 15.1% | 2,444 | 120 / 103 |
+| pilot-2000 | 2 | 2.074 / 0.958 | 2.050 / 0.932 | 54.5% | 2,089 | 340 / 219 |
+| pilot-2000 | 4 | 6.218 / 2.195 | 5.844 / 2.164 | 63.0% | 911 | 674 / 487 |
+| distal-2000 | phased | 1.627 / 1.501 | 1.590 / 1.461 | 8.1% | 1,332 | 250 / 209 |
+| distal-2000 | 2 | 3.104 / 1.505 | 2.798 / 1.489 | 46.8% | 1,329 | 507 / 382 |
+| distal-2000 | 4 | 6.679 / 3.196 | 6.568 / 3.001 | 54.3% | 626 | 793 / 778 |
+
+The simulated phased wall and CPU changes had opposite signs. Five
+additional pairs in reverse build order gave 6.465 / 6.251 wall seconds.
+Across all ten repetitions the median wall time fell 3.8% and CPU time
+fell 4.9%. This is a small effect relative to scheduling variability.
+
+Callgrind instruction counts on the simulated prefix fell from 13.87 to
+9.00 billion for rank four and from 2.30 to 2.27 billion for the pair.
+Cross products still account for 34.2% of diploid instructions, followed
+by composition at 25.6%. Subtree sums lead the phased profile at 13.2%.
+On the 256-site pilot, rank two fell from 1.74 to 0.76 billion instructions
+and phased from 629 to 614 million. The short pilot reaches only rank two
+for target 3. Use the longer windows for comparing ranks.
+
+All eight simulated pairs on 512 sites, the 2,000-site comparisons and
+the two 10,000-site rice checks agreed with the baseline within 1.1e-13
+in dosage, probabilities and normalisers. Hard phase calls agreed.
+Compare each phased log likelihood separately by summing log normalisers
+along its site axis.
+
 ## Single tree implementation
 
 After removing the row solvers, the first pair on the same 512 sites

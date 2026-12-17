@@ -23,6 +23,8 @@ def main():
     parser.add_argument("--sites", type=int)
     parser.add_argument("--targets", type=int, default=8)
     parser.add_argument("--start", type=int, default=0, help="First target index")
+    parser.add_argument("--rank", type=int, default=4)
+    parser.add_argument("--mismatch", type=float, default=0.0005)
     parser.add_argument("--fixed", action="store_true")
     parser.add_argument(
         "--instrument", action="store_true", help="Enable Callgrind after setup"
@@ -48,13 +50,19 @@ def main():
         assert np.array_equal(data["pos"], ts.sites_position)
     if m < ts.num_sites:
         ts = ts.keep_intervals([[0, ts.sites_position[m]]], simplify=False)
-    cm = data["cm"][:m]
-    rho = -np.expm1(-np.diff(cm, prepend=cm[0]) * 400 / args.n)
+    if "rho" in data:
+        rho = data["rho"][:m]
+    else:
+        cm = data["cm"][:m]
+        rho = -np.expm1(-np.diff(cm, prepend=cm[0]) * 400 / args.n)
     typed = data["typed"][:m]
     truth = data["truth"][:m].T.astype(np.int8)
     dip = args.solver == "diploid"
     cls = tsls.Diploid if dip else tsls.AlleleProbabilities
-    alg = cls(tsls.Index(ts), model="conserving")
+    start = time.perf_counter()
+    index = tsls.Index(ts)
+    index_wall = time.perf_counter() - start
+    alg = cls(index, model="conserving")
     if args.instrument:
         subprocess.run(
             ["callgrind_control", "-i", "on", str(os.getpid())],
@@ -64,16 +72,21 @@ def main():
     for i in range(args.start, args.targets):
         pair = truth[2 * i : 2 * i + 2]
         g = pair.sum(axis=0, dtype=np.int8)
+        query = np.where(typed, g if dip else pair, -1)
         start = time.perf_counter()
         cpu = time.process_time()
         if dip:
-            res = alg.run(np.where(typed, g, -1), rho, 0.0005, rank=4)
+            res = alg.run(query, rho, args.mismatch, rank=args.rank)
+        else:
+            p, nf = zip(*(alg.run(h, rho, args.mismatch) for h in query))
+        cpu = time.process_time() - cpu
+        wall = time.perf_counter() - start
+        if dip:
             values = vars(res)
             dosage = res.dosage
             het = typed & (g == 1)
             switches = int(np.diff(res.haplotypes[0, het] != pair[0, het]).sum())
         else:
-            p, nf = zip(*(alg.run(np.where(typed, h, -1), rho, 0.0005) for h in pair))
             values = dict(probabilities=p, normalisation_factor=nf)
             dosage = p[0][:, 1] + p[1][:, 1]
             switches = None
@@ -83,8 +96,11 @@ def main():
                     n=args.n,
                     solver=args.solver,
                     target=i,
-                    wall=time.perf_counter() - start,
-                    cpu=time.process_time() - cpu,
+                    rank=args.rank if dip else None,
+                    index_wall=index_wall,
+                    wall=wall,
+                    cpu=cpu,
+                    sites_per_second=m / wall,
                     kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                     switches=switches,
                     rmse=float(np.sqrt(np.mean((dosage[~typed] - g[~typed]) ** 2))),
