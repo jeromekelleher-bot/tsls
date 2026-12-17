@@ -1,4 +1,4 @@
-"""Compare the first four diploid solves against a saved 4a9a8d3 run."""
+"""Compare four matched pairs with saved predictions and timings from f4bae1f."""
 
 import json
 import sys
@@ -9,47 +9,58 @@ import numpy as np
 from score import PAIRS, write
 
 
-def compare(n, previous, typed, hap):
-    old = np.load(previous / f"tsls{n}.npz")
-    path = previous / f"tsls{n}.log"
-    if not path.exists():
-        path = previous / "tsls.log"
-    times = {
-        int(i): float(t)
-        for size, i, t in map(str.split, path.read_text().splitlines())
-        if int(size) == n
-    }
+def compare(n, mode, previous, typed, hap):
+    name = f"{mode}{n}"
+    records = [json.loads(line) for line in Path(name + ".log").read_text().splitlines()]
+    assert len(records) == PAIRS
     rows = []
-    for i, line in enumerate(Path(f"diploid{n}.log").read_text().splitlines()):
-        record = json.loads(line)
-        assert i == record["target"] and i < PAIRS
-        with np.load(f"predictions/{n}-diploid-{i}.npz") as r:
-            p = r["genotype_probabilities"]
-            d = p[:, 1] + 2 * p[:, 2]
-            het = typed & (hap[2 * i] + hap[2 * i + 1] == 1)
-            a = old["phase"][i, het]
-            b = r["haplotypes"][0, het]
-            different = np.diff(a != b)
-            distance = abs(r["same_phase"][different] - 0.5)
+    for i, record in enumerate(records):
+        assert (n, mode, i) == (record["n"], record["solver"], record["target"])
+        path = Path("predictions") / f"{n}-{mode}-{i}.npz"
+        with np.load(path) as new, np.load(previous / path) as old:
+            assert set(new.files) == set(old.files)
+            changed = tie = link_diff = None
+            if mode == "diploid":
+                het = typed & (hap[2 * i] + hap[2 * i + 1] == 1)
+                a = old["haplotypes"][0, het]
+                b = new["haplotypes"][0, het]
+                different = np.diff(a != b)
+                changed = np.sum(different)
+                tie = np.max(abs(new["same_phase"][different] - 0.5), initial=0)
+                link_diff = np.max(abs(new["same_phase"] - old["same_phase"]))
+                delta = new["genotype_probabilities"] - old["genotype_probabilities"]
+                dosage = delta[:, 1] + 2 * delta[:, 2]
+            else:
+                delta = new["probabilities"] - old["probabilities"]
+                dosage = delta[:, :, 1].sum(axis=0)
             rows.append(
                 dict(
                     n=n,
+                    mode=mode,
                     target=i,
-                    previous_s=times[i],
-                    current_s=record["wall"],
-                    max_dosage_diff=np.max(abs(d[~typed] - old["dosage"][i, ~typed])),
-                    changed_links=np.sum(different),
-                    max_distance_from_tie=distance.max(initial=0),
+                    solve_s=record["wall"],
+                    solve_cpu_s=record["cpu"],
+                    index_s=record["index_wall"],
+                    max_probability_diff=np.max(abs(delta)),
+                    max_masked_dosage_diff=np.max(abs(dosage[~typed])),
+                    max_normaliser_diff=np.max(
+                        abs(old["normalisation_factor"] - new["normalisation_factor"])
+                    ),
+                    max_phase_probability_diff=link_diff,
+                    changed_links=changed,
+                    max_distance_from_tie=tie,
                 )
             )
-    assert len(rows) == PAIRS
     return rows
 
 
 previous = Path(sys.argv[1])
 a = np.load("test.npz")
-assert np.array_equal(a["truth"], np.load(previous / "test.npz")["truth"])
+with np.load(previous / "test.npz") as old_data:
+    for key in ["truth", "typed", "pos", "cm"]:
+        assert np.array_equal(a[key], old_data[key])
 rows = []
 for n in map(int, sys.argv[2:]):
-    rows.extend(compare(n, previous, a["typed"], a["truth"].T))
+    for mode in ["diploid", "phased"]:
+        rows.extend(compare(n, mode, previous, a["typed"], a["truth"].T))
 write("revision_comparison", rows)

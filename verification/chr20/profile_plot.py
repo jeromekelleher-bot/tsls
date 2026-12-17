@@ -1,4 +1,4 @@
-"""Contrast fourth-target CPU profiles with the earlier diploid implementation."""
+"""Contrast fourth-target CPU profiles for both revisions."""
 
 import csv
 from pathlib import Path
@@ -8,7 +8,7 @@ from matplotlib.ticker import NullLocator, FuncFormatter
 
 with Path("profile.csv").open() as f:
     current = list(csv.DictReader(f))
-with (Path(__file__).parent / "previous/profile.csv").open() as f:
+with (Path(__file__).parent / "previous/f4bae1f/profile.csv").open() as f:
     previous = list(csv.DictReader(f))
 
 ink = "#152e41"
@@ -48,15 +48,15 @@ for ax, key, title in zip(
     ax.tick_params(which="both", length=0, pad=6, colors=ink)
     ax.set_axisbelow(True)
     ax.grid(color="#dde6ea")
-    for mode, color, label, marker in [
-        ("previous", "#8a738a", "Diploid · 4a9a8d3", "^"),
-        ("diploid", "#006d77", "Diploid · f4bae1f", "o"),
-        ("phased", "#3263b0", "Haploid pair · f4bae1f", "s"),
+    for data, mode, color, label, marker in [
+        (previous, "diploid", "#65a49e", "Diploid · f4bae1f", "o"),
+        (current, "diploid", "#006d77", "Diploid · a8fa95e", "o"),
+        (previous, "phased", "#839fce", "Pair · f4bae1f", "s"),
+        (current, "phased", "#224899", "Pair · a8fa95e", "s"),
     ]:
-        rows = (
-            [r for r in previous if int(r["n"]) in sizes]
-            if mode == "previous"
-            else [r for r in current if r["mode"] == mode]
+        rows = sorted(
+            (r for r in data if r["mode"] == mode and int(r["n"]) in sizes),
+            key=lambda r: int(r["n"]),
         )
         values = [float(r[key]) / (1e9 if key == "instructions" else 1) for r in rows]
         ax.plot(
@@ -64,7 +64,7 @@ for ax, key, title in zip(
             values,
             color=color,
             lw=2,
-            ls="--" if mode == "previous" else "-",
+            ls="--" if data is previous else "-",
             marker=marker,
             ms=7,
             mec="white",
@@ -81,9 +81,9 @@ fig.legend(
     *axes[0, 0].get_legend_handles_labels(),
     loc="upper right",
     bbox_to_anchor=(0.98, 0.97),
-    ncol=3,
+    ncol=4,
     frameon=False,
-    fontsize=9,
+    fontsize=8,
 )
 fig.text(
     0.52,
@@ -94,3 +94,4 @@ fig.text(
     weight="bold",
 )
 fig.savefig("profile.png", dpi=180)
+fig.savefig("profile.pdf")
