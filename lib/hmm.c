@@ -4707,7 +4707,9 @@ typedef struct {
 
 typedef struct {
     tsk_id_t parent;
-    bool open, broken, saved;
+    bool open : 1, broken : 1, saved : 1;
+    /* Only heterozygotes can mix coordinates of an affine map. */
+    bool mixed[2];
     tsls_allele_t allele;
     int count;
     double *data;
@@ -4747,6 +4749,17 @@ typedef struct {
     size_t used, capacity;
 } arg_tree_t;
 
+/* Most row copies in phased imputation are a single double. */
+static inline void
+arg_copy(double *dest, const double *src, size_t n)
+{
+    if (n == 1) {
+        *dest = *src;
+    } else {
+        memcpy(dest, src, n * sizeof(double));
+    }
+}
+
 static void
 arg_identity(double *a, size_t w)
 {
@@ -4758,7 +4771,7 @@ arg_identity(double *a, size_t w)
 }
 
 static void
-arg_apply(const arg_tree_t *t, double *x, const double *a, int count)
+arg_apply(const arg_tree_t *t, double *x, const double *a, int count, bool mixed)
 {
     size_t w = t->w;
     double *tmp = t->tmp;
@@ -4767,6 +4780,12 @@ arg_apply(const arg_tree_t *t, double *x, const double *a, int count)
         return;
     }
     size_t i, j;
+    if (!mixed) {
+        for (i = 0; i < w; i++, a += w + 1) {
+            x[i] = a[w] * count + a[i] * x[i];
+        }
+        return;
+    }
     for (i = 0; i < w; i++, a += w + 1) {
         tmp[i] = a[w] * count;
         for (j = 0; j < w; j++) {
@@ -4779,18 +4798,39 @@ arg_apply(const arg_tree_t *t, double *x, const double *a, int count)
 /* Apply to an entire unopened subtree. Its raw cross products remain
  * valid until we expose its children, even if a is singular. */
 static void
-arg_compose(const arg_tree_t *tree, double *row, const double *a, int count)
+arg_compose(
+    const arg_tree_t *tree, arg_node_t *v, const double *a, bool mixed, bool back)
 {
+    double *row = v->data + (back ? tree->stride : 0);
     size_t w = tree->w;
     double *tmp = tree->tmp;
     double *b = row + 2 * w;
     size_t i, j, k, d = w + 1;
-    arg_apply(tree, row + w, a, count);
     if (w == 1) {
-        b[0] *= a[0];
-        b[1] = a[0] * b[1] + a[1];
+        row[1] = a[0] * row[1] + a[1] * v->count;
+        if (v->count == 1) {
+            row[0] = row[1];
+        } else {
+            b[0] *= a[0];
+            b[1] = a[0] * b[1] + a[1];
+        }
         return;
     }
+    arg_apply(tree, row + w, a, v->count, mixed);
+    /* A leaf has no descendants to update later. Keep its own row
+     * current so neither composition nor an overlap matrix is needed. */
+    if (v->count == 1) {
+        memcpy(row, row + w, w * sizeof(double));
+        return;
+    }
+    if (!mixed && !v->mixed[back]) {
+        for (i = 0; i < w; i++, a += d, b += d) {
+            b[i] *= a[i];
+            b[w] = a[w] + a[i] * b[w];
+        }
+        return;
+    }
+    v->mixed[back] = true;
     for (i = 0; i < w; i++, a += d) {
         double *t = tmp + i * d;
         memset(t, 0, d * sizeof(double));
@@ -4806,6 +4846,27 @@ arg_compose(const arg_tree_t *tree, double *row, const double *a, int count)
     memcpy(b, tmp, w * d * sizeof(double));
 }
 
+static void
+arg_outer(const arg_tree_t *t, const arg_node_t *v, double *out)
+{
+    size_t i, j, w = t->w;
+    const double *f = v->data, *b = f + t->stride;
+    if (w == 1) {
+        out[0] += f[0] * b[0];
+        out[1] += f[0];
+        out[2] += b[0];
+        out[3]++;
+        return;
+    }
+    for (i = 0; i <= w; i++) {
+        double x = i == w ? 1 : f[i];
+        for (j = 0; j < w; j++) {
+            out[i * (w + 1) + j] += x * b[j];
+        }
+        out[i * (w + 1) + w] += x;
+    }
+}
+
 /* Add A C B^T, including the two margins and subtree size. */
 static void
 arg_cross(const arg_tree_t *t, const arg_node_t *v, double *out)
@@ -4813,6 +4874,10 @@ arg_cross(const arg_tree_t *t, const arg_node_t *v, double *out)
     size_t i, j, k, w = t->w, d = w + 1;
     double *tmp = t->tmp;
     const double *a = v->data + 2 * w, *b = a + t->stride, *c = v->data + 2 * t->stride;
+    if (v->count == 1) {
+        arg_outer(t, v, out);
+        return;
+    }
     if (w == 1) {
         double x = a[0] * c[0] + a[1] * c[2];
         double y = a[0] * c[1] + a[1] * c[3];
@@ -4820,6 +4885,27 @@ arg_cross(const arg_tree_t *t, const arg_node_t *v, double *out)
         out[1] += y;
         out[2] += c[2] * b[0] + c[3] * b[1];
         out[3] += c[3];
+        return;
+    }
+    /* For diagonal linear parts, each output needs just one entry
+     * from C, the two margins and the size. Form one row at a time. */
+    if (!v->mixed[0] && !v->mixed[1]) {
+        for (i = 0; i < d; i++) {
+            const double *x = c + i * d;
+            if (i < w) {
+                for (j = 0; j < d; j++) {
+                    tmp[j] = a[i] * x[j] + a[w] * c[w * d + j];
+                }
+                x = tmp;
+                a += d;
+            }
+            for (j = 0; j < w; j++) {
+                out[j] += x[j] * b[j * d + j];
+                out[j] += x[w] * b[j * d + w];
+            }
+            out[w] += x[w];
+            out += d;
+        }
         return;
     }
     memset(tmp, 0, w * d * sizeof(double));
@@ -4848,20 +4934,6 @@ arg_cross(const arg_tree_t *t, const arg_node_t *v, double *out)
     }
 }
 
-static void
-arg_outer(const arg_tree_t *t, const arg_node_t *v, double *out)
-{
-    size_t i, j, w = t->w;
-    const double *f = v->data, *b = f + t->stride;
-    for (i = 0; i <= w; i++) {
-        double x = i == w ? 1 : f[i];
-        for (j = 0; j < w; j++) {
-            out[i * (w + 1) + j] += x * b[j];
-        }
-        out[i * (w + 1) + w] += x;
-    }
-}
-
 static bool
 arg_reserve(arg_tree_t *t, size_t extra)
 {
@@ -4887,7 +4959,8 @@ static void
 arg_save(arg_tree_t *t, tsk_id_t u)
 {
     arg_node_t *v = &t->node[u];
-    size_t size = t->stride + 2;
+    /* The leaf sum is identical to its own state and its map is identity. */
+    size_t size = (v->count == 1 ? t->w : t->stride) + 2;
     if (t->reverse || v->saved || t->out_of_memory) {
         return;
     }
@@ -4902,8 +4975,9 @@ arg_save(arg_tree_t *t, tsk_id_t u)
         return;
     }
     t->log[t->used] = u;
-    t->log[t->used + 1] = v->count;
-    memcpy(t->log + t->used + 2, v->data, t->stride * sizeof(double));
+    /* Encode mixed maps with a negative subtree size. */
+    t->log[t->used + 1] = v->mixed[0] ? -v->count : v->count;
+    arg_copy(t->log + t->used + 2, v->data, size - 2);
     t->used += size;
     v->saved = true;
 }
@@ -4915,16 +4989,20 @@ arg_push(arg_tree_t *t, tsk_id_t u, bool back)
     size_t off = back ? t->stride : 0, w = t->w;
     double *row = v->data + off, *a = row + 2 * w;
     tsk_id_t c;
+    if (v->count == 1) {
+        return;
+    }
     if (u != t->root) {
-        arg_apply(t, row, a, 1);
+        arg_apply(t, row, a, 1, v->mixed[back]);
     }
     for (c = t->children.first[u]; c != TSK_NULL; c = t->children.next[c]) {
         arg_node_t *child = &t->node[c];
         if (v->open) {
             arg_save(t, c);
         }
-        arg_compose(t, child->data + off, a, child->count);
+        arg_compose(t, child, a, v->mixed[back], back);
     }
+    v->mixed[back] = false;
     arg_identity(a, w);
 }
 
@@ -4976,9 +5054,12 @@ arg_pull_node(arg_tree_t *t, tsk_id_t u, bool cross)
     double *f = v->data, *b = f + t->stride, *p = b + t->stride;
     tsk_id_t c;
     v->count = u != t->root;
-    memcpy(f + w, f, w * sizeof(double));
+    arg_copy(f + w, f, w);
     if (cross) {
-        memcpy(b + w, b, w * sizeof(double));
+        arg_copy(b + w, b, w);
+        if (t->children.first[u] == TSK_NULL) {
+            return;
+        }
         memset(p, 0, (w + 1) * (w + 1) * sizeof(double));
         if (u != t->root) {
             arg_outer(t, v, p);
@@ -5002,7 +5083,7 @@ arg_pull_node(arg_tree_t *t, tsk_id_t u, bool cross)
     /* The restored map acts on the raw sum. Keep the cross product
      * underneath both maps until this subtree contributes to its parent. */
     if (cross) {
-        arg_apply(t, f + w, f + 2 * w, v->count);
+        arg_apply(t, f + w, f + 2 * w, v->count, v->mixed[0]);
     }
 }
 
@@ -5021,13 +5102,10 @@ static void
 arg_close(arg_tree_t *t)
 {
     while (t->num_dirty > 0) {
-        tsk_id_t u = t->dirty[--t->num_dirty], c;
+        tsk_id_t u = t->dirty[--t->num_dirty];
         arg_node_t *v = &t->node[u];
         v->open = v->broken = v->saved = false;
         v->allele = TSLS_MISSING_DATA;
-        for (c = t->children.first[u]; c != TSK_NULL; c = t->children.next[c]) {
-            t->node[c].saved = false;
-        }
         if (u != t->root && v->parent == TSK_NULL) {
             free(v->data);
             v->data = NULL;
@@ -5040,6 +5118,7 @@ static bool
 arg_allocate(arg_tree_t *t, arg_node_t *v)
 {
     size_t d = t->w + 1;
+    v->mixed[0] = v->mixed[1] = false;
     v->data = calloc(2 * t->stride + d * d, sizeof(double));
     if (v->data == NULL) {
         t->out_of_memory = true;
@@ -5139,7 +5218,7 @@ arg_move(arg_tree_t *t, tsk_id_t site, bool expose)
 /* Each open internal node contributes its own row. An unopened child
  * contributes its entire subtree, which inherits the nearest mutation. */
 static void
-arg_collect(arg_tree_t *t, tsk_id_t site)
+arg_collect(arg_tree_t *t, tsk_id_t site, bool identity)
 {
     size_t w = t->w, d = w + 1;
     arg_order(t, false);
@@ -5174,23 +5253,37 @@ arg_collect(arg_tree_t *t, tsk_id_t site)
             } else {
                 ARG_STAT(t->crosses++);
                 arg_cross(t, v, s->cross);
+                /* With an identity emission there is no transform pass
+                 * to clear unopened nodes. Open parents must retain their
+                 * allele until all children have inherited it. */
+                if (identity) {
+                    v->allele = TSLS_MISSING_DATA;
+                }
             }
         }
     }
 }
 
 static void
-arg_transform(arg_tree_t *t)
+arg_transform(arg_tree_t *t, bool mixed)
 {
-    for (size_t j = 1; j < t->length; j++) {
-        arg_node_t *v = &t->node[t->order[j]];
+    /* Transform children before parents so the forward pass can
+     * rebuild each subtree sum as soon as its own row is ready. */
+    for (size_t j = t->length; j > 1; j--) {
+        tsk_id_t u = t->order[j - 1];
+        arg_node_t *v = &t->node[u];
         const double *map = t->alleles[(size_t) v->allele].map;
         double *row = v->data + (t->reverse ? t->stride : 0);
         if (v->open) {
             ARG_STAT(t->donors++);
-            arg_apply(t, row, map, 1);
+            arg_apply(t, row, map, 1, mixed);
+            if (!t->reverse) {
+                arg_pull_node(t, u, false);
+            }
         } else {
-            arg_compose(t, row, map, v->count);
+            arg_compose(t, v, map, mixed, t->reverse);
+            /* Open nodes are cleared separately in arg_close. */
+            v->saved = false;
         }
         v->allele = TSLS_MISSING_DATA;
     }
@@ -5381,7 +5474,7 @@ arg_forward(arg_tree_t *t, tsk_id_t j, tsls_allele_t g, double rho, double mu,
     if (t->out_of_memory) {
         return false;
     }
-    arg_collect(t, j);
+    arg_collect(t, j, false);
     for (i = 0; i < w; i++) {
         double total = conserving && w > 1 ? 1 : sum[i];
         shift[i] = (rho * total + (conserving ? (1 - rho) * t->lost[i] : 0)) / n;
@@ -5402,8 +5495,8 @@ arg_forward(arg_tree_t *t, tsk_id_t j, tsls_allele_t g, double rho, double mu,
             }
         }
     }
-    arg_transform(t);
-    arg_pull(t, false);
+    arg_transform(t, g == 1);
+    arg_pull_node(t, t->root, false);
     if (cut != NULL) {
         cut->rank = mix->rank;
         cut->anchored = mix->anchored;
@@ -5439,7 +5532,9 @@ arg_backward(arg_tree_t *t, tsk_id_t j, tsls_allele_t g, double rho, double mu,
         arg_open(t, (tsk_id_t) t->log[--t->used]);
     }
     arg_mark(t, j);
-    arg_collect(t, j);
+    bool identity
+        = w > 1 && g == TSLS_MISSING_DATA && tsls_model_is_conserving(t->model);
+    arg_collect(t, j, identity);
     if (w == 1) {
         double total = 0;
         for (a = 0; a < t->num_alleles; a++) {
@@ -5464,12 +5559,14 @@ arg_backward(arg_tree_t *t, tsk_id_t j, tsls_allele_t g, double rho, double mu,
         return false;
     }
     for (a = 0; a < t->num_alleles; a++) {
-        arg_apply(t, t->alleles[a].mass, t->alleles[a].map, 0);
+        arg_apply(t, t->alleles[a].mass, t->alleles[a].map, 0, g == 1);
         for (i = 0; i < w; i++) {
             avg[i] += t->alleles[a].mass[i] / n;
         }
     }
-    arg_transform(t);
+    if (!identity) {
+        arg_transform(t, g == 1);
+    }
     /* Push suffix updates before undoing topology changes. Recover
      * the old prefix maps directly, including any erased by a merge. */
     if (!arg_move(t, j - 1, true)) {
@@ -5483,10 +5580,24 @@ arg_backward(arg_tree_t *t, tsk_id_t j, tsls_allele_t g, double rho, double mu,
             }
         }
     }
-    for (k = cut->begin; k < t->used; k += t->stride + 2) {
+    for (k = cut->begin; k < t->used;) {
         arg_node_t *v = &t->node[(tsk_id_t) t->log[k]];
-        v->count = (int) t->log[k + 1];
-        memcpy(v->data, t->log + k + 2, t->stride * sizeof(double));
+        v->mixed[0] = t->log[k + 1] < 0;
+        int count = abs((int) t->log[k + 1]);
+        k += 2;
+        if (count == 1) {
+            arg_copy(v->data, t->log + k, w);
+            arg_copy(v->data + w, v->data, w);
+            /* A leaf can have been an internal node at the next site. */
+            if (v->count != 1) {
+                arg_identity(v->data + 2 * w, w);
+            }
+            k += w;
+        } else {
+            memcpy(v->data, t->log + k, t->stride * sizeof(double));
+            k += t->stride;
+        }
+        v->count = count;
     }
     t->used = cut->begin;
     arg_order(t, false);
@@ -5497,7 +5608,7 @@ arg_backward(arg_tree_t *t, tsk_id_t j, tsls_allele_t g, double rho, double mu,
         trans[i * d + i] = 1 - rho;
         trans[i * d + w] = rho * avg[i];
     }
-    arg_compose(t, t->node[t->root].data + t->stride, trans, t->node[t->root].count);
+    arg_compose(t, &t->node[t->root], trans, false, true);
     arg_close(t);
     return true;
 }
@@ -5538,6 +5649,7 @@ arg_load(arg_tree_t *t, tsk_id_t j, bool back, const double *rows, double initia
             return false;
         }
         double *row = v->data + (back ? t->stride : 0);
+        v->mixed[back] = false;
         arg_identity(row + 2 * w, w);
         if (initial >= 0) {
             for (size_t k = 0; k < w; k++) {
@@ -5571,7 +5683,7 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
     int ret = TSLS_ERR_NO_MEMORY;
     const size_t d = w + 1, rank = w == 1 ? 1 : w / 2,
                  num_cuts = TSK_MIN(idx->num_sites, ARG_BLOCK);
-    size_t max_alleles = 0;
+    size_t max_alleles = 0, max_log = 0;
     double *suffix = NULL, *weights = NULL;
     tsls_diploid_mixture_t left = { .rank = 1 }, right = left;
     arg_checkpoint_t *cp = NULL;
@@ -5654,6 +5766,7 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
             size_t count = idx->num_tree_nodes[j - 1];
             arg_checkpoint_t *p = &cp[blocks++];
             p->start = j;
+            max_log = TSK_MAX(max_log, t->used);
             t->used = 0;
             ARG_STAT(checkpoint_bytes += count * d * sizeof(double));
             p->rows = calloc(count, d * sizeof(double));
@@ -5673,7 +5786,13 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
     }
     /* The suffix is held at the end of the block. Restore its prefix,
      * replay forward while logging edits, then undo one site at a time. */
+    max_log = TSK_MAX(max_log, t->used);
     t->used = 0;
+    /* Reserve the largest measured block before replay. */
+    if (!arg_reserve(t, max_log)) {
+        ret = TSLS_ERR_NO_MEMORY;
+        goto out;
+    }
     size_t block = blocks;
     for (end = m; end > 0; end = start) {
         arg_checkpoint_t *p = &cp[--block];

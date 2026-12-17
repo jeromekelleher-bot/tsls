@@ -9,6 +9,18 @@ import reference
 import tsls
 
 
+def check_phased(idx, states, model, h, rho, mu):
+    n, forced = reference.model_arguments(states[1], model)
+    args = (*states, h, rho, mu, 2, n)
+    f, c = reference.forward(*args, forced=forced)
+    b = reference.backward(*args, c, forced=forced)
+    p, nf = tsls.AlleleProbabilities(idx, model=model).run(h, rho, mu)
+    np.testing.assert_allclose(
+        p[:, 1], (f * b * states[0]).sum(axis=1), rtol=0, atol=1e-10
+    )
+    np.testing.assert_allclose(nf, c, rtol=0, atol=1e-10)
+
+
 class TestArgSmoothing:
     @pytest.fixture
     def panel(self):
@@ -55,16 +67,7 @@ class TestArgSmoothing:
         g = rng.choice([-1, 0, 1, 2], m).astype(np.int8)
         g[15] = 1
         check_run(tsls.Diploid(idx, model=model), states, g, rho, mu, 4)
-        h = np.minimum(g, 1)
-        n, forced = reference.model_arguments(states[1], model)
-        args = (*states, h, rho, mu, 2, n)
-        f, c = reference.forward(*args, forced=forced)
-        b = reference.backward(*args, c, forced=forced)
-        p, nf = tsls.AlleleProbabilities(idx, model=model).run(h, rho, mu)
-        np.testing.assert_allclose(
-            p[:, 1], (f * b * states[0]).sum(axis=1), rtol=0, atol=1e-10
-        )
-        np.testing.assert_allclose(nf, c, rtol=0, atol=1e-10)
+        check_phased(idx, states, model, np.minimum(g, 1), rho, mu)
 
 
 class TestTreeTraversal:
@@ -132,3 +135,33 @@ class TestTreeTraversal:
             expected = (f * b * (states[0] == allele)).sum(axis=1)
             np.testing.assert_allclose(p[:, allele], expected, atol=1e-12)
         np.testing.assert_array_equal(p[index.num_alleles == 2, 2], 0)
+
+
+class TestChangingLeaf:
+    @pytest.fixture
+    def panel(self):
+        # Donor 2 remains present while gaining and losing a child. It
+        # carries a mutation on both sides of each change in subtree size.
+        tables = tskit.TableCollection(24)
+        for u in range(4):
+            tables.nodes.add_row(time=u)
+        tables.edges.add_row(0, 24, 3, 2)
+        tables.edges.add_row(0, 24, 3, 1)
+        for left in range(0, 24, 4):
+            parent = 2 if left % 8 == 0 else 3
+            tables.edges.add_row(left, left + 4, parent, 0)
+        for j in range(24):
+            site = tables.sites.add_row(j, "A")
+            tables.mutations.add_row(site, [2, 1, 0, 2][j % 4], "C")
+        tables.sort()
+        ts = tables.tree_sequence()
+        return tsls.Index(ts), reference.node_states(ts)
+
+    @pytest.mark.parametrize("model", reference.MODELS)
+    def test_restore_leaf(self, panel, model):
+        idx, states = panel
+        g = np.array([1, -1, 2, -1, 1, 0, -1, -1] * 3, dtype=np.int8)
+        rho = np.linspace(0, 0.2, len(g))
+        mu = np.full(len(g), 0.01)
+        check_run(tsls.Diploid(idx, model=model), states, g, rho, mu, 8)
+        check_phased(idx, states, model, np.minimum(g, 1), rho, mu)

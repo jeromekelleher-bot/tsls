@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Speed up diploid imputation and reduce replay memory by storing only donor
+  values for leaves. Phased imputation uses the same compact replay log.
 - Use deferred subtree updates and block replay for phased and rank-limited
   diploid imputation across all panel sizes and ranks. Phased imputation
   preserves zero emissions, so incompatible observations can now raise
