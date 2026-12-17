@@ -43,13 +43,6 @@ the classes below.
 .. autoclass:: tsls.PathSampler(index, *, model="all_nodes")
     :members: run, run_many
 
-.. autoclass:: tsls.DiploidPathSampler
-    :members: run, run_many, propose
-
-.. autoclass:: tsls.DiploidPathResult
-
-.. autoclass:: tsls.DiploidPathProposal
-
 .. autoclass:: tsls.Path
 
 .. autoclass:: tsls.ViterbiStats
