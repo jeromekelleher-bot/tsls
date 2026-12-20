@@ -4760,7 +4760,7 @@ typedef struct {
 
 typedef struct {
     tsk_id_t parent;
-    bool open : 1, broken : 1, saved : 1;
+    bool open : 1, broken : 1, saved : 1, group : 1;
     /* Only heterozygotes can mix coordinates of an affine map. */
     bool mixed[2];
     tsls_allele_t allele;
@@ -4793,6 +4793,7 @@ typedef struct {
     tsls_children_t children;
     tsk_id_t root, *dirty, num_dirty;
     arg_node_t *node;
+    tsk_id_t *bucket;
     bool recording, reverse, out_of_memory;
 #ifdef TSLS_ARG_STATS
     size_t donors, paths, edges, crosses, replay, topology;
@@ -4861,7 +4862,7 @@ arg_compose(
     size_t i, j, k, d = w + 1;
     if (w == 1) {
         row[1] = a[0] * row[1] + a[1] * v->count;
-        if (v->count == 1) {
+        if (v->count == 1 && !v->group) {
             row[0] = row[1];
         } else {
             b[0] *= a[0];
@@ -4872,7 +4873,7 @@ arg_compose(
     arg_apply(tree, row + w, a, v->count, mixed);
     /* A leaf has no descendants to update later. Keep its own row
      * current so neither composition nor an overlap matrix is needed. */
-    if (v->count == 1) {
+    if (v->count == 1 && !v->group) {
         memcpy(row, row + w, w * sizeof(double));
         return;
     }
@@ -4927,7 +4928,7 @@ arg_cross(const arg_tree_t *t, const arg_node_t *v, double *out)
     size_t i, j, k, w = t->w, d = w + 1;
     double *tmp = t->tmp;
     const double *a = v->data + 2 * w, *b = a + t->stride, *c = v->data + 2 * t->stride;
-    if (v->count == 1) {
+    if (v->count == 1 && !v->group) {
         arg_outer(t, v, out);
         return;
     }
@@ -5013,7 +5014,7 @@ arg_save(arg_tree_t *t, tsk_id_t u)
 {
     arg_node_t *v = &t->node[u];
     /* The leaf sum is identical to its own state and its map is identity. */
-    size_t size = (v->count == 1 ? t->w : t->stride) + 2;
+    size_t size = (v->count == 1 && !v->group ? t->w : t->stride) + 2;
     if (t->reverse || v->saved || t->out_of_memory) {
         return;
     }
@@ -5042,10 +5043,10 @@ arg_push(arg_tree_t *t, tsk_id_t u, bool back)
     size_t off = back ? t->stride : 0, w = t->w;
     double *row = v->data + off, *a = row + 2 * w;
     tsk_id_t c;
-    if (v->count == 1) {
+    if (v->count == 1 && !v->group) {
         return;
     }
-    if (u != t->root) {
+    if (u < t->root) {
         arg_apply(t, row, a, 1, v->mixed[back]);
     }
     for (c = t->children.first[u]; c != TSK_NULL; c = t->children.next[c]) {
@@ -5106,7 +5107,7 @@ arg_pull_node(arg_tree_t *t, tsk_id_t u, bool cross)
     size_t i, w = t->w;
     double *f = v->data, *b = f + t->stride, *p = b + t->stride;
     tsk_id_t c;
-    v->count = u != t->root;
+    v->count = u < t->root;
     arg_copy(f + w, f, w);
     if (cross) {
         arg_copy(b + w, b, w);
@@ -5114,7 +5115,7 @@ arg_pull_node(arg_tree_t *t, tsk_id_t u, bool cross)
             return;
         }
         memset(p, 0, (w + 1) * (w + 1) * sizeof(double));
-        if (u != t->root) {
+        if (u < t->root) {
             arg_outer(t, v, p);
         }
     }
@@ -5182,6 +5183,76 @@ arg_allocate(arg_tree_t *t, arg_node_t *v)
     return true;
 }
 
+/* Assign each edge a stable storage parent, independently of traversal
+ * direction and checkpoint placement. The first bucket is the real parent.
+ * Further buckets have no donor row and aggregate up to eight children.
+ * Keep a stack of buckets with spare room for each parent. */
+#define ARG_FANOUT 8
+typedef struct {
+    tsk_id_t next;
+    int count;
+} arg_bucket_t;
+
+static bool
+arg_groups(arg_tree_t *t, size_t *n)
+{
+    const tsls_index_t *idx = t->index;
+    tsk_tree_position_t tp;
+    size_t capacity = *n;
+    tsk_id_t *free_head = malloc(capacity * sizeof(*free_head));
+    arg_bucket_t *b = calloc(capacity, sizeof(*b));
+    bool ok = false;
+    tsk_tree_position_init(&tp, idx->tree_sequence, 0);
+    t->bucket = malloc(idx->num_edges * sizeof(*t->bucket));
+    if (free_head == NULL || b == NULL || t->bucket == NULL) {
+        goto out;
+    }
+    for (size_t i = 0; i < capacity; i++) {
+        free_head[i] = (tsk_id_t) i;
+        b[i].next = TSK_NULL;
+    }
+    while (tsk_tree_position_next(&tp)) {
+        for (tsk_id_t j = tp.out.start; j < tp.out.stop; j++) {
+            tsk_id_t p = idx->removal_edges[j].parent;
+            tsk_id_t u = t->bucket[tp.out.order[j]];
+            if (b[u].count-- == ARG_FANOUT) {
+                b[u].next = free_head[p];
+                free_head[p] = u;
+            }
+        }
+        for (tsk_id_t j = tp.in.start; j < tp.in.stop; j++) {
+            tsk_id_t p = idx->insertion_edges[j].parent;
+            tsk_id_t u = free_head[p];
+            if (u == TSK_NULL) {
+                if (*n >= INT32_MAX) {
+                    goto out;
+                }
+                if (*n == capacity) {
+                    capacity += capacity / 4 + 1;
+                    arg_bucket_t *more = realloc(b, capacity * sizeof(*b));
+                    if (more == NULL) {
+                        goto out;
+                    }
+                    b = more;
+                }
+                u = (tsk_id_t) (*n)++;
+                b[u] = (arg_bucket_t) { .next = TSK_NULL };
+                free_head[p] = u;
+            }
+            t->bucket[tp.in.order[j]] = u;
+            if (++b[u].count == ARG_FANOUT) {
+                free_head[p] = b[u].next;
+            }
+        }
+    }
+    ok = true;
+out:
+    free(free_head);
+    free(b);
+    tsk_tree_position_free(&tp);
+    return ok;
+}
+
 /* Roots are children of a donor-free virtual root. Isolation counts
  * only after a complete boundary, including trees containing no sites. */
 static bool
@@ -5208,7 +5279,16 @@ arg_move(arg_tree_t *t, tsk_id_t site, bool expose)
             if (expose) {
                 arg_open(t, c);
             }
-            tsls_children_unlink(&t->children, p, c);
+            u = t->node[c].parent;
+            tsls_children_unlink(&t->children, u, c);
+            if (u != p && t->children.first[u] == TSK_NULL) {
+                tsls_children_unlink(&t->children, p, u);
+                t->node[u].parent = TSK_NULL;
+                if (!expose) {
+                    free(t->node[u].data);
+                    t->node[u].data = NULL;
+                }
+            }
             tsls_children_link(&t->children, t->root, c);
             t->node[c].parent = t->root;
         }
@@ -5227,8 +5307,18 @@ arg_move(arg_tree_t *t, tsk_id_t site, bool expose)
             if (t->node[c].parent != TSK_NULL) {
                 tsls_children_unlink(&t->children, t->root, c);
             }
-            tsls_children_link(&t->children, p, c);
-            t->node[c].parent = p;
+            u = t->bucket[tp->in.order[j]];
+            if (u != p) {
+                if (expose) {
+                    arg_open(t, u);
+                }
+                if (t->node[u].parent == TSK_NULL) {
+                    tsls_children_link(&t->children, p, u);
+                    t->node[u].parent = p;
+                }
+            }
+            tsls_children_link(&t->children, u, c);
+            t->node[c].parent = u;
         }
         for (j = tp->out.start; j != tp->out.stop; j += dir) {
             for (k = 0; k < 2; k++) {
@@ -5292,6 +5382,9 @@ arg_collect(arg_tree_t *t, tsk_id_t site, bool identity)
             v->allele = t->node[v->parent].allele;
         }
         arg_allele_t *s = &t->alleles[(size_t) v->allele];
+        if (v->open && v->group) {
+            continue;
+        }
         const double *row = v->data + (t->reverse ? t->stride : 0);
         if (!v->open) {
             row += w;
@@ -5328,8 +5421,10 @@ arg_transform(arg_tree_t *t, bool mixed)
         const double *map = t->alleles[(size_t) v->allele].map;
         double *row = v->data + (t->reverse ? t->stride : 0);
         if (v->open) {
-            ARG_STAT(t->donors++);
-            arg_apply(t, row, map, 1, mixed);
+            if (!v->group) {
+                ARG_STAT(t->donors++);
+                arg_apply(t, row, map, 1, mixed);
+            }
             if (!t->reverse) {
                 arg_pull_node(t, u, false);
             }
@@ -5628,7 +5723,7 @@ arg_backward(arg_tree_t *t, tsk_id_t j, tsls_allele_t g, double rho, double mu,
     if (tsls_model_is_conserving(t->model)) {
         for (u = 0; u < t->num_dirty; u++) {
             arg_node_t *v = &t->node[t->dirty[u]];
-            if (v->broken && v->parent != TSK_NULL) {
+            if (v->broken && !v->group && v->parent != TSK_NULL) {
                 memcpy(v->data + t->stride, avg, w * sizeof(double));
             }
         }
@@ -5638,7 +5733,7 @@ arg_backward(arg_tree_t *t, tsk_id_t j, tsls_allele_t g, double rho, double mu,
         v->mixed[0] = t->log[k + 1] < 0;
         int count = abs((int) t->log[k + 1]);
         k += 2;
-        if (count == 1) {
+        if (count == 1 && !v->group) {
             arg_copy(v->data, t->log + k, w);
             arg_copy(v->data + w, v->data, w);
             /* A leaf can have been an internal node at the next site. */
@@ -5681,7 +5776,7 @@ arg_flatten(arg_tree_t *t, double *rows, bool back)
     for (size_t i = 0; i < t->length; i++) {
         tsk_id_t u = t->order[i];
         arg_push(t, u, back);
-        if (u != t->root) {
+        if (u < t->root) {
             *rows++ = u;
             memcpy(
                 rows, t->node[u].data + (back ? t->stride : 0), t->w * sizeof(double));
@@ -5706,7 +5801,7 @@ arg_load(arg_tree_t *t, tsk_id_t j, bool back, const double *rows, double initia
         arg_identity(row + 2 * w, w);
         if (initial >= 0) {
             for (size_t k = 0; k < w; k++) {
-                row[k] = u != t->root && k < 2 ? initial : 0;
+                row[k] = u < t->root && k < 2 ? initial : 0;
             }
         }
         v->open = true;
@@ -5762,6 +5857,9 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
     t->stride = w * (w + 3);
     t->root = (tsk_id_t) idx->num_nodes;
     tsk_tree_position_init(&t->tp, idx->tree_sequence, 0);
+    if (!arg_groups(t, &n)) {
+        goto out;
+    }
     cp = calloc(idx->num_sites, sizeof(*cp));
     cuts = calloc(num_cuts, sizeof(*cuts));
     weights = calloc(num_cuts + 2, rank * sizeof(double));
@@ -5804,6 +5902,7 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
     t->children.prev = t->children.next + n;
     tsls_children_clear(&t->children, n);
     for (i = 0; i < n; i++) {
+        t->node[i].group = i > idx->num_nodes;
         t->node[i].parent = TSK_NULL;
         t->node[i].allele = TSLS_MISSING_DATA;
     }
@@ -5935,6 +6034,7 @@ out:
     free(suffix);
     free(cp);
     free(cuts);
+    free(t->bucket);
     free(t->node);
     free(t->dirty);
     free(t->children.first);

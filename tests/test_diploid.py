@@ -7,7 +7,7 @@ import msprime
 import numpy as np
 import pytest
 import tskit
-from test_models import changing_forest_ts, empty_tree_ts
+from test_models import changing_forest_ts, check_allele_probabilities, empty_tree_ts
 
 import reference
 import tsls
@@ -432,3 +432,46 @@ class TestMissingRunReplay:
 
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(run, range(4)))
+
+
+class TestWideSiblings:
+    @pytest.fixture
+    def wide(self):
+        tables = tskit.TableCollection(1050)
+        for _ in range(41):
+            tables.nodes.add_row(flags=tskit.NODE_IS_SAMPLE)
+        for _ in range(2):
+            tables.nodes.add_row(time=1)
+        for start, end, size in [
+            (0, 5, 41),
+            (5, 12, 9),
+            (12, 1024, 33),
+            (1024, 1025, 2),
+            (1025, 1050, 41),
+        ]:
+            for child in range(41):
+                tables.edges.add_row(start, end, 41 if child < size else 42, child)
+        for j in range(1050):
+            site = tables.sites.add_row(j, "A")
+            tables.mutations.add_row(site, j % 42, "C")
+        tables.sort()
+        return tables.tree_sequence()
+
+    @pytest.mark.parametrize("model", reference.MODELS)
+    def test_change_degree(self, wide, model):
+        rng = np.random.default_rng(42)
+        m = wide.num_sites
+        rho = rng.uniform(0.01, 0.1, m)
+        mu = np.full(m, 0.01)
+        check_allele_probabilities(
+            wide, model, rng.integers(-1, 2, m, dtype=np.int8), rho, mu
+        )
+        algorithm = tsls.Diploid(tsls.Index(wide), model=model)
+        check_run(
+            algorithm,
+            reference.node_states(wide, ["A", "C"]),
+            rng.integers(-1, 3, m),
+            rho,
+            mu,
+            4,
+        )
