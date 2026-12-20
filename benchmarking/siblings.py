@@ -49,10 +49,28 @@ def run(cache, arm, task, output):
     print(output, wall, cpu, rss, flush=True)
 
 
+def compare(before, after):
+    """Check all returned values, including the phase decisions around ties."""
+    with np.load(before) as a, np.load(after) as b:
+        assert set(a.files) == set(b.files)
+        for key in a.files:
+            x, y = a[key], b[key]
+            if key == "haplotypes":
+                print(key, "changed calls", np.count_nonzero(x != y))
+                np.testing.assert_array_equal(x, y)
+            else:
+                print(key, "max absolute error", np.max(np.abs(x - y), initial=0))
+                np.testing.assert_allclose(x, y, atol=1e-10, rtol=1e-10, equal_nan=False)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cache", type=Path)
     parser.add_argument("arm")
     parser.add_argument("task", choices=["imputation", "joint", "phasing"])
     parser.add_argument("output", type=Path)
-    run(**vars(parser.parse_args()))
+    parser.add_argument("--compare", type=Path, help="Reference npz from the same query")
+    args = parser.parse_args()
+    run(args.cache, args.arm, args.task, args.output)
+    if args.compare is not None:
+        compare(args.compare, args.output)
