@@ -1,0 +1,7 @@
+order,arm,task,base_wall_s,base_cpu_s,base_peak_mib,grouped_wall_s,grouped_cpu_s,grouped_peak_mib,wall_speedup
+baseline-first,2R,imputation,24.439,24.438,858.695,19.764,19.763,861.77,1.237
+baseline-first,2R,joint,34.912,34.908,942.793,27.52,27.518,939.504,1.269
+baseline-first,2R,phasing,91.014,91.012,1687.871,82.561,82.556,1638.031,1.102
+baseline-first,2L,imputation,20.498,20.497,725.887,27.608,27.602,735.125,0.742
+grouped-first,2R,imputation,39.629,39.629,858.121,28.209,28.208,861.766,1.405
+concurrent,2L,imputation,24.059,24.059,725.645,22.157,22.156,735.133,1.086

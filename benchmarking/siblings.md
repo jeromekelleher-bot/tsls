@@ -67,3 +67,32 @@ uv run --no-sync python benchmarking/siblings.py "$cache" chr2-right-t40 imputat
 The check requires identical decoded calls and compares the full arrays
 of probabilities and normalisers at absolute and relative tolerance
 1e-10. The output files contain private results and must stay local.
+
+## Timing conditions
+
+[Paired measurements](siblings.csv) compare c3bcc60 with 083f3d5 on
+an AMD EPYC 9R14 running Linux, GCC 13.3 (-O2), Python 3.12.3, NumPy
+2.5.4 and tskit 1.0.4. Both extensions use tskit submodule 143cd78.
+The driver takes the first paired target in stored order, using the
+first homologue for phased imputation. The timer surrounds solver.run
+and includes assignment of sibling groups. Loading, indexing and saving
+are outside the timer. Peak RSS covers the process. Speedup is the ratio
+of original to grouped wall time.
+
+* Baseline first used CPU 46. Other workers started during grouped 2R
+  phasing, so the subsequent 2L comparisons have unequal contention.
+* Grouped first used the same core within each pair. The 2R and 2L dense
+  pairs used CPUs 41 and 42, 3R joint used 43, imputation used 44 and
+  chromosome 2 joint used 45. These cores share last-level cache with
+  CPU 46. Load changed as workers finished.
+* Concurrent pairs started together on distinct cores sharing a cache.
+  CPUs 26–29 ran dense phasing, 34–35 ran chromosome 2 imputation and
+  joint inference and 36–37 ran 3R joint. This comparison aligns load
+  over most of each solve. One process can finish before the other.
+
+Each process used one core. Other jobs were running on the host. Use
+the concurrent pairs to assess speed and retain the other orders to
+show sensitivity to load. For example, 2L imputation was slower with
+grouping in the baseline-first series but faster in the concurrent pair.
+The rows are repeated development checks on the same inputs, not
+independent targets or estimates for a cohort.
