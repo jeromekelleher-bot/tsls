@@ -658,6 +658,7 @@ tsls_index_count_tree_nodes(tsls_index_t *self)
     tsk_id_t j;
     int k;
 
+    self->max_degree = 0;
     tsk_tree_position_init(&tp, self->tree_sequence, 0);
     if (num_edges == NULL) {
         ret = TSLS_ERR_NO_MEMORY;
@@ -684,6 +685,7 @@ tsls_index_count_tree_nodes(tsls_index_t *self)
                     num_tree_nodes++;
                 }
                 num_edges[nodes[k]]++;
+                self->max_degree = TSK_MAX(self->max_degree, num_edges[nodes[k]]);
             }
         }
         while (site < self->num_sites && position[site] < tp.interval.right) {
@@ -4796,7 +4798,7 @@ typedef struct {
     tsk_id_t *bucket;
     bool recording, reverse, out_of_memory;
 #ifdef TSLS_ARG_STATS
-    size_t donors, paths, edges, crosses, replay, topology;
+    size_t donors, paths, edges, crosses, replay, topology, visits;
     clock_t ticks;
 #endif
     double *log;
@@ -4812,6 +4814,13 @@ arg_copy(double *dest, const double *src, size_t n)
     } else {
         memcpy(dest, src, n * sizeof(double));
     }
+}
+
+/* A group with a single descendant still has a pending map to push. */
+static inline bool
+arg_is_leaf(const arg_node_t *v)
+{
+    return v->count == 1 && !v->group;
 }
 
 static void
@@ -4862,7 +4871,7 @@ arg_compose(
     size_t i, j, k, d = w + 1;
     if (w == 1) {
         row[1] = a[0] * row[1] + a[1] * v->count;
-        if (v->count == 1 && !v->group) {
+        if (arg_is_leaf(v)) {
             row[0] = row[1];
         } else {
             b[0] *= a[0];
@@ -4873,7 +4882,7 @@ arg_compose(
     arg_apply(tree, row + w, a, v->count, mixed);
     /* A leaf has no descendants to update later. Keep its own row
      * current so neither composition nor an overlap matrix is needed. */
-    if (v->count == 1 && !v->group) {
+    if (arg_is_leaf(v)) {
         memcpy(row, row + w, w * sizeof(double));
         return;
     }
@@ -4928,7 +4937,7 @@ arg_cross(const arg_tree_t *t, const arg_node_t *v, double *out)
     size_t i, j, k, w = t->w, d = w + 1;
     double *tmp = t->tmp;
     const double *a = v->data + 2 * w, *b = a + t->stride, *c = v->data + 2 * t->stride;
-    if (v->count == 1 && !v->group) {
+    if (arg_is_leaf(v)) {
         arg_outer(t, v, out);
         return;
     }
@@ -5014,7 +5023,7 @@ arg_save(arg_tree_t *t, tsk_id_t u)
 {
     arg_node_t *v = &t->node[u];
     /* The leaf sum is identical to its own state and its map is identity. */
-    size_t size = (v->count == 1 && !v->group ? t->w : t->stride) + 2;
+    size_t size = (arg_is_leaf(v) ? t->w : t->stride) + 2;
     if (t->reverse || v->saved || t->out_of_memory) {
         return;
     }
@@ -5043,7 +5052,7 @@ arg_push(arg_tree_t *t, tsk_id_t u, bool back)
     size_t off = back ? t->stride : 0, w = t->w;
     double *row = v->data + off, *a = row + 2 * w;
     tsk_id_t c;
-    if (v->count == 1 && !v->group) {
+    if (arg_is_leaf(v)) {
         return;
     }
     if (u < t->root) {
@@ -5307,7 +5316,7 @@ arg_move(arg_tree_t *t, tsk_id_t site, bool expose)
             if (t->node[c].parent != TSK_NULL) {
                 tsls_children_unlink(&t->children, t->root, c);
             }
-            u = t->bucket[tp->in.order[j]];
+            u = t->bucket == NULL ? p : t->bucket[tp->in.order[j]];
             if (u != p) {
                 if (expose) {
                     arg_open(t, u);
@@ -5365,6 +5374,7 @@ arg_collect(arg_tree_t *t, tsk_id_t site, bool identity)
 {
     size_t w = t->w, d = w + 1;
     arg_order(t, false);
+    ARG_STAT(t->visits += t->length - 1);
     t->node[t->root].allele = t->index->ancestral_state[site];
     t->num_alleles = t->index->num_alleles[site];
     for (size_t a = 0; a < t->num_alleles; a++) {
@@ -5857,7 +5867,8 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
     t->stride = w * (w + 3);
     t->root = (tsk_id_t) idx->num_nodes;
     tsk_tree_position_init(&t->tp, idx->tree_sequence, 0);
-    if (!arg_groups(t, &n)) {
+    /* For narrow trees avoid a separate sweep and an ID per edge. */
+    if (idx->max_degree > ARG_FANOUT && !arg_groups(t, &n)) {
         goto out;
     }
     cp = calloc(idx->num_sites, sizeof(*cp));
@@ -5999,11 +6010,11 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
 out:
 #ifdef TSLS_ARG_STATS
     fprintf(stderr,
-        "width=%zu donors=%zu paths=%zu edges=%zu topology=%zu crosses=%zu "
+        "visits=%zu width=%zu donors=%zu paths=%zu edges=%zu topology=%zu crosses=%zu "
         "checkpoint_bytes=%zu log_bytes=%zu replay=%zu move_cpu=%g failed=%d\n",
-        w, t->donors, t->paths, t->edges, t->topology, t->crosses, checkpoint_bytes,
-        t->capacity * sizeof(double), t->replay, (double) t->ticks / CLOCKS_PER_SEC,
-        ret != 0);
+        t->visits, w, t->donors, t->paths, t->edges, t->topology, t->crosses,
+        checkpoint_bytes, t->capacity * sizeof(double), t->replay,
+        (double) t->ticks / CLOCKS_PER_SEC, ret != 0);
 #endif
     if (cp != NULL) {
         for (i = 0; i < blocks; i++) {

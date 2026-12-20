@@ -475,3 +475,23 @@ class TestWideSiblings:
             mu,
             4,
         )
+
+    @pytest.mark.parametrize("model", reference.MODELS)
+    def test_isolation_and_partial_replacement(self, model):
+        rng = np.random.default_rng(16)
+        # Some nodes disappear or change parents more than once between sites.
+        ts = changing_forest_ts(rng, 64, 80).delete_sites(np.arange(1, 64, 2))
+        m = ts.num_sites
+        rho = np.full(m, 0.02)
+        mu = np.full(m, 0.001)
+        check_allele_probabilities(
+            ts, model, rng.integers(-1, 2, m, dtype=np.int8), rho, mu
+        )
+        check_run(
+            tsls.Diploid(tsls.Index(ts), model=model),
+            reference.node_states(ts, ["A", "C"]),
+            rng.integers(-1, 3, m),
+            rho,
+            mu,
+            4,
+        )

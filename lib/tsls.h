@@ -164,6 +164,8 @@ typedef struct {
     /* The number of nodes in the tree at each site: the nodes with a parent
      * or at least one child, which are the states of the HMM there */
     tsk_size_t *num_tree_nodes;
+    /* Maximum incident edge count bounds the number of siblings. */
+    int32_t max_degree;
     /* The mutations at site j, in tskit order, are entries
      * site_mutations_offset[j] to site_mutations_offset[j + 1] of the
      * mutation_node, mutation_parent and mutation_derived_state arrays.
