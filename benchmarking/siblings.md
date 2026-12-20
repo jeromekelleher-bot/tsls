@@ -19,6 +19,44 @@ change which nodes disappear between two sites, mutation inheritance,
 the rank reduction order, or the checkpoint state seen by the backward
 pass. Compare all returned arrays before interpreting speed.
 
+## Rice results
+
+Grouping sped up the seven concurrent comparisons by 1.09–1.26×.
+The largest saving was 24.2 seconds for one dense 2R solve. These
+are single queries on the first 100,000 retained sites of each arm.
+We have no whole-arm or cohort throughput measurement for this change.
+
+| Arm | Task | Baseline (s) | Grouped (s) | Speedup | Change in peak RSS (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2L | imputation | 24.06 | 22.16 | 1.09× | +9.5 |
+| 2R | imputation | 31.01 | 26.83 | 1.16× | +3.9 |
+| 2L | joint | 52.87 | 44.60 | 1.19× | +3.4 |
+| 2R | joint | 39.45 | 32.99 | 1.20× | -3.4 |
+| 3R | joint | 138.58 | 117.58 | 1.18× | +85.5 |
+| 2L | phasing | 90.10 | 76.37 | 1.18× | +88.1 |
+| 2R | phasing | 116.92 | 92.73 | 1.26× | -49.9 |
+
+Each joint solve requested rank four. The 2L and 2R inputs have only
+two and one typed heterozygotes respectively, so their effective ranks
+are two and one. The 3R input has seven and reaches rank four. Both
+dense solves also reach rank four. A single target cannot capture the
+distribution of ranks or the variation in tree shape along a whole arm.
+
+The baseline reproduced the stored phased-imputation probabilities,
+diploid dosages and decoded phase for these queries. Grouping changed
+no decoded haplotypes. Maximum absolute differences between builds were
+below 3.6e-14 for probabilities, including same-phase probabilities,
+and 3.4e-13 for normalisation factors. Summation order changes, so a
+phase probability very close to one half could change a decision in
+another input.
+
+Memory costs vary. The prototype stores one extra ID per edge on wide
+trees and two maps and an overlap for each active group. Grouping can
+also reduce undo-log storage. The net peak change ranged from −50 to
++88 MiB in the concurrent comparisons. The assignment sweep repeats
+per query. Sharing it across queries is a possible follow-up if it
+can be done without charging unrelated algorithms for the storage.
+
 ## Prototype
 
 The grouped smoother assigns edges to buckets in a single forward sweep
@@ -45,6 +83,7 @@ observation vector. Counts are millions of entries per forward pass.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 2L | 9.01 | 11.72 | 57.87 | 38.12 | 25.5% |
 | 2R | 9.59 | 12.90 | 80.86 | 44.59 | 36.4% |
+| 3R | 12.46 | 16.61 | 82.24 | 52.41 | 27.1% |
 
 Grouping reduces work at the boundary but increases work on the paths.
 The extra open entries need pushing, saving and rebuilding. A closed
@@ -94,5 +133,10 @@ Each process used one core. Other jobs were running on the host. Use
 the concurrent pairs to assess speed and retain the other orders to
 show sensitivity to load. For example, 2L imputation was slower with
 grouping in the baseline-first series but faster in the concurrent pair.
-The rows are repeated development checks on the same inputs, not
-independent targets or estimates for a cohort.
+The rows repeat development checks on the same inputs. Each arm uses
+a single target throughout.
+
+Across all 20 pairs, CPU and wall time differed by less than 0.014 s per
+solve. Four sequential pairs favoured the baseline, including 3R joint
+at 0.96× when the grouped build ran first. All three timing arrangements
+favoured grouping on 2R. The result is most convincing there.
